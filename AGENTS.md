@@ -10,6 +10,7 @@
 | `make format:fix` | Formats Swift files in place. |
 | `make unused` | Runs Periphery and fails on unused-code findings. |
 | `make check` | Runs the screensaver smoke tests. |
+| `make check-traffic` | Runs the headless Ocean Drive traffic checks. |
 | `make check-benchmark` | Runs the offline benchmark checks. |
 | `make fps-snapshot` | Preserves an instrumented saver build for an FPS comparison. |
 | `make check-fps FPS_REFERENCE=path/to/Asciine.saver` | Compares Unlimited CPU and GPU throughput against the preserved build. |

@@ -28,7 +28,9 @@ final class BoulevardCPU: SceneCPU {
         let moving = Set(scene.world.palms.flatMap(\.movingVertices))
         let indices = scene.world.indices
         for i in stride(from: 0, to: indices.count, by: 3) {
-            if moving.contains(Int(indices[i])) { continue }
+            if surfaces[Int(indices[i])].tag >> 8 >= Boulevard.firstCarOwner || moving.contains(Int(indices[i])) {
+                continue
+            }
             let face = indices[i..<i + 3].map { surfaces[Int($0)].position }
             prepare(Self.clipped(face, camera: scene.cam), surface: surfaces[Int(indices[i])], camera: scene.cam)
         }
@@ -70,33 +72,60 @@ final class BoulevardCPU: SceneCPU {
         }
     }
 
-    private func projectPalms() {
+    private func projectMovingFaces() {
         triangles.removeLast(triangles.count - staticCount)
         scene.posePalms { surfaces[$0] = $1 }
+        for palm in scene.world.palms { project(palm.movingVertices) }
+        for car in scene.traffic.cars {
+            let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
+            let mesh = scene.mesh(for: car)
+            let center = V3(pose.x, pose.y, pose.z)
+            let camera = scene.cam
+            let relative = center - camera.pos
+            // Reject a bounding sphere outside the near or horizontal clip planes.
+            let depth = simd_dot(relative, camera.fwd)
+            let halfSlope = Float(scene.cols) / (2 * camera.focal * camera.aspect)
+            let side = simd_dot(relative, camera.right)
+            let margin = mesh.radius * sqrt(1 + halfSlope * halfSlope)
+            if depth < -mesh.radius || (camera.cx == Float(scene.cols) / 2 && abs(side) > depth * halfSlope + margin) {
+                continue
+            }
+            let grade = Boulevard.downhillGrade * clamp01((pose.x - Boulevard.crest) / Boulevard.wheelbase + 0.5)
+            let forward = norm(V3(pose.w, -pose.w * grade, 0))
+            let rotation = simd_float3x3(columns: (forward, V3(grade, 1, 0) * abs(forward.x), V3(0, 0, pose.w)))
+            for i in mesh.vertices {
+                let vertex = scene.world.vertices[i]
+                let p = center + rotation * vertex.position
+                surfaces[i] = BoulevardSurface(
+                    vertex, position: p, normal: rotation * vertex.normal, midpoint: p, car: car)
+            }
+            project(mesh.vertices)
+        }
+    }
+
+    private func project(_ range: Range<Int>) {
         let camera = scene.cam
-        for palm in scene.world.palms {
-            for i in stride(from: palm.movingVertices.lowerBound, to: palm.movingVertices.upperBound, by: 4) {
-                let face = surfaces[i..<i + 4]
-                let surface = surfaces[i]
-                let rgb = surface.attributes
-                func projected(_ index: Int) -> Vtx {
-                    var p = camera.project(surfaces[index].position)
-                    p.z = -1 / p.z
-                    return Vtx(s: p, lum: rgb.w, p: V3(rgb.x, rgb.y, rgb.z))
+        for i in stride(from: range.lowerBound, to: range.upperBound, by: 4) {
+            let face = surfaces[i..<i + 4]
+            let surface = surfaces[i]
+            let rgb = surface.attributes
+            func projected(_ index: Int) -> Vtx {
+                var p = camera.project(surfaces[index].position)
+                p.z = -1 / p.z
+                return Vtx(s: p, lum: rgb.w, p: V3(rgb.x, rgb.y, rgb.z))
+            }
+            if face.contains(where: { simd_dot($0.position - camera.pos, camera.fwd) < Self.near }) {
+                for corner in 1...2 {
+                    let points = [
+                        surface.position, surfaces[i + corner].position, surfaces[i + corner + 1].position,
+                    ]
+                    prepare(Self.clipped(points, camera: camera), surface: surface, camera: camera)
                 }
-                if face.contains(where: { simd_dot($0.position - camera.pos, camera.fwd) < Self.near }) {
-                    for corner in 1...2 {
-                        let points = [
-                            surface.position, surfaces[i + corner].position, surfaces[i + corner + 1].position,
-                        ]
-                        prepare(Self.clipped(points, camera: camera), surface: surface, camera: camera)
-                    }
-                } else {
-                    let a = projected(i), b = projected(i + 1), c = projected(i + 2), d = projected(i + 3)
-                    let material = UInt8(truncatingIfNeeded: surface.tag), owner = UInt16(surface.tag >> 8)
-                    triangles.append(Triangle(a: a, b: b, c: c, material: material, owner: owner))
-                    triangles.append(Triangle(a: a, b: c, c: d, material: material, owner: owner))
-                }
+            } else {
+                let a = projected(i), b = projected(i + 1), c = projected(i + 2), d = projected(i + 3)
+                let material = UInt8(truncatingIfNeeded: surface.tag), owner = UInt16(surface.tag >> 8)
+                triangles.append(Triangle(a: a, b: b, c: c, material: material, owner: owner))
+                triangles.append(Triangle(a: a, b: c, c: d, material: material, owner: owner))
             }
         }
     }
@@ -105,7 +134,7 @@ final class BoulevardCPU: SceneCPU {
         let start = measure ? CACurrentMediaTime() : 0
         let cpuStart = profile != nil ? threadCPUTime() : 0
         let buf = output.buf
-        projectPalms()
+        projectMovingFaces()
         buf.clear()
         for triangle in triangles {
             buf.tri(triangle.a, triangle.b, triangle.c, mat: triangle.material, oid: triangle.owner)

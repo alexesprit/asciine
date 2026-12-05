@@ -6,6 +6,15 @@ final class BoulevardGPU: SceneGPU, GridFrame {
     private let scene: BoulevardScene
     private let buffers: IndexedBuffers
     private let faces, parts: MTLBuffer
+    private struct CarDraw {
+        // periphery:ignore - Read by boulevard_vertex.
+        var pose: SIMD4<Float>
+        // periphery:ignore - Read by boulevard_vertex.
+        var owner: UInt32
+        // periphery:ignore - Read by boulevard_vertex.
+        var tailIntensity: Float
+    }
+    private var cars: [(Range<Int>, CarDraw)] = []
     private var wind = SIMD2<Float>.zero
     private let projection: simd_float4x4
     private let raster: MTLRenderPipelineState
@@ -64,6 +73,13 @@ final class BoulevardGPU: SceneGPU, GridFrame {
     ) -> GridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
         let cpuStart = cpuProfile != nil ? threadCPUTime() : 0
+        cars.removeAll(keepingCapacity: true)
+        for car in scene.traffic.cars {
+            let draw = CarDraw(
+                pose: car.pose(in: scene.traffic.settings.lanes[car.lane]), owner: car.owner,
+                tailIntensity: car.tailIntensity)
+            cars.append((scene.mesh(for: car).indices, draw))
+        }
         wind = SIMD2(scene.time, scene.windIntensity)
         scenePreparationTime = measureGeometry ? CACurrentMediaTime() - start : 0
         if let cpuProfile { cpuProfile.preparation += threadCPUTime() - cpuStart }
@@ -77,7 +93,17 @@ final class BoulevardGPU: SceneGPU, GridFrame {
         encoder.setVertexBytes(&wind, length: MemoryLayout.size(ofValue: wind), index: 2)
         encoder.setVertexBuffer(faces, offset: 0, index: 3)
         encoder.setVertexBuffer(parts, offset: 0, index: 4)
-        buffers.draw(on: encoder)
+        encoder.setVertexBuffer(buffers.vertices, offset: 0, index: 1)
+        func draw(_ indices: Range<Int>, _ car: CarDraw) {
+            var instance = car
+            encoder.setVertexBytes(&instance, length: MemoryLayout<CarDraw>.stride, index: 5)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: indices.count, indexType: .uint32,
+                indexBuffer: buffers.indices, indexBufferOffset: indices.lowerBound * 4)
+        }
+        let streetCount = scene.world.carMeshes.first?.indices.lowerBound ?? buffers.count
+        draw(0..<streetCount, CarDraw(pose: .zero, owner: 0, tailIntensity: 0))
+        for (indices, car) in cars { draw(indices, car) }
     }
 
     func bindResolve(_: MTLComputeCommandEncoder) {}
@@ -106,6 +132,7 @@ private struct PalmPart {
 let boulevardShaders = #"""
 struct StreetVertex { float3 position; float4 attributes; uint tag; };
 
+struct CarDraw { float4 pose; uint owner; float tailIntensity; };
 struct PalmFace { float3 normal; int part; uint twoSided; };
 struct PalmPart { float4 pivotAndPhase, axisAndPhase; float inverseHeight; };
 
@@ -137,10 +164,28 @@ void posePalm(thread StreetVertex &v, PalmFace face, constant PalmPart &part, fl
 
 vertex SurfaceVaryings boulevard_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float2 &wind [[buffer(2)]],
-                                        device const PalmFace *faces [[buffer(3)]], constant PalmPart *parts [[buffer(4)]]) {
+                                        device const PalmFace *faces [[buffer(3)]], constant PalmPart *parts [[buffer(4)]],
+                                        constant CarDraw &car [[buffer(5)]]) {
     StreetVertex v = vertices[i];
     PalmFace face = faces[i / 4];
     if (face.part >= 0) posePalm(v, face, parts[face.part], wind);
+    if (car.owner != 0) {
+        float4 pose = car.pose;
+        uint finish = v.tag & 255u;
+        if (finish == \#(Boulevard.Finish.tailLamp.rawValue)u) {
+            finish = \#(Boulevard.Finish.neon.rawValue)u;
+            v.attributes.w = car.tailIntensity;
+        }
+        v.tag = (car.owner << 8) | finish;
+        float grade = \#(Boulevard.downhillGrade)f * saturate((pose.x - \#(Boulevard.crest)f) / \#(Boulevard.wheelbase)f + 0.5f);
+        float3 forward = normalize(float3(pose.w, -pose.w * grade, 0));
+        float3x3 rotation(forward, float3(grade, 1, 0) * abs(forward.x), float3(0, 0, pose.w));
+        v.position = pose.xyz + rotation * v.position;
+        if ((v.tag & 255u) != \#(Boulevard.Finish.neon.rawValue)u) {
+            float3 n = rotation * face.normal;
+            v.attributes.w = 0.32f + 0.52f * max(0.0f, dot(n, float3(-0.42f, 0.48f, 0.76f)));
+        }
+    }
     float4 p = matrix * float4(v.position, 1);
     // Hardware clips near crossings and interpolates reciprocal W.
     return {float4(p.xy, p.w - 0.05f, p.w), v.attributes, v.tag};

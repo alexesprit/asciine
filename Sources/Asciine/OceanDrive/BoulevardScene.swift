@@ -21,6 +21,7 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
     let cam: Camera
     static let bloomThreshold: Float = 0.70
     let world: Boulevard
+    private(set) var traffic: OceanTraffic
     private var seconds: Double = 0
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
@@ -32,18 +33,46 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
     var program: GridProgram { Self.shaders }
     private static let shaders = GridProgram(source: gridShaderSource + "\n" + boulevardShaders)
 
-    init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: BoulevardLens = BoulevardLens()) {
+    init(
+        cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: BoulevardLens = BoulevardLens(),
+        traffic: OceanTraffic? = nil
+    ) {
         self.cols = cols
         self.rows = rows
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
-        world = Boulevard(seed: seed)
+        let enabled = traffic != nil || ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1"
+        world = Boulevard(seed: seed, traffic: enabled)
+        self.traffic =
+            traffic
+            ?? OceanTraffic(
+                seed: seed, settings: Boulevard.trafficSettings, warmupTicks: enabled ? 30 * OceanTraffic.hz : 0)
     }
 
-    func advance(_ dt: Float) { seconds += Double(dt) }
+    func mesh(for car: StreetCar) -> Boulevard.CarMesh { world.carMeshes[car.appearance] }
+
+    func advance(_ dt: Float) {
+        seconds += Double(dt)
+        if !world.carMeshes.isEmpty { traffic.advance(to: Int(seconds * Double(OceanTraffic.hz))) }
+    }
     func makeCPU() -> SceneCPU { BoulevardCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
         try BoulevardGPU(scene: self, device: device, library: library)
     }
+}
+
+extension StreetCar {
+    func pose(in lane: TrafficLane) -> SIMD4<Float> {
+        let x = lane.longitudinal(at: distance - Boulevard.nose)
+        let height =
+            (Boulevard.roadHeight(at: x + Boulevard.wheelbase / 2)
+                + Boulevard.roadHeight(at: x - Boulevard.wheelbase / 2)) / 2
+        return SIMD4(x, height, lane.lateral, lane.direction)
+    }
+
+    var tailIntensity: Float { 0.76 + 0.24 * clamp01(-acceleration / 1.5) }
+
+    // Grid ownership is 16-bit; the simulation keeps the full trip identity.
+    var owner: UInt32 { Boulevard.firstCarOwner + UInt32(id % UInt64(65536 - Boulevard.firstCarOwner)) }
 }
 
 /// Flat shading is constant across each face. Both adapters prepare the same
@@ -53,16 +82,21 @@ struct BoulevardSurface {
     let attributes: SIMD4<Float>
     let tag: UInt32
 
-    init(_ vertex: Boulevard.Vertex, position: V3, normal: V3, midpoint: V3) {
+    init(_ vertex: Boulevard.Vertex, position: V3, normal: V3, midpoint: V3, car: StreetCar? = nil) {
         self.position = position
-        tag = vertex.tag
+        let tail = UInt8(truncatingIfNeeded: vertex.tag) == Boulevard.Finish.tailLamp.rawValue
+        if let car {
+            tag = car.owner << 8 | (tail ? UInt32(Boulevard.Finish.neon.rawValue) : vertex.tag & 255)
+        } else {
+            tag = vertex.tag
+        }
         var color = vertex.pigment
         let finish = Boulevard.Finish(rawValue: UInt8(truncatingIfNeeded: tag))
         let cosine = simd_dot(normal, V3(-0.42, 0.48, 0.76))
         let diffuse = finish?.isTwoSided == true ? abs(cosine) : max(0, cosine)
         var light = 0.32 + 0.52 * diffuse
         switch finish {
-        case .neon: light = 1
+        case .neon: light = tail ? car?.tailIntensity ?? 1 : 1
         case .window: light = 0.87
         case .stucco where (10...13).contains(tag >> 8):
             let hotel = Int(tag >> 8) - 10

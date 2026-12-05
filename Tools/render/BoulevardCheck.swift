@@ -27,6 +27,8 @@ func checkBoulevard(device: MTLDevice) throws {
         clipped.allSatisfy({ simd_dot($0 - camera.pos, camera.fwd) >= BoulevardCPU.near - 0.0001 })
     else { throw snapshotError("Near-plane crossing failed.") }
 
+    try checkTraffic(scene)
+    try checkBrakeLights(renderer: renderer, target: target, queue: queue)
     try checkWindDeterminism(scene)
     for denser in [false, true] {
         renderer.layout(pixels: size, scale: 1, denser: denser)
@@ -43,6 +45,57 @@ func checkBoulevard(device: MTLDevice) throws {
     }
 }
 
+/// Every trip must enter and leave behind the eye or the road crest.
+private func checkTraffic(_ scene: BoulevardScene) throws {
+    func hidden(_ car: StreetCar) -> Bool {
+        let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
+        // At either boundary the road is flat or fully downhill.
+        let grade = pose.x > Boulevard.crest ? Boulevard.downhillGrade : 0
+        let forward = norm(V3(pose.w, -pose.w * grade, 0))
+        let up = norm(V3(grade, 1, 0))
+        for vertex in scene.world.vertices[scene.mesh(for: car).vertices] {
+            let p = vertex.position
+            let point = V3(pose.x, pose.y, pose.z + pose.w * p.z) + forward * p.x + up * p.y
+            if simd_dot(point - scene.cam.pos, scene.cam.fwd) < 0 { continue }
+            let hit = lerp(scene.cam.pos, point, scene.cam.pos.y / (scene.cam.pos.y - point.y))
+            guard point.y < 0, (-18...Boulevard.crest).contains(hit.x), (-2...15).contains(hit.z) else { return false }
+        }
+        return true
+    }
+    var traffic = scene.traffic
+    guard scene.world.carMeshes.count == traffic.settings.vehicleLengths.count else {
+        throw snapshotError("Missing traffic appearance.")
+    }
+    for (mesh, length) in zip(scene.world.carMeshes, traffic.settings.vehicleLengths) {
+        let x = scene.world.vertices[mesh.vertices].map(\.position.x)
+        guard let front = x.max(), let rear = x.min(), abs(front - Boulevard.nose) < 0.001,
+            abs(front - rear - length) < 0.001
+        else { throw snapshotError("Traffic bumpers differ from the rendered body.") }
+    }
+    let lanes = traffic.settings.lanes.sorted { $0.lateral < $1.lateral }
+    guard lanes.count == 2, lanes[0].direction < 0, lanes[1].direction > 0 else {
+        throw snapshotError("Ocean Drive requires right-hand traffic.")
+    }
+    var arrivals = 0, departures = 0
+    for _ in 0..<(60 * OceanTraffic.hz) {
+        let previous = traffic.cars
+        traffic.advance(to: traffic.tick + 1)
+        for car in traffic.cars where !previous.contains(where: { $0.id == car.id }) {
+            guard hidden(car) else {
+                throw snapshotError("Visible traffic admission.")
+            }
+            arrivals += 1
+        }
+        for car in previous where !traffic.cars.contains(where: { $0.id == car.id }) {
+            guard hidden(car) else {
+                throw snapshotError("Visible traffic removal.")
+            }
+            departures += 1
+        }
+    }
+    guard min(arrivals, departures) > 0 else { throw snapshotError("Missing traffic flow.") }
+}
+
 private func checkWindDeterminism(_ scene: BoulevardScene) throws {
     let other = BoulevardScene(cols: scene.cols * 2, rows: scene.rows * 2, cellAspect: 1, seed: 7)
     func positions(_ scene: BoulevardScene) -> [V3] {
@@ -53,6 +106,9 @@ private func checkWindDeterminism(_ scene: BoulevardScene) throws {
     let rest = positions(scene)
     scene.advance(4)
     for _ in 0..<32 { other.advance(0.125) }
+    guard scene.traffic.cars == other.traffic.cars else {
+        throw snapshotError("Traffic depends on step size or viewport.")
+    }
     let moving = positions(scene)
     guard moving == positions(other), moving != rest else { throw snapshotError("Wind depends on step or viewport.") }
     scene.windIntensity = 0
@@ -62,11 +118,18 @@ private func checkWindDeterminism(_ scene: BoulevardScene) throws {
 private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue)
     throws
 {
+    let poses = scene.traffic.cars
     renderer.selectBackend(.cpu)
-    let cpu = try drawOffscreen(renderer, scene, into: target)
+    let profile = CPUFrameProfile()
+    let cpu = try drawOffscreen(renderer, scene, into: target, profile: profile)
     cpu.waitUntilCompleted()
     guard cpu.status == .completed, let output = renderer.cpu?.output else { throw snapshotError("CPU render failed.") }
     let buf = output.buf
+    let vehicles = buf.oid.indices.filter { buf.oid[$0] >= Boulevard.firstCarOwner }
+    guard vehicles.count > 20,
+        vehicles.contains(where: { buf.mat[$0] == Boulevard.Finish.glass.rawValue }),
+        vehicles.contains(where: { buf.mat[$0] == Boulevard.Finish.neon.rawValue && buf.color[$0].max() > 0.9 })
+    else { throw snapshotError("Missing visible car body, windows or lamps.") }
     // Lane paint sits just above the road. The front edge of the canopy
     // occludes the shop glass, with distant hotels beyond the first palm.
     for finish in [Boulevard.Finish.paving, .paint, .glass, .window, .neon, .bark, .frond]
@@ -101,20 +164,50 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
         guard samples > 5 else { throw snapshotError("Missing visible lane surface.") }
     }
     renderer.selectBackend(.gpu)
-    let gpu = try drawOffscreen(renderer, scene, into: target)
+    let gpu = try drawOffscreen(renderer, scene, into: target, profile: CPUFrameProfile())
     gpu.waitUntilCompleted()
     guard gpu.status == .completed, let grid = renderer.gridTextures, let raster = renderer.rasterTextures else {
         throw snapshotError("GPU render failed.")
     }
+    if scene.time == 4 {
+        print(
+            String(
+                format: "CPU raster %.3f ms, resolve %.3f ms, glow %.3f ms",
+                profile.softwareRaster * 1000, profile.resolve * 1000, profile.glow * 1000))
+        let stages = renderer.gpuStages(for: gpu)
+        for stage in GPUStageTimings.Stage.allCases {
+            if let seconds = stages[stage] { print(String(format: "%@ %.3f ms", stage.title, seconds * 1000)) }
+        }
+    }
+    guard scene.traffic.cars == poses else { throw snapshotError("Drawing advanced traffic.") }
     let layers = try readOffscreen([grid.cells, raster.tags, raster.depth, grid.glow, raster.attributes], queue: queue)
     try checkStreetGlow(output.glow, materials: buf.mat, cols: scene.cols, rows: scene.rows)
     let gpuMaterials = buf.mat.indices.map { layers[1][$0 * 4] }
     try checkStreetGlow(layers[3], materials: gpuMaterials, cols: scene.cols, rows: scene.rows)
+    let vehiclesByOwner = Dictionary(uniqueKeysWithValues: poses.map { (UInt16($0.owner), $0) })
+    for i in buf.mat.indices where buf.mat[i] == Boulevard.Finish.neon.rawValue {
+        guard let car = vehiclesByOwner[buf.oid[i]], buf.par[i].y < 0.3 else { continue }
+        let expected = car.tailIntensity
+        guard abs(buf.lum[i] - expected) < 0.0001 else { throw snapshotError("CPU rear lamp ignores braking.") }
+    }
+    for i in gpuMaterials.indices where gpuMaterials[i] == Boulevard.Finish.neon.rawValue {
+        let owner = UInt16(layers[1][4 * i + 1]) | UInt16(layers[1][4 * i + 2]) << 8
+        guard let car = vehiclesByOwner[owner] else { continue }
+        try layers[4].withUnsafeBytes { bytes in
+            let green = bytes.loadUnaligned(fromByteOffset: 16 * i + 4, as: Float.self)
+            let light = bytes.loadUnaligned(fromByteOffset: 16 * i + 12, as: Float.self)
+            if green < 0.3 && abs(light - car.tailIntensity) > 0.0001 {
+                throw snapshotError("Metal rear lamp ignores braking.")
+            }
+        }
+    }
     var owners = 0, cells = 0, depth = 0
     var palmCells = 0, palmLightingDifferences = 0
     for i in 0..<buf.count {
         let offset = i * 4
-        if layers[1][offset] != buf.mat[i] || UInt16(layers[1][offset + 1]) != buf.oid[i] {
+        if layers[1][offset] != buf.mat[i]
+            || (UInt16(layers[1][offset + 1]) | UInt16(layers[1][offset + 2]) << 8) != buf.oid[i]
+        {
             owners += 1
         } else if buf.mat[i] != 0 {
             let gpuDepth = layers[2].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Float.self) } * 64

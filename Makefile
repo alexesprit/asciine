@@ -20,12 +20,12 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
+.PHONY: check-traffic fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
 
-ci: lint format unused check check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
+ci: lint format unused check check-traffic check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
 
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
@@ -158,6 +158,14 @@ fps-snapshot check-fps:
 			SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/fps-module-cache -D ASCIINE_ENERGY_BENCHMARK"; \
 		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
 		else build/energy/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
+
+TRAFFIC_CHECK := $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/StreetCar.swift Tools/traffic-tests/main.swift
+build/traffic-check: $(TRAFFIC_CHECK)
+	@mkdir -p build
+	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/traffic-module-cache $(TRAFFIC_CHECK) -o $@
+
+check-traffic: build/traffic-check
+	build/traffic-check
 
 check-ocean-drive: build/asciine-render
 	build/asciine-render --scene ocean-drive --compare
