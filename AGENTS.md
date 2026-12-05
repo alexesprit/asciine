@@ -1,3 +1,11 @@
+# Architecture boundaries
+
+Before editing a scene, the host, capture tools, or shared rendering, read [scene organization](docs/scene-organization.md) and the relevant contract in [scene rendering](docs/scene-rendering.md). Identify the component that owns the behavior and trace its affected callers. Use the existing owner when it can satisfy the request.
+
+If a change would transfer ownership, give two components authority over the same state or calculation, put scene-specific policy in shared code, or alter a shared contract, run the `review` skill before making that edit. Scope the architecture review to the affected contract, its implementation, and its callers. Explain the current owner, the proposed change, and its effect on callers. Obtain explicit confirmation before changing shared behavior.
+
+Before finishing, check the actual diff against the same boundaries. If it introduced an unplanned crossing, run the same focused review and share its findings with the user.
+
 # Development commands
 
 | Command | What it does |
