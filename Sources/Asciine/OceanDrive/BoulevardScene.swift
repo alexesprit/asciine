@@ -25,9 +25,25 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
     private var seconds: Double = 0
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
-    let debugDescription = "Ocean Drive at blue hour"
-    let style = ASCIICompositeStyle(
-        top: rgb(15, 18, 45), bottom: rgb(44, 35, 60), compactGlow: true, glowStrength: 0.30)
+    let debugDescription = "Ocean Drive"
+    var clock = BoulevardClock.fixed(0) {
+        didSet { updateEnvironment() }
+    }
+    private let now: () -> Date
+    private var civilSeconds = 0.0
+    private(set) var environment = BoulevardEnvironment.midnight
+
+    private func updateEnvironment() {
+        let sample = clock.seconds(at: seconds, now: now)
+        guard sample != civilSeconds else { return }
+        civilSeconds = sample
+        environment = BoulevardEnvironment(seconds: sample)
+    }
+    var style: ASCIICompositeStyle {
+        ASCIICompositeStyle(
+            top: environment.skyTop, bottom: environment.skyBottom, compactGlow: true, glowStrength: 0.30,
+            surfaceBacking: SIMD4(rgb(14, 16, 22), environment.backingOpacity))
+    }
     var cpuBackend: CPUScene? { self }
     var gpuBackend: GPUScene? { self }
     var program: GridProgram { Self.shaders }
@@ -35,8 +51,9 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: BoulevardLens = BoulevardLens(),
-        traffic: OceanTraffic? = nil
+        traffic: OceanTraffic? = nil, now: @escaping () -> Date = Date.init
     ) {
+        self.now = now
         self.cols = cols
         self.rows = rows
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
@@ -51,7 +68,10 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
     func mesh(for car: StreetCar) -> Boulevard.CarMesh { world.carMeshes[car.appearance] }
 
     func advance(_ dt: Float) {
+        guard dt > 0 else { return }
+        let previous = seconds
         seconds += Double(dt)
+        if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
         if !world.carMeshes.isEmpty { traffic.advance(to: Int(seconds * Double(OceanTraffic.hz))) }
     }
     func makeCPU() -> SceneCPU { BoulevardCPU(scene: self) }
@@ -82,7 +102,10 @@ struct BoulevardSurface {
     let attributes: SIMD4<Float>
     let tag: UInt32
 
-    init(_ vertex: Boulevard.Vertex, position: V3, normal: V3, midpoint: V3, car: StreetCar? = nil) {
+    init(
+        _ vertex: Boulevard.Vertex, position: V3, normal: V3, midpoint: V3, car: StreetCar? = nil,
+        environment: BoulevardEnvironment = .midnight
+    ) {
         self.position = position
         let tail = UInt8(truncatingIfNeeded: vertex.tag) == Boulevard.Finish.tailLamp.rawValue
         if let car {
@@ -92,12 +115,13 @@ struct BoulevardSurface {
         }
         var color = vertex.pigment
         let finish = Boulevard.Finish(rawValue: UInt8(truncatingIfNeeded: tag))
-        let cosine = simd_dot(normal, V3(-0.42, 0.48, 0.76))
+        let cosine = simd_dot(normal, environment.direction)
         let diffuse = finish?.isTwoSided == true ? abs(cosine) : max(0, cosine)
-        var light = 0.32 + 0.52 * diffuse
+        var light = environment.ambient + 0.52 * diffuse
         switch finish {
-        case .neon: light = tail ? car?.tailIntensity ?? 1 : 1
-        case .window: light = 0.87
+        case .neon: light = car.map { (tail ? $0.tailIntensity : 1) * environment.vehicleLamps } ?? environment.neon
+        case .canopyLamp: light = environment.streetLamps
+        case .window: light = environment.windows
         case .stucco where (10...13).contains(tag >> 8):
             let hotel = Int(tag >> 8) - 10
             let blade = Float(10 * hotel - 6) + (hotel == 1 ? 2.72 : 6.72)
@@ -105,7 +129,8 @@ struct BoulevardSurface {
             color = lerp(color, hotel == 1 ? rgb(58, 241, 224) : rgb(255, 106, 164), spill * 0.58)
         default: break
         }
-        attributes = SIMD4(color, light)
+        attributes = SIMD4(
+            finish == .neon || finish == .canopyLamp || finish == .window ? color : color * environment.tint, light)
     }
 
     static func prepare(_ world: Boulevard) -> [Self] {

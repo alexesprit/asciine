@@ -88,6 +88,13 @@ final class BoulevardGPU: SceneGPU, GridFrame {
 
     func draw(on encoder: MTLRenderCommandEncoder) {
         var matrix = projection
+        let env = scene.environment
+        var light = SIMD4(env.direction, env.ambient)
+        var tint = SIMD4(env.tint, env.windows)
+        var emission = SIMD4(env.neon, env.vehicleLamps, env.streetLamps, 0)
+        encoder.setVertexBytes(&light, length: MemoryLayout.size(ofValue: light), index: 6)
+        encoder.setVertexBytes(&tint, length: MemoryLayout.size(ofValue: tint), index: 7)
+        encoder.setVertexBytes(&emission, length: MemoryLayout.size(ofValue: emission), index: 8)
         encoder.setRenderPipelineState(raster)
         encoder.setVertexBytes(&matrix, length: MemoryLayout.size(ofValue: matrix), index: 0)
         encoder.setVertexBytes(&wind, length: MemoryLayout.size(ofValue: wind), index: 2)
@@ -137,7 +144,7 @@ struct PalmFace { float3 normal; int part; uint twoSided; };
 struct PalmPart { float4 pivotAndPhase, axisAndPhase; float inverseHeight; };
 
 // Same rest-pose transforms as PalmRig.swift, evaluated before projection.
-void posePalm(thread StreetVertex &v, PalmFace face, constant PalmPart &part, float2 wind) {
+float3 posePalm(thread StreetVertex &v, PalmFace face, constant PalmPart &part, float2 wind) {
     float3 normal = face.normal;
     float t = wind.x;
     float strength = wind.y * smoothstep(0.0f, 2.0f, t);
@@ -158,17 +165,18 @@ void posePalm(thread StreetVertex &v, PalmFace face, constant PalmPart &part, fl
         v.position += drift + 2 * cross(q, cross(q, relative) + halfCos * relative);
         normal += 2 * cross(q, cross(q, normal) + halfCos * normal);
     }
-    float cosine = dot(normalize(normal), float3(-0.42f, 0.48f, 0.76f));
-    v.attributes.w = 0.32f + 0.52f * (face.twoSided ? abs(cosine) : max(0.0f, cosine));
+    return normalize(normal);
 }
 
 vertex SurfaceVaryings boulevard_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float2 &wind [[buffer(2)]],
                                         device const PalmFace *faces [[buffer(3)]], constant PalmPart *parts [[buffer(4)]],
-                                        constant CarDraw &car [[buffer(5)]]) {
+                                        constant CarDraw &car [[buffer(5)]], constant float4 &light [[buffer(6)]],
+                                        constant float4 &tint [[buffer(7)]], constant float4 &emission [[buffer(8)]]) {
     StreetVertex v = vertices[i];
     PalmFace face = faces[i / 4];
-    if (face.part >= 0) posePalm(v, face, parts[face.part], wind);
+    float3 n = face.normal;
+    if (face.part >= 0) n = posePalm(v, face, parts[face.part], wind);
     if (car.owner != 0) {
         float4 pose = car.pose;
         uint finish = v.tag & 255u;
@@ -181,10 +189,20 @@ vertex SurfaceVaryings boulevard_vertex(uint i [[vertex_id]], constant float4x4 
         float3 forward = normalize(float3(pose.w, -pose.w * grade, 0));
         float3x3 rotation(forward, float3(grade, 1, 0) * abs(forward.x), float3(0, 0, pose.w));
         v.position = pose.xyz + rotation * v.position;
-        if ((v.tag & 255u) != \#(Boulevard.Finish.neon.rawValue)u) {
-            float3 n = rotation * face.normal;
-            v.attributes.w = 0.32f + 0.52f * max(0.0f, dot(n, float3(-0.42f, 0.48f, 0.76f)));
-        }
+        n = rotation * face.normal;
+    }
+    uint finish = v.tag & 255u;
+    if (finish == \#(Boulevard.Finish.neon.rawValue)u) {
+        v.attributes.w *= car.owner ? emission.y : emission.x;
+    } else if (finish == \#(Boulevard.Finish.canopyLamp.rawValue)u) {
+        v.tag = (v.tag & ~255u) | \#(Boulevard.Finish.neon.rawValue)u;
+        v.attributes.w = emission.z;
+    } else if (finish == \#(Boulevard.Finish.window.rawValue)u) {
+        v.attributes.w = tint.w;
+    } else {
+        float cosine = dot(n, light.xyz);
+        v.attributes.w = light.w + 0.52f * (face.twoSided ? abs(cosine) : max(0.0f, cosine));
+        v.attributes.rgb *= tint.rgb;
     }
     float4 p = matrix * float4(v.position, 1);
     // Hardware clips near crossings and interpolates reciprocal W.

@@ -20,9 +20,11 @@ enum Settings {
         var denser = false
         var frameLimit = FrameLimit.fps30
         var scene = SceneChoice.aquarium
+        var oceanTime = "local"
         var backend = RenderBackend.cpu
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
+            if let time = source("oceanTime") as? String, BoulevardClock(argument: time) != nil { oceanTime = time }
             if let v = source("spanning") as? Bool { spanning = v }
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
             if let v = source("hud") as? Bool { hud = v }
@@ -81,7 +83,8 @@ enum Settings {
     private static func save(_ values: Values) {
         guard values != current() else { return }
         let saved: [String: Any] = [
-            "scene": values.scene.rawValue, "hud": values.hud, "showPerformance": values.showPerformance,
+            "oceanTime": values.oceanTime, "scene": values.scene.rawValue, "hud": values.hud,
+            "showPerformance": values.showPerformance,
             "spanning": values.spanning, "denser": values.denser,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
         ]
@@ -114,6 +117,11 @@ enum Settings {
         set { var v = current(); v.denser = newValue; save(v) }
     }
 
+    static var oceanTime: String {
+        get { current().oceanTime }
+        set { var v = current(); v.oceanTime = newValue; save(v) }
+    }
+
     static var scene: SceneChoice {
         get { current().scene }
         set { var v = current(); v.scene = newValue; save(v) }
@@ -144,12 +152,14 @@ final class SettingsSheet: NSObject {
     private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
     private let densityPopup = NSPopUpButton()
     private let frameLimitPopup = NSPopUpButton()
+    private let oceanPopup = NSPopUpButton()
+    private let oceanRow = NSStackView()
     private let scenePopup = NSPopUpButton()
     private let backendPopup = NSPopUpButton()
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 338)
+        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 378)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled], backing: .buffered, defer: true)
@@ -187,6 +197,12 @@ final class SettingsSheet: NSObject {
         scenePopup.target = self
         scenePopup.action = #selector(changed)
         let sceneRow = NSStackView(views: [sceneLabel, scenePopup])
+        let oceanLabel = NSTextField(labelWithString: "Boulevard time")
+        oceanRow.addArrangedSubview(oceanLabel)
+        oceanRow.addArrangedSubview(oceanPopup)
+        oceanPopup.setAccessibilityLabel(oceanLabel.stringValue)
+        oceanPopup.target = self
+        oceanPopup.action = #selector(changed)
         backendPopup.setAccessibilityLabel(backendLabel.stringValue)
         backendPopup.target = self
         backendPopup.action = #selector(changed)
@@ -202,7 +218,7 @@ final class SettingsSheet: NSObject {
         doneRow.orientation = .horizontal
 
         let stack = NSStackView(views: [
-            title, sceneRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
+            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -222,6 +238,12 @@ final class SettingsSheet: NSObject {
     }
 
     func load() {
+        oceanRow.isHidden = Settings.scene != .oceanDrive
+        let time = Settings.oceanTime
+        oceanPopup.removeAllItems()
+        let times = ["local", "cycle"] + (0..<24).map { String(format: "%02d:00", $0) }
+        oceanPopup.addItems(withTitles: times.contains(time) ? times : times + [time])
+        oceanPopup.selectItem(withTitle: time)
         spanBox.isEnabled = Settings.scene.supportsSpanning
         spanBox.state = Settings.spanning ? .on : .off
         hudBox.state = Settings.hud ? .on : .off
@@ -246,6 +268,7 @@ final class SettingsSheet: NSObject {
         Settings.hud = hudBox.state == .on
         Settings.showPerformance = performanceBox.state == .on
         Settings.denser = densityPopup.indexOfSelectedItem == 1
+        if let time = oceanPopup.titleOfSelectedItem { Settings.oceanTime = time }
         Settings.scene = SceneChoice.allCases[scenePopup.indexOfSelectedItem]
         if let title = backendPopup.titleOfSelectedItem,
             let selected = Settings.scene.supportedBackends.first(where: { $0.title == title })

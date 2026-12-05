@@ -9,6 +9,7 @@ final class SceneRenderer {
 
     private var cellTex: MTLTexture?
     private var glowTex: MTLTexture?
+    private var cpuCoverage: MTLTexture?
     private(set) var cpu: SceneCPU?
     private(set) weak var cpuScene: RenderScene?
     private weak var gpuScene: RenderScene?
@@ -96,6 +97,7 @@ final class SceneRenderer {
         cpu = nil
         cellTex = nil
         glowTex = nil
+        cpuCoverage = nil
         gpu = nil
         gpuSetupFailed = false
         return true
@@ -190,7 +192,10 @@ final class SceneRenderer {
         }
         let timings = profileStages ? stageTimings : nil
         timings?.begin()
+        let style = scene.style
+        var coverage: MTLTexture?
         if backend == .gpu, let gpu {
+            coverage = gpu.grid.tags
             guard
                 let frame = gpu.adapter.prepare(
                     command: cmd, timings: timings, measureGeometry: measureGeometry,
@@ -199,13 +204,26 @@ final class SceneRenderer {
             let layout = hud.layout(for: scene, counter: frame.hudCounter)
             guard
                 gpu.grid.encode(
-                    frame, layout: layout, compactGlow: scene.style.compactGlow, command: cmd, timings: timings,
+                    frame, layout: layout, compactGlow: style.compactGlow, command: cmd, timings: timings,
                     cpuProfile: cpuProfile)
             else { return nil }
         } else {
             let uploadStart = cpuProfile != nil ? threadCPUTime() : 0
             guard let cpu, cpuScene === scene else { return nil }
             let region = MTLRegionMake2D(0, 0, cols, rows)
+            if style.surfaceBacking.w > 0 {
+                if cpuCoverage == nil {
+                    let desc = MTLTextureDescriptor.texture2DDescriptor(
+                        pixelFormat: .r8Uint, width: cols, height: rows, mipmapped: false)
+                    desc.usage = .shaderRead
+                    cpuCoverage = device.makeTexture(descriptor: desc)
+                }
+                guard let cpuCoverage else { return nil }
+                cpu.output.buf.mat.withUnsafeBytes {
+                    cpuCoverage.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols)
+                }
+                coverage = cpuCoverage
+            }
             cpu.output.cells.withUnsafeBytes {
                 grid.cells.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols * 4)
             }
@@ -217,7 +235,7 @@ final class SceneRenderer {
 
         guard
             presenter.encode(
-                grid, style: scene.style, time: scene.time,
+                grid, style: style, coverage: coverage, time: scene.time,
                 origin: SIMD2(originX, originY), cellSize: SIMD2(cellW, cellH), targetSize: targetSize,
                 command: cmd, pass: pass, timings: timings)
         else { return nil }

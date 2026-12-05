@@ -394,6 +394,7 @@ public final class AsciineView: ScreenSaverView {
             sceneChoice = choice
             discardScene()
         }
+        (scene as? BoulevardScene)?.clock = BoulevardClock(argument: Settings.oceanTime) ?? .local
         renderer?.selectBackend(Settings.backend)
     }
 
@@ -722,6 +723,7 @@ public final class AsciineView: ScreenSaverView {
             scene = sceneChoice.make(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
                 seed: seed)
+            (scene as? BoulevardScene)?.clock = BoulevardClock(argument: Settings.oceanTime) ?? .local
         }
         guard let scene = scene else { return false }
 

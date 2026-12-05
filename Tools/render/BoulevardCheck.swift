@@ -27,6 +27,7 @@ func checkBoulevard(device: MTLDevice) throws {
         clipped.allSatisfy({ simd_dot($0 - camera.pos, camera.fwd) >= BoulevardCPU.near - 0.0001 })
     else { throw snapshotError("Near-plane crossing failed.") }
 
+    try checkCivilTime(scene)
     try checkTraffic(scene)
     try checkBrakeLights(renderer: renderer, target: target, queue: queue)
     try checkWindDeterminism(scene)
@@ -35,6 +36,10 @@ func checkBoulevard(device: MTLDevice) throws {
         let moving = BoulevardScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
         for dt: Float in [0, 1.5, 2.5, 4] {
             moving.advance(dt)
+            try compareStreet(moving, renderer: renderer, target: target, queue: queue)
+        }
+        for hour in [6, 12, 18, 0] {
+            moving.clock = .fixed(hour * 3600)
             try compareStreet(moving, renderer: renderer, target: target, queue: queue)
         }
         // Change strength at fixed time to catch stale or hard-coded Metal uniforms.
@@ -124,11 +129,14 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
     let cpu = try drawOffscreen(renderer, scene, into: target, profile: profile)
     cpu.waitUntilCompleted()
     guard cpu.status == .completed, let output = renderer.cpu?.output else { throw snapshotError("CPU render failed.") }
+    if scene.clock == .fixed(12 * 3600) { try checkMiddayBacking(target, queue: queue) }
     let buf = output.buf
     let vehicles = buf.oid.indices.filter { buf.oid[$0] >= Boulevard.firstCarOwner }
     guard vehicles.count > 20,
         vehicles.contains(where: { buf.mat[$0] == Boulevard.Finish.glass.rawValue }),
-        vehicles.contains(where: { buf.mat[$0] == Boulevard.Finish.neon.rawValue && buf.color[$0].max() > 0.9 })
+        vehicles.contains(where: {
+            buf.mat[$0] == Boulevard.Finish.neon.rawValue && buf.color[$0].max() > 0.9 * scene.environment.vehicleLamps
+        })
     else { throw snapshotError("Missing visible car body, windows or lamps.") }
     // Lane paint sits just above the road. The front edge of the canopy
     // occludes the shop glass, with distant hotels beyond the first palm.
@@ -169,6 +177,7 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
     guard gpu.status == .completed, let grid = renderer.gridTextures, let raster = renderer.rasterTextures else {
         throw snapshotError("GPU render failed.")
     }
+    if scene.clock == .fixed(12 * 3600) { try checkMiddayBacking(target, queue: queue) }
     if scene.time == 4 {
         print(
             String(
@@ -181,13 +190,15 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
     }
     guard scene.traffic.cars == poses else { throw snapshotError("Drawing advanced traffic.") }
     let layers = try readOffscreen([grid.cells, raster.tags, raster.depth, grid.glow, raster.attributes], queue: queue)
-    try checkStreetGlow(output.glow, materials: buf.mat, cols: scene.cols, rows: scene.rows)
+    try checkStreetGlow(
+        output.glow, materials: buf.mat, cols: scene.cols, rows: scene.rows, night: scene.environment == .midnight)
     let gpuMaterials = buf.mat.indices.map { layers[1][$0 * 4] }
-    try checkStreetGlow(layers[3], materials: gpuMaterials, cols: scene.cols, rows: scene.rows)
+    try checkStreetGlow(
+        layers[3], materials: gpuMaterials, cols: scene.cols, rows: scene.rows, night: scene.environment == .midnight)
     let vehiclesByOwner = Dictionary(uniqueKeysWithValues: poses.map { (UInt16($0.owner), $0) })
     for i in buf.mat.indices where buf.mat[i] == Boulevard.Finish.neon.rawValue {
         guard let car = vehiclesByOwner[buf.oid[i]], buf.par[i].y < 0.3 else { continue }
-        let expected = car.tailIntensity
+        let expected = car.tailIntensity * scene.environment.vehicleLamps
         guard abs(buf.lum[i] - expected) < 0.0001 else { throw snapshotError("CPU rear lamp ignores braking.") }
     }
     for i in gpuMaterials.indices where gpuMaterials[i] == Boulevard.Finish.neon.rawValue {
@@ -196,7 +207,7 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
         try layers[4].withUnsafeBytes { bytes in
             let green = bytes.loadUnaligned(fromByteOffset: 16 * i + 4, as: Float.self)
             let light = bytes.loadUnaligned(fromByteOffset: 16 * i + 12, as: Float.self)
-            if green < 0.3 && abs(light - car.tailIntensity) > 0.0001 {
+            if green < 0.3 && abs(light - car.tailIntensity * scene.environment.vehicleLamps) > 0.0001 {
                 throw snapshotError("Metal rear lamp ignores braking.")
             }
         }
@@ -237,7 +248,7 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
 }
 
 /// Only neon and lit windows can illuminate the surrounding two columns and one row.
-private func checkStreetGlow(_ glow: [UInt8], materials: [UInt8], cols: Int, rows: Int) throws {
+private func checkStreetGlow(_ glow: [UInt8], materials: [UInt8], cols: Int, rows: Int, night: Bool) throws {
     var litMaterials = Set<UInt8>()
     var reachable = Set<Int>()
     for (i, material) in materials.enumerated()
@@ -248,7 +259,20 @@ private func checkStreetGlow(_ glow: [UInt8], materials: [UInt8], cols: Int, row
         }
         if glow[(i * 4)..<(i * 4 + 3)].contains(where: { $0 > 0 }) { litMaterials.insert(material) }
     }
-    guard litMaterials.count == 2,
+    guard !night || litMaterials.count == 2,
         materials.indices.allSatisfy({ reachable.contains($0) || glow[($0 * 4)..<($0 * 4 + 3)].allSatisfy { $0 == 0 } })
     else { throw snapshotError("Street bloom is missing or extends beyond emissive surfaces.") }
+}
+
+/// At the fixed lens, the center column starts in open sky and ends on the road.
+/// Sample between strokes of the paving glyph, which occupies only part of its cell.
+private func checkMiddayBacking(_ target: MTLTexture, queue: MTLCommandQueue) throws {
+    let bgra = try readOffscreen([target], queue: queue)[0]
+    let x = target.width / 2
+    func blue(_ y: Int) -> Int { Int(bgra[(y * target.width + x) * 4]) }
+    let sky = blue(0)
+    let paving = (target.height - 10..<target.height).map(blue).min()!
+    guard sky > 60, paving < sky / 2 else {
+        throw snapshotError("Midday sky and road backing lost contrast (blue channels \(sky), \(paving)).")
+    }
 }

@@ -14,7 +14,7 @@ private let shaderSource = """
         float time;
         float glow;
         float pad0, pad1;
-        float4 waterTop, waterBottom;
+        float4 waterTop, waterBottom, surfaceBacking;
     };
 
     struct VOut { float4 pos [[position]]; };
@@ -30,7 +30,8 @@ private let shaderSource = """
                                   constant Uniforms &u [[buffer(0)]],
                                   texture2d<float> cells [[texture(0)]],
                                   texture2d<float> atlas [[texture(1)]],
-                                  texture2d<float> glow [[texture(2)]]) {
+                                  texture2d<float> glow [[texture(2)]],
+                                  texture2d<uint, access::read> coverage [[texture(3)]]) {
         constexpr sampler lin(filter::linear, address::clamp_to_edge);
         float2 frag = in.pos.xy;
         float2 uv = frag / float2(u.rw, u.rh);
@@ -43,10 +44,14 @@ private let shaderSource = """
         float2 px = frag - float2(u.ox, u.oy);
         float2 cf = px / float2(u.cw, u.ch);
         float3 halo = glow.sample(lin, cf / float2(u.gw, u.gh)).rgb;
+        int2 ci = int2(floor(cf));
+        bool inGrid = all(ci >= int2(0)) && all(ci < int2(u.gw, u.gh));
+        if (u.surfaceBacking.a > 0 && inGrid && coverage.read(uint2(ci)).r != 0) {
+            col = mix(col, u.surfaceBacking.rgb, u.surfaceBacking.a);
+        }
         col += halo * u.glow;
 
-        int2 ci = int2(floor(cf));
-        if (ci.x >= 0 && ci.y >= 0 && ci.x < int(u.gw) && ci.y < int(u.gh)) {
+        if (inGrid) {
             float4 c = cells.read(uint2(ci));
             int gi = int(c.a * 255.0 + 0.5);
             if (gi > 0) {
@@ -68,6 +73,7 @@ struct ASCIICompositeStyle {
     let top, bottom: V3
     var compactGlow = false
     let glowStrength: Float
+    var surfaceBacking: SIMD4<Float> = .zero
 }
 
 final class ASCIIPresenter {
@@ -137,7 +143,7 @@ final class ASCIIPresenter {
     }
 
     func encode(
-        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, time: Float,
+        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?, time: Float,
         origin: SIMD2<Float>, cellSize: SIMD2<Int>, targetSize: CGSize,
         command: MTLCommandBuffer, pass: MTLRenderPassDescriptor, timings: GPUStageTimings?
     ) -> Bool {
@@ -148,6 +154,7 @@ final class ASCIIPresenter {
             Float(grid.cells.width), Float(grid.cells.height), Float(targetSize.width), Float(targetSize.height),
             time, style.glowStrength, 0, 0,
             top.x, top.y, top.z, 0, bottom.x, bottom.y, bottom.z, 0,
+            style.surfaceBacking.x, style.surfaceBacking.y, style.surfaceBacking.z, style.surfaceBacking.w,
         ]
         let compositePass: MTLRenderPassDescriptor
         if let timings, timings.atStageBoundary, let profiledPass = pass.copy() as? MTLRenderPassDescriptor {
@@ -163,6 +170,7 @@ final class ASCIIPresenter {
         enc.setFragmentTexture(grid.cells, index: 0)
         enc.setFragmentTexture(atlas, index: 1)
         enc.setFragmentTexture(grid.glow, index: 2)
+        enc.setFragmentTexture(coverage, index: 3)
         timings?.sampleRender(enc, stage: .composite, end: false)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         timings?.sampleRender(enc, stage: .composite, end: true)

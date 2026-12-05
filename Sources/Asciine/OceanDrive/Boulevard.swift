@@ -8,7 +8,7 @@ struct Boulevard {
     }
 
     enum Finish: UInt8 {
-        case paving = 2, stucco, glass, window, neon, bark, paint, frond, tailLamp
+        case paving = 2, stucco, glass, window, neon, bark, paint, frond, tailLamp, canopyLamp
 
         var isTwoSided: Bool { self == .frond }
     }
@@ -173,7 +173,7 @@ struct Boulevard {
             box(V3(left, 0.18, 0.11), V3(left + 0.23, 1.68, 0.18), wall)
         }
         box(V3(x, 1.64, -0.1), V3(x + 9.4, 1.97, 1.05), lerp(wall, tube, 0.45))
-        box(V3(x, 1.78, 1.05), V3(x + 9.4, 1.92, 1.09), tube, .neon)
+        box(V3(x, 1.78, 1.05), V3(x + 9.4, 1.92, 1.09), tube, .canopyLamp)
     }
 
     private mutating func palm(x: Float, height: Float, phase: Float) {

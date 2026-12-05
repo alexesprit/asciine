@@ -5,9 +5,11 @@ final class BoulevardCPU: SceneCPU {
     let output: CPUGrid
     private let scene: BoulevardScene
     private var surfaces: [BoulevardSurface]
+    private var staticFaces: [(index: Int, triangles: Range<Int>)] = []
+    private var lighting = BoulevardEnvironment.midnight
     private var staticCount = 0
     private struct Triangle {
-        let a, b, c: Vtx
+        var a, b, c: Vtx
         let material: UInt8
         let owner: UInt16
     }
@@ -27,12 +29,17 @@ final class BoulevardCPU: SceneCPU {
         }
         let moving = Set(scene.world.palms.flatMap(\.movingVertices))
         let indices = scene.world.indices
-        for i in stride(from: 0, to: indices.count, by: 3) {
+        for i in stride(from: 0, to: indices.count, by: 6) {
             if surfaces[Int(indices[i])].tag >> 8 >= Boulevard.firstCarOwner || moving.contains(Int(indices[i])) {
                 continue
             }
-            let face = indices[i..<i + 3].map { surfaces[Int($0)].position }
-            prepare(Self.clipped(face, camera: scene.cam), surface: surfaces[Int(indices[i])], camera: scene.cam)
+            let index = Int(indices[i])
+            let start = triangles.count
+            for offset in [i, i + 3] {
+                let face = indices[offset..<offset + 3].map { surfaces[Int($0)].position }
+                prepare(Self.clipped(face, camera: scene.cam), surface: surfaces[index], camera: scene.cam)
+            }
+            if triangles.count > start { staticFaces.append((index, start..<triangles.count)) }
         }
         staticCount = triangles.count
     }
@@ -56,6 +63,8 @@ final class BoulevardCPU: SceneCPU {
 
     private func prepare(_ points: [V3], surface: BoulevardSurface, camera: Camera) {
         guard points.count >= 3 else { return }
+        let finish = UInt8(truncatingIfNeeded: surface.tag)
+        let material = finish == Boulevard.Finish.canopyLamp.rawValue ? Boulevard.Finish.neon.rawValue : finish
         let rgb = surface.attributes
         let vertices = points.map { point in
             var p = camera.project(point)
@@ -67,8 +76,30 @@ final class BoulevardCPU: SceneCPU {
             triangles.append(
                 Triangle(
                     a: vertices[0], b: vertices[i - 1], c: vertices[i],
-                    material: UInt8(truncatingIfNeeded: surface.tag),
+                    material: material,
                     owner: UInt16(surface.tag >> 8)))
+        }
+    }
+
+    // Keep clipped screen coordinates and update only flat material attributes.
+    private func relightStreet() {
+        guard lighting != scene.environment else { return }
+        lighting = scene.environment
+        for (index, range) in staticFaces {
+            let v = scene.world.vertices[index]
+            let face = scene.world.vertices[index..<index + 4]
+            let center = face.reduce(V3.zero) { $0 + $1.position } / 4
+            let a = BoulevardSurface(v, position: v.position, normal: v.normal, midpoint: center, environment: lighting)
+                .attributes
+            let color = V3(a.x, a.y, a.z)
+            for i in range {
+                triangles[i].a.lum = a.w
+                triangles[i].b.lum = a.w
+                triangles[i].c.lum = a.w
+                triangles[i].a.p = color
+                triangles[i].b.p = color
+                triangles[i].c.p = color
+            }
         }
     }
 
@@ -97,7 +128,8 @@ final class BoulevardCPU: SceneCPU {
                 let vertex = scene.world.vertices[i]
                 let p = center + rotation * vertex.position
                 surfaces[i] = BoulevardSurface(
-                    vertex, position: p, normal: rotation * vertex.normal, midpoint: p, car: car)
+                    vertex, position: p, normal: rotation * vertex.normal, midpoint: p, car: car,
+                    environment: scene.environment)
             }
             project(mesh.vertices)
         }
@@ -134,6 +166,7 @@ final class BoulevardCPU: SceneCPU {
         let start = measure ? CACurrentMediaTime() : 0
         let cpuStart = profile != nil ? threadCPUTime() : 0
         let buf = output.buf
+        relightStreet()
         projectMovingFaces()
         buf.clear()
         for triangle in triangles {

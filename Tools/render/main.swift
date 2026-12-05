@@ -36,6 +36,7 @@ var hud = true
 var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
+var oceanTime: BoulevardClock?
 var denser = false
 var compare = false
 var video: (start: Double, length: Double, fps: Double)?
@@ -63,6 +64,13 @@ while !args.isEmpty {
             exit(2)
         }
         choice = selected
+    case "--ocean-time":
+        guard let clock = BoulevardClock(argument: value()), clock != .local else {
+            FileHandle.standardError.write(
+                Data("Expected --ocean-time HH:MM or cycle for deterministic capture.\n".utf8))
+            exit(2)
+        }
+        oceanTime = clock
     case "--backend":
         guard let selected = RenderBackend(rawValue: value()) else {
             FileHandle.standardError.write(Data("Expected --backend cpu|gpu\n".utf8))
@@ -77,6 +85,11 @@ while !args.isEmpty {
         FileHandle.standardError.write("unknown option \(a)\n".data(using: .utf8)!)
         exit(2)
     }
+}
+
+if oceanTime != nil && (choice != .oceanDrive || compare) {
+    FileHandle.standardError.write(Data("--ocean-time requires an Ocean Drive capture.\n".utf8))
+    exit(2)
 }
 
 guard let device = MTLCreateSystemDefaultDevice(),
@@ -108,6 +121,7 @@ renderer.selectBackend(backend)
 let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
 renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale, denser: denser)
 let scene = choice.make(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed)
+if let oceanTime { (scene as? BoulevardScene)?.clock = oceanTime }
 renderer.hud.showStatus = hud
 FileHandle.standardError.write(
     "grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(using: .utf8)!)

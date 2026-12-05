@@ -3,7 +3,7 @@ import Foundation
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres|ocean-drive] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         FPS is a positive integer.
     """
 
@@ -11,19 +11,23 @@ private func configure(_ arguments: ArraySlice<String>) throws {
     let flags = arguments.dropFirst()
     let path: URL
     var configuration: [String: Any]
+    var oceanTime: String?
     switch arguments.first {
     case "show" where flags.isEmpty:
         path = try settingsPath()
-        configuration = try effectiveSettings(readSettings(path))
+        let saved = try readSettings(path)
+        configuration = effectiveSettings(saved)
+        oceanTime = saved["oceanTime"] as? String
     case "set":
         let parsed = try options(
-            flags, values: ["--scene", "--density", "--fps", "--hud", "--backend", "--display-mode"])
+            flags, values: ["--scene", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time"])
         var changes: [String: Any] = [:]
         for (option, value) in parsed {
             switch (option, value) {
             case ("--density", "normal"), ("--density", "denser"): changes["denser"] = value == "denser"
             case ("--display-mode", "shared"), ("--display-mode", "independent"):
                 changes["spanning"] = value == "shared"
+            case ("--ocean-time", _) where BoulevardClock(argument: value) != nil: changes["oceanTime"] = value
             case ("--fps", _):
                 guard let limit = FrameLimit(argument: value) else {
                     throw CommandError("Expected a positive integer or unlimited for --fps.")
@@ -40,9 +44,11 @@ private func configure(_ arguments: ArraySlice<String>) throws {
         let lock = try acquireBenchmarkLock()
         defer { try? lock.close() }
         configuration = try updateSettings(path, changes)
+        oceanTime = try readSettings(path)["oceanTime"] as? String
     default:
         throw CommandError(usage)
     }
+    configuration["oceanTime"] = oceanTime.flatMap { BoulevardClock(argument: $0) == nil ? nil : $0 } ?? "local"
     configuration["path"] = path.path
     FileHandle.standardOutput.write(try json(configuration))
 }

@@ -33,7 +33,10 @@ extension BoulevardScene {
                 for j in i..<i + 4 {
                     let v = world.vertices[j]
                     let position = v.position + shift + delta * (v.position - origin)
-                    write(j, BoulevardSurface(v, position: position, normal: normal, midpoint: position))
+                    write(
+                        j,
+                        BoulevardSurface(
+                            v, position: position, normal: normal, midpoint: position, environment: environment))
                 }
             }
         }
