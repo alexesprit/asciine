@@ -19,7 +19,10 @@ if CommandLine.arguments.dropFirst().first == "layout" {
 
 if CommandLine.arguments.dropFirst().first == "snapshot" {
     do {
-        exit(try runSnapshots(Array(CommandLine.arguments.dropFirst(2))))
+        exit(
+            try runSnapshots(
+                Array(CommandLine.arguments.dropFirst(2)),
+                options: SceneOptions(environment: ProcessInfo.processInfo.environment)))
     } catch {
         FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
         exit(2)
@@ -135,7 +138,7 @@ guard SceneRenderer.supports(pixels: pixels) else {
 renderer.layout(pixels: pixels, scale: scale, denser: denser)
 let options = SceneOptions(
     rain: rainMode ?? .off, clock: oceanTime ?? .fixed(0),
-    trafficEnabled: ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1")
+    environment: ProcessInfo.processInfo.environment)
 let scene = choice.make(
     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
 renderer.hud.showStatus = hud

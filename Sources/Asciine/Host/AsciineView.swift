@@ -394,7 +394,7 @@ public final class AsciineView: ScreenSaverView {
             sceneChoice = choice
             discardScene()
         }
-        (scene as? IndependentScene)?.configure(sceneOptions)
+        (scene as? IndependentScene)?.configure(Settings.sceneOptions)
         renderer?.selectBackend(Settings.backend)
     }
 
@@ -665,12 +665,6 @@ public final class AsciineView: ScreenSaverView {
         return (layout, display)
     }
 
-    private var sceneOptions: SceneOptions {
-        SceneOptions(
-            rain: Settings.oceanRain, clock: BoulevardClock(argument: Settings.oceanTime) ?? .local,
-            trafficEnabled: ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1")
-    }
-
     private func drawFrame(timing: inout FrameTiming?) -> Bool {
         let measurePerformance = timing != nil
         let profileStages = showPerformance && !isThumbnail
@@ -734,7 +728,7 @@ public final class AsciineView: ScreenSaverView {
                 #endif
                 scene = sceneChoice.make(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed, options: sceneOptions)
+                    seed: seed, options: Settings.sceneOptions)
             }
         }
         guard let scene = scene else { return false }

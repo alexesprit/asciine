@@ -9,9 +9,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
     private struct CarDraw {
         // periphery:ignore - Read by boulevard_vertex.
         var pose: VehiclePose
-        // periphery:ignore - Read by boulevard_vertex.
         var owner: UInt32
-        // periphery:ignore - Read by boulevard_vertex.
         var tailIntensity: Float
     }
     private var cars: [(Range<Int>, CarDraw)] = []
@@ -52,6 +50,10 @@ final class BoulevardGPU: SceneGPU, GridFrame {
             }
         }
         guard
+            MemoryLayout<VehiclePose>.stride == 64, MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16,
+            MemoryLayout<CarDraw>.stride == 80, MemoryLayout<CarDraw>.offset(of: \.owner) == 64,
+            MemoryLayout<CarDraw>.offset(of: \.tailIntensity) == 68,
+            MemoryLayout<WetFootprint>.stride == 32,
             MemoryLayout<PalmFace>.stride == 32, MemoryLayout<PalmPart>.stride == 48,
             let faces = device.makeBuffer(bytes: faceData, length: faceData.count * MemoryLayout<PalmFace>.stride),
             let parts = device.makeBuffer(bytes: partData, length: partData.count * MemoryLayout<PalmPart>.stride),

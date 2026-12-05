@@ -67,7 +67,7 @@ func readSnapshotStages(_ directory: URL, _ name: String, expected: Int) throws 
     return raw as Data
 }
 
-func runSnapshots(_ args: [String]) throws -> Int32 {
+func runSnapshots(_ args: [String], options: SceneOptions) throws -> Int32 {
     if args.first == "inspect" {
         try inspectSnapshot(Array(args.dropFirst()))
         return 0
@@ -77,7 +77,7 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
             let choice = SceneChoice(rawValue: args.count == 5 ? args[4] : "aquarium")
         else { throw snapshotError("Expected --scene aquarium|spheres|ocean-drive.") }
         let directory = try newSnapshotDirectory(args[1])
-        try captureSnapshots(in: directory, revision: args[2], choice: choice)
+        try captureSnapshots(in: directory, revision: args[2], choice: choice, options: options)
         return 0
     }
     if args.count == 4, args[0] == "compare" {
@@ -106,7 +106,7 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
         """)
 }
 
-private func captureSnapshots(in directory: URL, revision: String, choice: SceneChoice) throws {
+private func captureSnapshots(in directory: URL, revision: String, choice: SceneChoice, options: SceneOptions) throws {
     guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
     else { throw snapshotError("Metal is required for offscreen capture.") }
     let seed: UInt64 = 2_770_075_649
@@ -131,7 +131,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
             throw snapshotError(
                 "Fixture expected grid \(cols)x\(rows), got \(renderer.cols)x\(renderer.rows).")
         }
-        let scene = choice.make(cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed)
+        let scene = choice.make(cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
         renderer.hud.showStatus = false
         var previousTick = 0
         for tick in [90, 435, 900] {

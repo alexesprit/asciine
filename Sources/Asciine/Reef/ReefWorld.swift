@@ -26,7 +26,7 @@ final class ReefWorld {
     private(set) var bubbles: [Bubble] = []
     private(set) var corals: [Coral] = []
     private var nextBurst: Float = 5
-    private var acc: Float = 0
+    private var pendingTicks: Double = 0
     private let visW: Float
     private let topY: Float
     private let bounds: SwimBounds
@@ -87,11 +87,10 @@ final class ReefWorld {
     // MARK: simulation
 
     func advance(_ dt: Float) {
-        acc += max(dt, 0)
-        let h: Float = 1 / 60
-        while acc >= h {
-            acc -= h
-            tick(h)
+        pendingTicks += Double(max(dt, 0)) * 60
+        while pendingTicks >= 1 {
+            pendingTicks -= 1
+            tick(1 / 60)
         }
     }
 

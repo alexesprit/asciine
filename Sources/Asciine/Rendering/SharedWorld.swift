@@ -27,14 +27,16 @@ final class LiveWorld {
         let start = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
             guard let self else { return }
-            let tick = Int((CACurrentMediaTime() - start) * 60)
-            if tick > lastScheduledTick {
-                self.world.advanceLive(by: tick - lastScheduledTick)
-                lastScheduledTick = tick
-            }
+            update(scheduledTick: Int((CACurrentMediaTime() - start) * 60))
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func update(scheduledTick: Int) {
+        guard scheduledTick > lastScheduledTick else { return }
+        world.advanceLive(by: scheduledTick - lastScheduledTick)
+        lastScheduledTick = scheduledTick
     }
 
     deinit { timer?.invalidate() }

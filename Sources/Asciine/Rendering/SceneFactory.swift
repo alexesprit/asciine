@@ -1,7 +1,13 @@
 struct SceneOptions {
-    var rain: RainMode = .off
-    var clock: BoulevardClock = .fixed(0)
-    var trafficEnabled = true
+    let rain: RainMode
+    let clock: BoulevardClock
+    let trafficEnabled: Bool
+
+    init(rain: RainMode = .off, clock: BoulevardClock = .fixed(0), environment: [String: String] = [:]) {
+        self.rain = rain
+        self.clock = clock
+        trafficEnabled = environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1"
+    }
 }
 
 extension SceneChoice {

@@ -120,6 +120,13 @@ enum Settings {
         set { var v = current(); v.denser = newValue; save(v) }
     }
 
+    static var sceneOptions: SceneOptions {
+        let values = current()
+        return SceneOptions(
+            rain: values.oceanRain, clock: BoulevardClock(argument: values.oceanTime) ?? .local,
+            environment: ProcessInfo.processInfo.environment)
+    }
+
     static var oceanRain: RainMode {
         get { current().oceanRain }
         set { var v = current(); v.oceanRain = newValue; save(v) }

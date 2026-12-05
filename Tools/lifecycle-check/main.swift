@@ -153,3 +153,37 @@ private func checkResumption() {
 }
 
 checkResumption()
+
+private final class SteppedWorld: SharedWorld {
+    private(set) var tick = 0
+    func seek(to tick: Int) { self.tick = tick }
+    func makeView(display _: DisplayRegion, metrics _: GridMetrics) -> RenderScene {
+        fail("Clock-only fixture received a display")
+    }
+}
+
+private func checkSharedResumption() {
+    let world = SteppedWorld()
+    let live = LiveWorld(world)
+    live.update(scheduledTick: 21600)
+    guard world.tick == 6 else { fail("Shared scheduler replayed the entire live gap") }
+    live.update(scheduledTick: 21600)
+    live.update(scheduledTick: 21601)
+    guard world.tick == 7 else { fail("Shared scheduler retained a catch-up backlog") }
+    world.seek(to: 21602)
+    guard world.tick == 21602 else { fail("Explicit offline target was limited") }
+}
+
+checkSharedResumption()
+
+private func checkFixedStepReef() {
+    let batched = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+    let individual = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+    batched.advance(4)
+    for _ in 0..<240 { individual.advance(1 / 60) }
+    guard batched.time == individual.time, batched.world.fish.pos == individual.world.fish.pos,
+        batched.cam == individual.cam
+    else { fail("Offline Reef replay changed with step partition") }
+}
+
+checkFixedStepReef()
