@@ -2,65 +2,6 @@ import AppKit
 import CoreText
 import Metal
 
-private let shaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct Uniforms {
-        float ox, oy;      // top-left corner of the grid, pixels
-        float cw, ch;      // cell size, pixels
-        float gw, gh;      // grid size, cells
-        float rw, rh;      // target size, pixels
-        float4 gradientTop, gradientBottom, surfaceBacking;
-    };
-
-    struct VOut { float4 pos [[position]]; };
-
-    vertex VOut ascii_vertex(uint vid [[vertex_id]]) {
-        float2 p = float2(float((vid << 1) & 2), float(vid & 2));
-        VOut o;
-        o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
-        return o;
-    }
-
-    fragment float4 ascii_fragment(VOut in [[stage_in]],
-                                  constant Uniforms &u [[buffer(0)]],
-                                  texture2d<float> cells [[texture(0)]],
-                                  texture2d<float> atlas [[texture(1)]],
-                                  texture2d<float> glow [[texture(2)]],
-                                  texture2d<uint, access::read> coverage [[texture(3)]]) {
-        constexpr sampler lin(filter::linear, address::clamp_to_edge);
-        float2 frag = in.pos.xy;
-        float2 uv = frag / float2(u.rw, u.rh);
-
-        // deep water: a little lighter where the light comes in
-        float3 col = mix(u.gradientTop.rgb, u.gradientBottom.rgb, smoothstep(0.0, 0.9, uv.y));
-        float2 v = uv - float2(0.5, 0.42);
-        col *= 1.0 - 0.55 * dot(v, v);
-
-        float2 px = frag - float2(u.ox, u.oy);
-        float2 cf = px / float2(u.cw, u.ch);
-        float3 halo = glow.sample(lin, cf / float2(u.gw, u.gh)).rgb;
-        int2 ci = int2(floor(cf));
-        bool inGrid = all(ci >= int2(0)) && all(ci < int2(u.gw, u.gh));
-        if (u.surfaceBacking.a > 0 && inGrid && coverage.read(uint2(ci)).r != 0) {
-            col = mix(col, u.surfaceBacking.rgb, u.surfaceBacking.a);
-        }
-        col += halo * u.gradientTop.w;
-
-        if (inGrid) {
-            float4 c = cells.read(uint2(ci));
-            int gi = int(c.a * 255.0 + 0.5);
-            if (gi > 0) {
-                int2 lp = int2(floor(px)) - ci * int2(int(u.cw), int(u.ch));
-                float a = atlas.read(uint2(gi * int(u.cw) + lp.x, lp.y)).r;
-                col = mix(col, c.rgb, a);
-            }
-        }
-        return float4(col, 1.0);
-    }
-    """
-
 /// RGBA8Unorm outputs from either backend. Cell alpha holds the glyph atlas index.
 struct ASCIIGridTextures {
     let cells, glow: MTLTexture
@@ -91,7 +32,7 @@ final class ASCIIPresenter {
                 && MemoryLayout<CompositeUniforms>.offset(of: \.gradientBottom) == 48
                 && MemoryLayout<CompositeUniforms>.offset(of: \.surfaceBacking) == 64)
         self.device = device
-        let lib = try device.makeLibrary(source: shaderSource, options: nil)
+        let lib = try ShaderLibrary.load("ASCII", device: device)
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = lib.makeFunction(name: "ascii_vertex")
         d.fragmentFunction = lib.makeFunction(name: "ascii_fragment")

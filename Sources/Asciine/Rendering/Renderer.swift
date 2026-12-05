@@ -131,14 +131,7 @@ final class SceneRenderer {
                 do {
                     guard let adapter = scene.gpuBackend else { throw GridSetupError() }
                     if compiledProgram !== adapter.program {
-                        let options = MTLCompileOptions()
-                        // Swift's material thresholds and byte truncation depend on Float rounding.
-                        if #available(macOS 15.0, *) {
-                            options.mathMode = .safe
-                        } else {
-                            options.fastMathEnabled = false
-                        }
-                        gpuLibrary = try device.makeLibrary(source: adapter.program.source, options: options)
+                        gpuLibrary = try ShaderLibrary.load(adapter.program.libraryName, device: device)
                         compiledProgram = adapter.program
                     }
                     if let library = gpuLibrary {

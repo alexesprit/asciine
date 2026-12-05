@@ -1,114 +1,8 @@
-// swift-format-ignore
-let reefRasterShaderSource = #"""
-struct ResolveUniforms {
-    uint width, height, countStatus, unused;
-    float4 camera;   // x, y, z, focal
-    float4 grid;     // cx, cy, aspect, time
-    float4 sand;     // w holds the anemone radius
-    float4 light, anemone, anemoneTip;
-    float4 right, up, forward;
-};
-
-float reefSmooth(float a, float b, float x) {
-    float t = saturate((x - a) / (b - a));
-    return t * t * (3.0f - 2.0f * t);
-}
-
-float hash01(int x, int y) {
-    uint h = uint(x) * 0x85EBCA6Bu ^ uint(y) * 0xC2B2AE35u;
-    h ^= h >> 15;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12;
-    h *= 0x297A2D39u;
-    h ^= h >> 15;
-    return float(h >> 8) / 16777216.0f;
-}
-
-float noise(float x, float y) {
-    float xi = floor(x), yi = floor(y);
-    float fx = x - xi, fy = y - yi;
-    float u = fx * fx * (3.0f - 2.0f * fx);
-    float v = fy * fy * (3.0f - 2.0f * fy);
-    int ix = int(xi), iy = int(yi);
-    float a = mix(hash01(ix, iy), hash01(ix + 1, iy), u);
-    float b = mix(hash01(ix, iy + 1), hash01(ix + 1, iy + 1), u);
-    return mix(a, b, v);
-}
-
-constant float rasterFar = 64.0f;
-
-struct Rim {
-    bool edge;
-    float x, y;
-};
-
-struct Neighborhood {
-    depth2d<float, access::read> depth;
-    texture2d<uint, access::read> tags;
-    constant ResolveUniforms &u;
-    int2 p;
-    uint tag;
-    float z;
-
-    float inside(int dx, int dy) const {
-        int2 other = p + int2(dx, dy);
-        if (other.x < 0 || other.y < 0 || other.x >= int(u.width) || other.y >= int(u.height)) return 1.0f;
-        uint neighbor = tags.read(uint2(other)).x;
-        if ((neighbor & 0xffffffu) == (tag & 0xffffffu)) return 1.0f;
-        return neighbor != 0 && depth.read(uint2(other)) < z - 0.02f / rasterFar ? 1.0f : 0.0f;
-    }
-
-    Rim rim() const {
-        float l = inside(-1, 0), r = inside(1, 0), u = inside(0, -1), d = inside(0, 1);
-        bool edge = l == 0.0f || r == 0.0f;
-        if (!edge) {
-            if (u == 0.0f && d == 0.0f) return {false, 0.0f, 0.0f};
-            if (u == 0.0f) edge = inside(0, 2) == 1.0f && inside(0, 3) == 1.0f;
-            if (d == 0.0f) edge = inside(0, -2) == 1.0f && inside(0, -3) == 1.0f;
-        }
-        if (!edge) return {false, 0.0f, 0.0f};
-        float ul = inside(-1, -1), ur = inside(1, -1), dl = inside(-1, 1), dr = inside(1, 1);
-        return {true, (ur + 2.0f * r + dr) - (ul + 2.0f * l + dl),
-                      (dl + 2.0f * d + dr) - (ul + 2.0f * u + ur)};
-    }
-};
-
-uchar rimGlyph(Rim rim, bool rounded) {
-    float tx = -rim.y, ty = rim.x;
-    float ax = abs(tx), ay = abs(ty);
-    if (ay < 0.42f * ax) return rim.y > 0.0f ? '-' : '_';
-    if (ax < 0.42f * ay) return rounded ? (rim.x > 0.0f ? '(' : ')') : '|';
-    return tx * ty < 0.0f ? '/' : '\\';
-}
-
-uchar strokeGlyph(float dx, float dy) {
-    float ax = abs(dx), ay = abs(dy);
-    if (ay < 0.42f * ax) return '-';
-    if (ax < 0.42f * ay) return '|';
-    return dx * dy < 0.0f ? '/' : '\\';
-}
-
-// Clip-space w = 1 keeps depth and material parameters affine in cell space,
-// as in the CPU rasterizer. Depth is scaled by a power of two within the scene's range.
-float3 project(float3 p, constant ResolveUniforms &u) {
-    float3 d = p - u.camera.xyz;
-    float z = max(dot(d, u.forward.xyz), \#(Camera.nearDistance)f);
-    float k = u.camera.w / z;
-    return float3(u.grid.x + dot(d, u.right.xyz) * k * u.grid.z,
-                  u.grid.y - dot(d, u.up.xyz) * k, z);
-}
+#include "Reef.h"
 
 float4 clipPosition(float3 cell, constant ResolveUniforms &u) {
     return float4(cell.x * 2.0f / float(u.width) - 1.0f,
                   1.0f - cell.y * 2.0f / float(u.height), cell.z / rasterFar, 1.0f);
-}
-
-struct Surface {
-    float4 positionAndLight, parameterAndTag;
-};
-
-float2 strokeDirection(float2 delta) {
-    return delta / max(length(delta), 1e-4f);
 }
 
 vertex SurfaceVaryings reef_surface_vertex(uint id [[vertex_id]], constant ResolveUniforms &u [[buffer(0)]],
@@ -122,11 +16,6 @@ vertex SurfaceVaryings reef_surface_vertex(uint id [[vertex_id]], constant Resol
 fragment Attributes reef_surface_fragment(SurfaceVaryings v [[stage_in]]) {
     return {v.attributes, v.tag};
 }
-
-struct Detail {
-    float4 a, b, parameterAndBias;
-    uint tag;
-};
 
 struct DetailVaryings {
     float4 position [[position]];
@@ -192,5 +81,3 @@ fragment DetailFragment reef_detail_fragment(DetailVaryings v [[stage_in]]) {
     if (best.z == rasterFar) discard_fragment();
     return {float4(v.parameter, best.w), v.tag, best.z / rasterFar};
 }
-
-"""#

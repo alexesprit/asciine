@@ -38,6 +38,13 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
     view.stopAnimation()
 }
 
+precondition(Camera.nearDistance == ASCIINE_NEAR_DISTANCE)
+precondition(OceanDriveScene.bloomThreshold == OCEAN_BLOOM_THRESHOLD)
+precondition(OceanDriveGeometry.Finish.window.rawValue == OCEAN_WINDOW)
+precondition(OceanDriveGeometry.Finish.neon.rawValue == OCEAN_NEON)
+precondition(OceanDriveGeometry.Finish.tailLamp.rawValue == OCEAN_TAIL_LAMP)
+precondition(OceanDriveGeometry.Finish.canopyLamp.rawValue == OCEAN_CANOPY_LAMP)
+
 NSApplication.shared.setActivationPolicy(.prohibited)
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)

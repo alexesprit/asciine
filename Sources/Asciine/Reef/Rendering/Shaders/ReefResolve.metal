@@ -1,5 +1,49 @@
-// swift-format-ignore
-let reefResolveShaderSource = #"""
+#include "Reef.h"
+
+struct Rim {
+    bool edge;
+    float x, y;
+};
+
+struct Neighborhood {
+    depth2d<float, access::read> depth;
+    texture2d<uint, access::read> tags;
+    constant ResolveUniforms &u;
+    int2 p;
+    uint tag;
+    float z;
+
+    float inside(int dx, int dy) const {
+        int2 other = p + int2(dx, dy);
+        if (other.x < 0 || other.y < 0 || other.x >= int(u.width) || other.y >= int(u.height)) return 1.0f;
+        uint neighbor = tags.read(uint2(other)).x;
+        if ((neighbor & 0xffffffu) == (tag & 0xffffffu)) return 1.0f;
+        return neighbor != 0 && depth.read(uint2(other)) < z - 0.02f / rasterFar ? 1.0f : 0.0f;
+    }
+
+    Rim rim() const {
+        float l = inside(-1, 0), r = inside(1, 0), u = inside(0, -1), d = inside(0, 1);
+        bool edge = l == 0.0f || r == 0.0f;
+        if (!edge) {
+            if (u == 0.0f && d == 0.0f) return {false, 0.0f, 0.0f};
+            if (u == 0.0f) edge = inside(0, 2) == 1.0f && inside(0, 3) == 1.0f;
+            if (d == 0.0f) edge = inside(0, -2) == 1.0f && inside(0, -3) == 1.0f;
+        }
+        if (!edge) return {false, 0.0f, 0.0f};
+        float ul = inside(-1, -1), ur = inside(1, -1), dl = inside(-1, 1), dr = inside(1, 1);
+        return {true, (ur + 2.0f * r + dr) - (ul + 2.0f * l + dl),
+                      (dl + 2.0f * d + dr) - (ul + 2.0f * u + ur)};
+    }
+};
+
+uchar rimGlyph(Rim rim, bool rounded) {
+    float tx = -rim.y, ty = rim.x;
+    float ax = abs(tx), ay = abs(ty);
+    if (ay < 0.42f * ax) return rim.y > 0.0f ? '-' : '_';
+    if (ax < 0.42f * ay) return rounded ? (rim.x > 0.0f ? '(' : ')') : '|';
+    return tx * ty < 0.0f ? '/' : '\\';
+}
+
 Cell background(int2 p, constant ResolveUniforms &u) {
     float time = u.grid.w;
     float dr = float(p.y) + 0.5f - u.grid.y;
@@ -27,18 +71,8 @@ Cell background(int2 p, constant ResolveUniforms &u) {
     return {0, float3(0.0f)};
 }
 
-constant float profileS[] = {0, 0.02, 0.06, 0.12, 0.20, 0.30, 0.42, 0.55, 0.68, 0.80, 0.90, 1.0};
-constant float profileH[] = {0, 0.074, 0.124, 0.168, 0.206, 0.236, 0.248, 0.236, 0.194, 0.132, 0.086, 0.070};
 constant char bodyRamp[] = "-=+#@&%8BQ$";
 constant char armRamp[] = ".:;io08";
-
-float halfHeight(float s) {
-    if (s <= 0.0f) return 0.0f;
-    if (s >= 1.0f) return profileH[11];
-    int i = 1;
-    while (profileS[i] < s) ++i;
-    return mix(profileH[i - 1], profileH[i], (s - profileS[i - 1]) / (profileS[i] - profileS[i - 1]));
-}
 
 Cell body(float3 p, float l, Neighborhood neighbors) {
     float s = 0.5f - p.x;
@@ -108,4 +142,3 @@ kernel void reef_resolve(
         if (lane == 0 && total != 0) atomic_fetch_add_explicit(count, total, memory_order_relaxed);
     }
 }
-"""#

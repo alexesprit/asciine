@@ -16,7 +16,7 @@ Use the exact directory spelling in scene-level types. Under `Sources/Asciine/<S
 | Simulation state, entity behavior, clocks or environmental state | `World/`. Use `<Scene>World` when a distinct world exists. |
 | Backend-independent shapes, mesh construction or rest poses | `Geometry/` |
 | View projection, device buffers, material preparation, drawing or effects | `Rendering/` |
-| Scene Metal source and assembly of the grid program | `Rendering/Shaders/` |
+| Native Metal sources, scene-local headers and the Swift grid program declaration | `Rendering/Shaders/` |
 | Authored resources consumed by this scene | `Assets/`. Verify resource packaging and lookup when adding one. |
 
 Create only the directories the implementation uses. Name domain components for what they represent. Keep effects that interpret a scene's materials or entities with that scene. Reuse the shared grid, indexed buffers and ASCII compositor for their existing services.
@@ -32,6 +32,8 @@ Create only the directories the implementation uses. Name domain components for 
 For a new scene, follow `SceneChoice` in `Rendering/RenderBackend.swift` and construction in `Rendering/SceneFactory.swift` (both under `Sources/Asciine/`). Trace selection through settings, CLI and offscreen capture. Choose a stable external identifier. Preserve existing identifiers when renaming internal types, including `aquarium` for Reef and `ocean-drive` for Ocean Drive. Enable spanning only for a scene that implements the shared-world lifecycle.
 
 Add a new scene root to `SCENE_SOURCES` in the Makefile. Nested Swift files under listed roots are discovered recursively. When moving model or settings code, also inspect the explicit headless and config CLI inputs. Exercise the normal factory and build paths as well as the isolated model.
+
+For a GPU scene, put native `.metal` files directly under `Rendering/Shaders/`. Register its name in `SHADER_SCENES` and use the same name for its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared shader types and cell writers. Keep scene-specific helpers in local headers and keep pipeline creation and bindings in Swift. Follow the native shader section of `docs/scene-organization.md` for compiler selection, header dependencies, math variants and resource layout. Check shader changes with `make saver`, the scene's parity and snapshot checks, and `make ci`.
 
 For behavior-preserving rendering or simulation changes, capture deterministic output before editing. Follow the checkout's `AGENTS.md` visual workflow on the same Metal-capable Mac. Keep the printed pre-change candidate and compare against it after editing. `docs/visual-regression.md` describes fixtures and tolerances. Keep release references read-only.
 

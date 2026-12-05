@@ -69,8 +69,14 @@ protocol GPUScene {
 }
 
 final class GridProgram {
-    let source: String
-    init(source: String) { self.source = source }
+    let libraryName: String
+    init(libraryName: String) {
+        if #available(macOS 15, *) {
+            self.libraryName = libraryName
+        } else {
+            self.libraryName = libraryName + "-legacy"
+        }
+    }
 }
 
 extension RenderScene {

@@ -1,6 +1,6 @@
-// Mesh and stroke formulas mirror Fish.draw, Anemone.draw and the CPU reef drawing passes.
-// swift-format-ignore
-let reefGeometryShaderSource = #"""
+#include "Reef.h"
+
+// Mesh and stroke formulas mirror the CPU reef drawing passes.
 struct GeometryFrame {
     float4 position, forward, up, side, velocity;
     uint4 counts;
@@ -39,7 +39,7 @@ float3 reefNorm(float3 v, float3 fallback = float3(0, 1, 0)) {
 }
 
 float eyeDepth(float3 p, constant ResolveUniforms &u) {
-    return max(dot(p - u.camera.xyz, u.forward.xyz), \#(Camera.nearDistance)f);
+    return max(dot(p - u.camera.xyz, u.forward.xyz), ASCIINE_NEAR_DISTANCE);
 }
 
 float fog(float z) { return clamp(1.0f - (z - 4.7f) * 0.3f, 0.3f, 1.0f); }
@@ -324,4 +324,3 @@ kernel void reef_geometry(constant ResolveUniforms &u [[buffer(0)]],
         details[eyeEnd + rays * 7 + f.counts.z + particle] = particleDetail(particles[particle], particle < f.counts.w, u);
     }
 }
-"""#
