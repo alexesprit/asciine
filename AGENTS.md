@@ -6,6 +6,10 @@ If a change would transfer ownership, give two components authority over the sam
 
 Before finishing, check the actual diff against the same boundaries. If it introduced an unplanned crossing, run the same focused review and share its findings with the user.
 
+# Commit messages
+
+Write commit subjects in the imperative mood. Start with a capitalized verb, such as `Add`, `Fix`, or `Remove`.
+
 # Development commands
 
 | Command | What it does |
