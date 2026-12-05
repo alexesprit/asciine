@@ -21,6 +21,7 @@ public final class AsciineView: ScreenSaverView {
     // nothing a Metal layer presents in such a window ever shows, while
     // ordinary layer contents do.
     private var canvas: NSView?
+    private let hudOverlay = HUDOverlay()
     private var device: MTLDevice?
     private var surfaces: [IOSurface] = []
     private var targets: [MTLTexture] = []
@@ -299,7 +300,7 @@ public final class AsciineView: ScreenSaverView {
             }
             let cpuLabels =
                 frame.backend == .gpu
-                ? ["CPU camera update", "CPU scene uploads + HUD prep"]
+                ? ["CPU camera update", "CPU scene preparation"]
                 : [
                     "CPU geometry generation", "CPU geometry prep + uploads",
                     "CPU software rasterization", "CPU ASCII resolve", "CPU glow blur",
@@ -344,10 +345,12 @@ public final class AsciineView: ScreenSaverView {
         cv.layer?.contentsGravity = .resize
         cv.layer?.backgroundColor = NSColor.black.cgColor
         cv.layer?.isOpaque = true
+        cv.layer?.addSublayer(hudOverlay.layer)
         addSubview(cv)
         canvas = cv
         self.device = device
         renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
+        renderer?.hud.showStatus = false
         renderer?.selectBackend(Settings.backend)
 
         // Since macOS 14 the host process is kept around after the saver is
@@ -411,6 +414,7 @@ public final class AsciineView: ScreenSaverView {
         super.stopAnimation()
         log.info("stop \(Int(self.bounds.width))x\(Int(self.bounds.height))")
         sheet?.closePanel()
+        hudOverlay.layer.isHidden = true
         if !isThumbnail || session != nil { discardScene() }
     }
 
@@ -515,6 +519,7 @@ public final class AsciineView: ScreenSaverView {
         surfaces = []
         targets = []
         canvas?.layer?.contents = nil
+        hudOverlay.layer.isHidden = true
         let all = AsciineView.live.allObjects
         log.notice("dormant; \(all.filter { !$0.dormant }.count) of \(all.count) views still drawing")
         leaveIfNothingToShow()
@@ -629,8 +634,9 @@ public final class AsciineView: ScreenSaverView {
             visibility = window == nil ? "detached" : "hidden"
         }
         let size = renderer?.targetSize ?? .zero
+        let displayLine = HUDOverlay.fittingLine("View \(profileID)  Display \(display) \(asciiName)", in: bounds)
         return [
-            "View \(profileID)  Display \(display) \(asciiName)",
+            displayLine,
             "Preview \(preview)  Visibility \(visibility)",
             "\(renderer?.backend.title ?? "CPU")  \(denser ? "Denser" : "Normal")  Limit \(frameLimit.title)  \(Int(size.width))x\(Int(size.height)) px  \(renderer?.cols ?? 0)x\(renderer?.rows ?? 0) cells",
         ]
@@ -683,7 +689,8 @@ public final class AsciineView: ScreenSaverView {
         if targets.count != 2 || targets[0].width != w || targets[0].height != h {
             guard makeTargets(device, width: w, height: h) else { return false }
         }
-        let scale = virtual?.scale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let backingScale = canvas.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let scale = virtual?.scale ?? backingScale
 
         #if ASCIINE_ENERGY_BENCHMARK
         if let benchmarkReefs, benchmarkReef == nil {
@@ -736,9 +743,7 @@ public final class AsciineView: ScreenSaverView {
         let now = CACurrentMediaTime()
         let dt = lastFrame == 0 ? animationTimeInterval : now - lastFrame
         lastFrame = now
-        renderer.hud = RenderHUD(
-            showStatus: showHUD && !isThumbnail,
-            performance: profileStages ? Self.processPerformance.lines + performance.lines : [])
+        let showStatus = showHUD && !isThumbnail
         (scene as? IndependentScene)?.advanceLive(elapsed: dt)
         timing?.backend = renderer.backend
         timing?.cpuProfile = cpuProfile
@@ -758,7 +763,7 @@ public final class AsciineView: ScreenSaverView {
             let cmd = renderer.draw(
                 scene: scene, pass: pass, present: nil,
                 profileStages: profileStages, measureGeometry: measureEnergy,
-                cpuProfile: cpuProfile)
+                cpuProfile: cpuProfile, collectOverlayStatus: showStatus)
         else { return false }
         if measureEnergy && renderer.backend == .gpu {
             timing?.scene = FrameTimings(
@@ -780,6 +785,12 @@ public final class AsciineView: ScreenSaverView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         canvas.layer?.contents = surfaces[front]
+        hudOverlay.update(
+            HUDLayout(
+                fields: showStatus ? scene.status?.text ?? "" : "",
+                counter: showStatus ? renderer.overlayStatusCounter(for: cmd) : nil,
+                performance: profileStages ? ArraySlice(Self.processPerformance.lines + performance.lines) : []),
+            backingScale: backingScale, bounds: canvas.bounds)
         CATransaction.commit()
         framesDrawn += 1
         return true

@@ -21,6 +21,8 @@ final class SceneRenderer {
     private var attemptedStageTimings = false
     private var lastCommand: MTLCommandBuffer?
     private var sampledStages = false
+    private var overlayCountBuffer: MTLBuffer?
+    private var overlayCountLabel: String?
 
     var gpuScenePreparationTime: CFTimeInterval { gpu?.adapter.scenePreparationTime ?? 0 }
 
@@ -47,6 +49,13 @@ final class SceneRenderer {
     func gpuStages(for command: MTLCommandBuffer) -> [GPUStageTimings.Stage: Double] {
         guard sampledStages, command === lastCommand, command.status == .completed else { return [:] }
         return stageTimings?.results() ?? [:]
+    }
+
+    func overlayStatusCounter(for command: MTLCommandBuffer) -> HUDCounter<UInt32>? {
+        guard command === lastCommand, command.status == .completed else { return nil }
+        if backend == .cpu { return cpu?.hudCounter }
+        guard let overlayCountLabel, let overlayCountBuffer else { return nil }
+        return (overlayCountLabel, overlayCountBuffer.contents().load(as: UInt32.self))
     }
 
     var metrics: GridMetrics {
@@ -176,7 +185,7 @@ final class SceneRenderer {
     func draw(
         scene: RenderScene, pass: MTLRenderPassDescriptor, present drawable: MTLDrawable?,
         profileStages: Bool = false, measureGeometry: Bool = false,
-        cpuProfile: CPUFrameProfile? = nil
+        cpuProfile: CPUFrameProfile? = nil, collectOverlayStatus: Bool = false
     ) -> MTLCommandBuffer? {
         guard presenter.atlas != nil, scene.cols == cols, scene.rows == rows, prepareGrid(scene),
             let grid = gridTextures, let cmd = queue.makeCommandBuffer()
@@ -194,6 +203,7 @@ final class SceneRenderer {
             }
         }
         sampledStages = false
+        overlayCountLabel = nil
         if profileStages && !attemptedStageTimings {
             stageTimings = GPUStageTimings(device: device)
             attemptedStageTimings = true
@@ -207,7 +217,7 @@ final class SceneRenderer {
             guard
                 let frame = gpu.adapter.prepare(
                     command: cmd, timings: timings, measureGeometry: measureGeometry,
-                    collectStatus: hud.showsStatus(for: scene), cpuProfile: cpuProfile)
+                    collectStatus: collectOverlayStatus || hud.showsStatus(for: scene), cpuProfile: cpuProfile)
             else { return nil }
             let layout = hud.layout(for: scene, counter: frame.hudCounter)
             guard
@@ -215,6 +225,9 @@ final class SceneRenderer {
                     frame, layout: layout, compactGlow: style.compactGlow, command: cmd, timings: timings,
                     cpuProfile: cpuProfile)
             else { return nil }
+            if collectOverlayStatus, let counter = frame.hudCounter {
+                copyOverlayCounter(counter, command: cmd)
+            }
         } else {
             let uploadStart = cpuProfile != nil ? threadCPUTime() : 0
             guard let cpu, cpuScene === scene else { return nil }
@@ -252,5 +265,17 @@ final class SceneRenderer {
         lastCommand = cmd
         sampledStages = timings != nil
         return cmd
+    }
+
+    // Read after the host's existing wait for the IOSurface, without a second submission.
+    private func copyOverlayCounter(_ counter: HUDCounter<MTLBuffer>, command: MTLCommandBuffer) {
+        let length = MemoryLayout<UInt32>.size
+        if overlayCountBuffer == nil {
+            overlayCountBuffer = device.makeBuffer(length: length, options: .storageModeShared)
+        }
+        guard let overlayCountBuffer, let blit = command.makeBlitCommandEncoder() else { return }
+        blit.copy(from: counter.value, sourceOffset: 0, to: overlayCountBuffer, destinationOffset: 0, size: length)
+        blit.endEncoding()
+        overlayCountLabel = counter.label
     }
 }

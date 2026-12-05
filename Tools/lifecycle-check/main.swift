@@ -111,6 +111,139 @@ guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"
 else { fail("Run lifecycle checks through make check to isolate settings.") }
 checkSmallTargets()
 
+private final class RetinaHUDWindow: NSWindow {
+    override var backingScaleFactor: CGFloat { 2 }
+}
+
+private func checkHUDDisplayName() {
+    let bounds = CGRect(x: 0, y: 0, width: 520, height: 340)
+    let prefix = "View 1  Display 1234567890 "
+    let shortLine = prefix + "Studio Display"
+    let longLine = prefix + String(repeating: "External Display ", count: 8)
+    let shortened = HUDOverlay.fittingLine(longLine, in: bounds)
+    guard HUDOverlay.fittingLine(shortLine, in: bounds) == shortLine,
+        shortened.hasPrefix(prefix + "External Display"), shortened.hasSuffix("…"),
+        longLine.hasPrefix(String(shortened.dropLast()))
+    else { fail("HUD display name did not truncate with an ellipsis at 520 points.") }
+    let overlay = HUDOverlay()
+    overlay.update(HUDLayout(performance: [shortened]), backingScale: 2, bounds: bounds)
+    guard let textLayer = overlay.layer.sublayers?.first as? CATextLayer,
+        overlay.layer.bounds.contains(textLayer.frame),
+        let label = textLayer.string as? NSAttributedString, label.string == shortened
+    else { fail("Ellipsized display name did not fit the HUD panel at 520 points.") }
+}
+
+checkHUDDisplayName()
+print("Long display names fit the 520-point HUD with an ellipsis.")
+
+private func checkNativeHUD() {
+    Settings.scene = .aquarium
+    Settings.hud = true
+    Settings.showPerformance = true
+    Settings.denser = false
+    for backend in [RenderBackend.cpu, .gpu] {
+        Settings.backend = backend
+        guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 520, height: 340), isPreview: false),
+            let renderer = view.renderer,
+            let panel = view.subviews.first?.layer?.sublayers?.first,
+            let textLayer = panel.sublayers?.first as? CATextLayer
+        else { fail("Missing native HUD layers.") }
+        var normalCellWidth = 0
+        for denser in [false, true] {
+            Settings.denser = denser
+            view.startAnimation()
+            view.animateOneFrame()
+            guard !panel.isHidden, let label = textLayer.string as? NSAttributedString,
+                let status = label.string.split(separator: "\n").first,
+                let count = status.components(separatedBy: "chars ").last.flatMap(UInt32.init),
+                count > 0,
+                let font = label.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+                font.isFixedPitch,
+                label.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .white,
+                let background = panel.backgroundColor, background.alpha > 0, background.alpha < 1,
+                panel.bounds.height > font.pointSize
+            else { fail("\(backend.title) native HUD failed to show a styled scene counter.") }
+            guard font.pointSize == 12 else {
+                fail("\(backend.title) HUD font was \(font.pointSize) pt instead of 12 pt.")
+            }
+            if denser {
+                guard renderer.cellW < normalCellWidth else {
+                    fail("\(backend.title) Denser did not reduce the ASCII cell width.")
+                }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.05))
+                view.animateOneFrame()
+                guard let profile = textLayer.string as? NSAttributedString,
+                    profile.string.contains("callback FPS"), panel.bounds.height > font.pointSize * 2
+                else { fail("\(backend.title) profiler did not reach the native HUD.") }
+                guard panel.bounds.contains(textLayer.frame) else {
+                    fail("\(backend.title) native profiler clipped at 520×340.")
+                }
+            } else {
+                normalCellWidth = renderer.cellW
+            }
+            view.stopAnimation()
+            guard panel.isHidden else { fail("Stopped saver retained its native HUD.") }
+        }
+    }
+    Settings.showPerformance = false
+    Settings.denser = false
+    Settings.backend = .cpu
+}
+
+checkNativeHUD()
+print("Native HUD font size, appearance, counters and profiler passed on CPU and GPU.")
+
+private func checkMixedScaleHUD(layout: String, virtualSize: CGSize, previewWidth: CGFloat) {
+    let fit = previewWidth / virtualSize.width
+    let frame = CGRect(x: 0, y: 0, width: previewWidth, height: virtualSize.height * fit)
+    let retinaScreen = NSScreen.screens.first { $0.backingScaleFactor == 2 }
+    Settings.showPerformance = true
+    Settings.denser = true
+    defer {
+        Settings.showPerformance = false
+        Settings.denser = false
+        Settings.backend = .cpu
+    }
+    for backend in [RenderBackend.cpu, .gpu] {
+        Settings.backend = backend
+        guard let view = AsciineView(frame: frame, isPreview: false),
+            let renderer = view.renderer,
+            let panel = view.subviews.first?.layer?.sublayers?.first,
+            let textLayer = panel.sublayers?.first as? CATextLayer
+        else { fail("Missing mixed-scale HUD layers.") }
+        let window: NSWindow
+        if let retinaScreen {
+            window = NSWindow(
+                contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false, screen: retinaScreen)
+        } else {
+            window = RetinaHUDWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        }
+        window.contentView = view
+        view.configureVirtualLayout(layout, displayID: "display-1")
+        view.startAnimation()
+        view.animateOneFrame()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.05))
+        view.animateOneFrame()
+        guard view.window === window, window.backingScaleFactor == 2,
+            renderer.targetSize == virtualSize,
+            !panel.isHidden, let label = textLayer.string as? NSAttributedString, label.string.contains("callback FPS"),
+            let font = label.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, textLayer.contentsScale == 2
+        else { fail("\(backend.title) HUD did not render at 2× for \(layout).") }
+        guard panel.bounds.contains(textLayer.frame) else { fail("\(backend.title) profiler clipped in \(layout).") }
+        guard font.pointSize == 12 else {
+            fail("\(backend.title) HUD font was \(font.pointSize) pt instead of 12 pt in \(layout).")
+        }
+        view.stopAnimation()
+        window.contentView = nil
+    }
+    let host = retinaScreen == nil ? "simulated 2× backing scale" : "a 2× Retina screen"
+    print("Verified \(virtualSize) fitted to \(frame.size) without HUD clipping on CPU and GPU with \(host).")
+}
+
+checkMixedScaleHUD(layout: "Tests/layouts/single.json", virtualSize: CGSize(width: 640, height: 400), previewWidth: 640)
+checkMixedScaleHUD(
+    layout: "Tests/layouts/scaled-preview.json", virtualSize: CGSize(width: 3840, height: 2160), previewWidth: 1000)
+
 private func checkStreetReframe() {
     Settings.scene = .oceanDrive
     Settings.oceanRain = .on

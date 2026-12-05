@@ -119,16 +119,8 @@ final class ASCIIPresenter {
         ctx.setAllowsFontSubpixelPositioning(true)
         ctx.setShouldSubpixelPositionFonts(true)
 
-        // size the font so that one advance is exactly one cell
-        let probe = NSFont.monospacedSystemFont(ofSize: 100, weight: .medium) as CTFont
-        var zero: [UniChar] = [48]
-        var pg: [CGGlyph] = [0]
-        CTFontGetGlyphsForCharacters(probe, &zero, &pg, 1)
-        var adv = CGSize.zero
-        CTFontGetAdvancesForGlyphs(probe, .horizontal, &pg, &adv, 1)
-        let ratio = adv.width > 1 ? adv.width / 100 : 0.6
-        let size = CGFloat(cw) / ratio
-        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .medium) as CTFont
+        let size = CellFont.size(forAdvance: CGFloat(cw))
+        let font = CellFont.font(ofSize: size) as CTFont
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
         let baseline = ((CGFloat(ch) - (ascent + descent)) / 2 + descent).rounded()
 
