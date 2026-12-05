@@ -87,7 +87,7 @@ final class ReefWorld {
     // MARK: simulation
 
     func advance(_ dt: Float) {
-        acc += min(max(dt, 0), 0.1)
+        acc += max(dt, 0)
         let h: Float = 1 / 60
         while acc >= h {
             acc -= h

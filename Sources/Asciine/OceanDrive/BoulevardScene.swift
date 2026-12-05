@@ -112,6 +112,15 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
 
     func mesh(for car: StreetCar) -> Boulevard.CarMesh { world.carMeshes[car.appearance] }
 
+    // Weather and traffic use integer ticks derived from a Double timeline.
+    // A six-hour Float rollover would needlessly replace the running street.
+    var needsRestart: Bool { false }
+
+    func advanceLive(elapsed: Double) {
+        advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
+        if clock == .local && elapsed > LiveStep.maximumSeconds { updateEnvironment() }
+    }
+
     func advance(_ dt: Float) {
         guard dt > 0 else { return }
         let previous = seconds

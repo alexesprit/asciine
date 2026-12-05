@@ -89,6 +89,7 @@ class SphereScene {
 final class IndependentSpheres: SphereScene, IndependentScene {
     private var localTime: Float = 0
     override var time: Float { localTime }
+    func advanceLive(elapsed: Double) { advance(Float(elapsed)) }
     func advance(_ dt: Float) { localTime += dt }
 }
 
@@ -124,6 +125,9 @@ final class SphereWorld: SharedWorld {
             SIMD2(Float($0.frame.midX - origin.x), Float($0.frame.midY - origin.y))
         }
     }
+
+    // The analytical route evaluates any target tick in constant work.
+    func advanceLive(by ticks: Int) { seek(to: tick + ticks) }
 
     func seek(to tick: Int) {
         self.tick = tick

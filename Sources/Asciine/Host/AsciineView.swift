@@ -716,12 +716,12 @@ public final class AsciineView: ScreenSaverView {
             }
         } else if session != nil || resized || scene == nil || scene?.cols != renderer.cols
             || scene?.rows != renderer.rows
-            || (scene?.time ?? 0) > 6 * 3600
+            || (scene as? IndependentScene)?.needsRestart == true
         {
             session = nil
             projectedDisplay = nil
             projectedLayout = nil
-            if let previous = scene as? IndependentScene, previous.time <= 6 * 3600,
+            if let previous = scene as? IndependentScene, !previous.needsRestart,
                 let reframed = previous.reframed(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
             {
@@ -745,7 +745,7 @@ public final class AsciineView: ScreenSaverView {
         renderer.hud = RenderHUD(
             showStatus: showHUD && !isThumbnail,
             performance: profileStages ? Self.processPerformance.lines + performance.lines : [])
-        (scene as? IndependentScene)?.advance(Float(dt))
+        (scene as? IndependentScene)?.advanceLive(elapsed: dt)
         timing?.backend = renderer.backend
         timing?.cpuProfile = cpuProfile
         if renderer.backend == .cpu {

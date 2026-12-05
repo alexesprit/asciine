@@ -4,12 +4,14 @@ import QuartzCore
 /// revision synchronously, including copying the draw constants into Metal.
 protocol SharedWorld: AnyObject {
     var tick: Int { get }
+    func advanceLive(by ticks: Int)
     func seek(to tick: Int)
     func makeView(display: DisplayRegion, renderer: SceneRenderer) -> RenderScene
     func updateLayout(_ layout: DisplayLayout)
 }
 
 extension SharedWorld {
+    func advanceLive(by ticks: Int) { seek(to: tick + min(ticks, LiveStep.maximumTicks)) }
     func updateLayout(_: DisplayLayout) {}
 }
 
@@ -17,14 +19,19 @@ extension SharedWorld {
 /// a monotonic epoch independently of display callbacks and skipped timer fires.
 final class LiveWorld {
     let world: SharedWorld
+    private var lastScheduledTick = 0
     private var timer: Timer?
 
     init(_ world: SharedWorld) {
         self.world = world
         let start = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak world] _ in
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
             let tick = Int((CACurrentMediaTime() - start) * 60)
-            if let world, tick != world.tick { world.seek(to: tick) }
+            if tick > lastScheduledTick {
+                self.world.advanceLive(by: tick - lastScheduledTick)
+                lastScheduledTick = tick
+            }
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
