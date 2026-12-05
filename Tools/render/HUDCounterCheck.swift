@@ -75,16 +75,21 @@ func checkHUDCounters(device: MTLDevice) throws {
     renderer.layout(pixels: size, scale: 1)
     let fixture = CounterFixture(cols: renderer.cols, rows: renderer.rows)
     let cases: [(UInt32?, String)] = [(42, "speed 1   cells 42"), (0, "speed 1   cells 0"), (nil, "speed 1")]
+    renderer.hud.performance = ["Stats 12.3 ms"]
     for backend in [RenderBackend.cpu, .gpu] {
         renderer.selectBackend(backend)
         for (value, expected) in cases {
             fixture.value = value
             let command = try drawOffscreen(renderer, fixture, into: target)
             command.waitUntilCompleted()
-            guard command.status == .completed, let cells = renderer.gridTextures?.cells else {
+            guard command.status == .completed, let grid = renderer.gridTextures else {
                 throw snapshotError("HUD counter frame failed.")
             }
-            let pixels = try readOffscreen([cells], queue: queue)[0]
+            let layers = try readOffscreen([grid.cells, grid.glow], queue: queue)
+            let pixels = layers[0]
+            guard !layers[1].enumerated().contains(where: { $0.offset % 4 != 3 && $0.element != 0 }) else {
+                throw snapshotError("\(backend.title) HUD text contributed to bloom on an empty scene.")
+            }
             let row = (0..<fixture.cols).map { pixels[(2 * fixture.cols + $0) * 4 + 3] + 32 }
             let actual = String(decoding: row, as: UTF8.self).trimmingCharacters(in: .whitespaces)
             guard actual == expected else {

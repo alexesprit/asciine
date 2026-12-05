@@ -1,6 +1,6 @@
 # Scene rendering
 
-Asciine renders Aquarium and Spheres through the same ASCII grid and compositor. Aquarium animates fish, anemones and bubbles. Spheres draws three moving instances of a single sphere mesh above a ground plane. Its fixed camera and directional light make geometry and shading differences easy to see.
+Asciine renders Aquarium, Spheres and Ocean Drive through the same ASCII grid and compositor. Aquarium animates fish, anemones and bubbles. Spheres draws three moving instances of a single sphere mesh above a ground plane. Its fixed camera and directional light make geometry and shading differences easy to see.
 
 ![Spheres on the GPU at simulation tick 435](../Tests/visual/spheres/gpu-spheres-435.png)
 
@@ -22,6 +22,27 @@ build/asciine-render snapshot capture build/sphere-snapshots local --scene spher
 ```
 
 Run `make check-spheres` to compare both backends against the committed fixtures at ticks 90, 435 and 900. For Aquarium references and stage tolerances, see the [visual regression guide](visual-regression.md).
+
+## Ocean Drive
+
+Ocean Drive is a fixed perspective view of four fictional hotels across a coastal road. Choose **Ocean Drive** in Options or use the configuration CLI. The two capture commands use seed 7 and frame the same buildings at different aspect ratios and densities.
+
+```sh
+Tools/asciine config set --scene ocean-drive --backend gpu --display-mode independent
+make build/asciine-render
+build/asciine-render --scene ocean-drive --backend gpu --seed 7 --size 960x600 --scale 2 --times 0 --no-hud --out build/ocean-normal.png
+build/asciine-render --scene ocean-drive --backend cpu --seed 7 --size 1280x720 --scale 2 --denser --times 0 --no-hud --out build/ocean-denser.png
+build/asciine-render snapshot capture build/ocean-snapshots local --scene ocean-drive
+make check-ocean-drive
+```
+
+Snapshot capture requires a new directory and writes both backends' intermediate stages and composites at three fixed ticks. Palms bend in a light breeze. Repeating a capture with the same seed and simulation time reproduces the same pose. The parity check exercises fixed-seed mesh generation, near clipping, road depth, visible materials and per-cell CPU/GPU agreement.
+
+`Boulevard` generates indexed faces in metres with Y up. Hotels 10–13 face +Z along an X-axis street. The curb is at Z = 2.25 and the two lane centers are at Z = 4 and 7.5. Windows, fins, canopies and the sunrise marquee belong to their hotel. The seed controls window light, palms and the distant roofline. `BoulevardLens` owns the eye position, direction, focal length and framing independently of this layout.
+
+The CPU adapter clips triangles at 0.05 metres and prepares projected triangles for its view. It uses reciprocal depth for screen-space interpolation and restores forward distance for diagnostics. Metal uses the same camera matrix helper and indexed-buffer helper as Spheres. One indexed draw clips in homogeneous coordinates and writes forward distance divided by 64 to the existing depth attachment. The fixed camera keeps the farthest vertex inside that range. Both adapters shade from the same face normals, pigments and finish tags and resolve through the standard glyph atlas, glow blur and compositor. Buildings retain their setup-time shading. Palm fronds use two-sided diffuse lighting and the trunk uses one-sided lighting. Each palm has an anchored lower trunk, a bending upper section and independently swaying fronds. The CPU poses and reprojects the moving faces. Metal retains the rest mesh, face normals and part parameters on the device. Its vertex shader applies the same world-space rotation or shear and inverse-transpose normal transform before lighting and projection. Only time and wind intensity vary per frame. The scene-local wind intensity scales motion, with zero restoring the rest pose. Only neon and lit windows seed Ocean Drive’s glow. A peak RGB channel above 0.70 starts a smooth bright-pass, so saturated signs retain their hue. The glow spreads two columns and one row around those sources. All scenes composite status and performance glyphs after the scene blur.
+
+For Phase 2, place vehicles in the existing lane coordinates and reserve separate object IDs. Keep static buildings in their existing buffers, and update vehicle transforms and lights independently. A moving camera would also require refreshing the CPU projection cache and checking the far depth bound. Fine roof and window details read best at Denser density.
 
 ## Scene and backend responsibilities
 

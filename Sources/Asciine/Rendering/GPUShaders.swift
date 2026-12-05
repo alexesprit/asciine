@@ -23,12 +23,16 @@ float3 packRGB(float3 color) {
     return float3(uchar3(saturate(color) * 255.0f)) / 255.0f;
 }
 
-void storeCell(Cell cell, uint2 p, texture2d<float, access::write> cells,
-               texture2d<float, access::write> glow) {
+void writeGlyph(Cell cell, uint2 p, texture2d<float, access::write> cells) {
     uchar g = cell.glyph;
     float index = g > 32 && g < 127 ? float(g - 32) : 0.0f;
     cells.write(float4(packRGB(cell.color), index / 255.0f), p);
-    glow.write(float4(cell.color * ink(g), 0.0f), p);
+}
+
+void storeCell(Cell cell, uint2 p, texture2d<float, access::write> cells,
+               texture2d<float, access::write> glow) {
+    writeGlyph(cell, p, cells);
+    glow.write(float4(cell.color * ink(cell.glyph), 0.0f), p);
 }
 
 struct SurfaceVaryings {
@@ -47,7 +51,6 @@ kernel void grid_hud(
     const device uchar *text [[buffer(1)]],
     device atomic_uint *count [[buffer(2)]],
     texture2d<float, access::write> cells [[texture(0)]],
-    texture2d<float, access::write> glow [[texture(1)]],
     uint2 p [[thread_position_in_grid]]) {
     uint width = cells.get_width() - 5;
     if (p.x >= width || p.y >= layout.y) return;
@@ -64,7 +67,7 @@ kernel void grid_hud(
         }
         if (divisor > 0) g = uchar('0' + n / divisor % 10);
     }
-    if (g != 255) storeCell({g, float3(0.50f, 0.55f, 0.63f)}, p + uint2(4, 2), cells, glow);
+    if (g != 255) writeGlyph({g, float3(0.50f, 0.55f, 0.63f)}, p + uint2(4, 2), cells);
 }
 
 kernel void grid_blur(

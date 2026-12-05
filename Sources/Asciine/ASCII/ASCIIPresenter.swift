@@ -66,6 +66,7 @@ struct ASCIIGridTextures {
 
 struct ASCIICompositeStyle {
     let top, bottom: V3
+    var compactGlow = false
     let glowStrength: Float
 }
 

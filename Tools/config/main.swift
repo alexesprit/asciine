@@ -3,7 +3,7 @@ import Foundation
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--scene aquarium|spheres|ocean-drive] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         FPS is a positive integer.
     """
 

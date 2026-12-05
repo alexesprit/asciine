@@ -181,7 +181,8 @@ final class SettingsSheet: NSObject {
         frameLimitPopup.target = self
         frameLimitPopup.action = #selector(changed)
         let sceneLabel = NSTextField(labelWithString: "Scene")
-        scenePopup.addItems(withTitles: SceneChoice.allCases.map { $0.rawValue.capitalized })
+        scenePopup.addItems(
+            withTitles: SceneChoice.allCases.map { $0.rawValue.replacingOccurrences(of: "-", with: " ").capitalized })
         scenePopup.setAccessibilityLabel(sceneLabel.stringValue)
         scenePopup.target = self
         scenePopup.action = #selector(changed)

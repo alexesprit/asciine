@@ -12,7 +12,10 @@ final class CPUGrid {
     private var glowA: [V3]
     private var glowB: [V3]
 
-    init(cols: Int, rows: Int) {
+    private let emission: ((UInt8, V3) -> Float)?
+
+    init(cols: Int, rows: Int, emission: ((UInt8, V3) -> Float)? = nil) {
+        self.emission = emission
         buf = CellBuffer(cols: cols, rows: rows)
         cells = [UInt8](repeating: 0, count: cols * rows * 4)
         glow = [UInt8](repeating: 0, count: cols * rows * 4)
@@ -26,8 +29,10 @@ final class CPUGrid {
         for b in text.utf8 {
             if col >= cols - 1 { break }
             let i = row * cols + col
-            buf.glyph[i] = b == 32 ? 0 : b
-            buf.color[i] = tint
+            cells[i * 4] = UInt8(tint.x * 255)
+            cells[i * 4 + 1] = UInt8(tint.y * 255)
+            cells[i * 4 + 2] = UInt8(tint.z * 255)
+            cells[i * 4 + 3] = b > 32 && b < 127 ? b - 32 : 0
             col += 1
         }
     }
@@ -41,7 +46,7 @@ final class CPUGrid {
         }
     }
 
-    func pack(measure: Bool, profile: CPUFrameProfile?) -> CFTimeInterval {
+    func pack(compactGlow: Bool, measure: Bool, profile: CPUFrameProfile?) -> CFTimeInterval {
         let packingStart = profile != nil ? threadCPUTime() : 0
         let n = cols * rows
         for i in 0..<n {
@@ -51,15 +56,20 @@ final class CPUGrid {
             cells[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
             cells[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
             cells[i * 4 + 3] = g > 32 && g < 127 ? g - 32 : 0
-            glowA[i] = c * ink(g)
+            glowA[i] = c * (emission?(buf.mat[i], c) ?? ink(g))
         }
         // blur: wide across, narrow down (cells are twice as tall as wide)
         let blurStart = measure ? CACurrentMediaTime() : 0
         let blurCPUStart = profile != nil ? threadCPUTime() : 0
-        blurH(&glowA, &glowB, 3)
-        blurH(&glowB, &glowA, 2)
-        blurV(&glowA, &glowB, 1)
-        blurV(&glowB, &glowA, 1)
+        if compactGlow {
+            blurH(&glowA, &glowB, 2)
+            blurV(&glowB, &glowA, 1)
+        } else {
+            blurH(&glowA, &glowB, 3)
+            blurH(&glowB, &glowA, 2)
+            blurV(&glowA, &glowB, 1)
+            blurV(&glowB, &glowA, 1)
+        }
         let blurCPUEnd = profile != nil ? threadCPUTime() : 0
         let blurTime = measure ? CACurrentMediaTime() - blurStart : 0
         for i in 0..<n {
@@ -107,8 +117,7 @@ final class CPUGrid {
         for r in 0..<rows {
             var line = [UInt8]()
             for c in 0..<cols {
-                let g = buf.glyph[r * cols + c]
-                line.append(g > 32 && g < 127 ? g : 32)
+                line.append(cells[(r * cols + c) * 4 + 3] + 32)
             }
             out += String(decoding: line, as: UTF8.self) + "\n"
         }

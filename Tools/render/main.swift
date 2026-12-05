@@ -36,6 +36,7 @@ var hud = true
 var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
+var denser = false
 var compare = false
 var video: (start: Double, length: Double, fps: Double)?
 
@@ -54,10 +55,11 @@ while !args.isEmpty {
     case "--text": asText = true
     case "--no-hud": hud = false
     case "--debug": debug = true
+    case "--denser": denser = true
     case "--compare": compare = true
     case "--scene":
         guard let selected = SceneChoice(rawValue: value()) else {
-            FileHandle.standardError.write(Data("Expected --scene aquarium|spheres\n".utf8))
+            FileHandle.standardError.write(Data("Expected --scene aquarium|spheres|ocean-drive\n".utf8))
             exit(2)
         }
         choice = selected
@@ -88,6 +90,7 @@ if compare {
     do {
         switch choice {
         case .aquarium: try compareBackends(device: device)
+        case .oceanDrive: try checkBoulevard(device: device)
         case .spheres: try compareSphereBackends(device: device)
         }
         exit(0)
@@ -103,7 +106,7 @@ if asText && backend == .gpu {
 guard choice.supportedBackends.contains(backend) else { exit(2) }
 renderer.selectBackend(backend)
 let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
-renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale)
+renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale, denser: denser)
 let scene = choice.make(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed)
 renderer.hud.showStatus = hud
 FileHandle.standardError.write(

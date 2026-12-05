@@ -7,7 +7,7 @@ SWIFTC    := xcrun swiftc
 SWIFTFLAGS := -O -wmo -swift-version 5 -parse-as-library -module-name $(NAME)
 
 ASCIINE_SRC  := Sources/Asciine
-CORE      := $(wildcard $(ASCIINE_SRC)/Spheres/*.swift $(ASCIINE_SRC)/Reef/*.swift $(ASCIINE_SRC)/Reef/Metal/*.swift $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
+CORE      := $(wildcard $(ASCIINE_SRC)/OceanDrive/*.swift $(ASCIINE_SRC)/Spheres/*.swift $(ASCIINE_SRC)/Reef/*.swift $(ASCIINE_SRC)/Reef/Metal/*.swift $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
 SOURCES   := $(CORE) $(wildcard $(ASCIINE_SRC)/Host/*.swift)
 RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
@@ -20,12 +20,12 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: fps-snapshot check-fps check-spheres
+.PHONY: fps-snapshot check-fps check-spheres check-ocean-drive
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
 
-ci: lint format unused check check-benchmark check-visual check-spheres
+ci: lint format unused check check-benchmark check-visual check-spheres check-ocean-drive
 
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
@@ -158,6 +158,9 @@ fps-snapshot check-fps:
 			SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/fps-module-cache -D ASCIINE_ENERGY_BENCHMARK"; \
 		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
 		else build/energy/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
+
+check-ocean-drive: build/asciine-render
+	build/asciine-render --scene ocean-drive --compare
 
 check-spheres: build/asciine-render
 	build/asciine-render --scene spheres --compare

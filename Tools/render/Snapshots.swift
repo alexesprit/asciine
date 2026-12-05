@@ -49,7 +49,7 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
     if [3, 5].contains(args.count), args[0] == "capture" {
         guard args.count == 3 || args[3] == "--scene",
             let choice = SceneChoice(rawValue: args.count == 5 ? args[4] : "aquarium")
-        else { throw snapshotError("Expected --scene aquarium|spheres.") }
+        else { throw snapshotError("Expected --scene aquarium|spheres|ocean-drive.") }
         let directory = try newSnapshotDirectory(args[1])
         try captureSnapshots(in: directory, revision: args[2], choice: choice)
         return 0
@@ -74,7 +74,7 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
     throw snapshotError(
         """
         Usage
-          asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres]
+          asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres|ocean-drive]
           asciine-render snapshot compare REFERENCE CANDIDATE NEW_REPORT_DIRECTORY
         """)
 }

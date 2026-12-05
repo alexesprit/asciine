@@ -15,10 +15,11 @@ enum RenderBackend: String, CaseIterable {
 
 enum SceneChoice: String, CaseIterable {
     case aquarium, spheres
+    case oceanDrive = "ocean-drive"
 
     var supportedBackends: [RenderBackend] {
         switch self {
-        case .aquarium, .spheres: return [.cpu, .gpu]
+        case .aquarium, .spheres, .oceanDrive: return [.cpu, .gpu]
         }
     }
 }

@@ -100,7 +100,7 @@ final class GPURenderer {
     private struct SetupError: Error {}
 
     func encode(
-        _ frame: GridFrame, layout: HUDLayout<MTLBuffer>, command: MTLCommandBuffer,
+        _ frame: GridFrame, layout: HUDLayout<MTLBuffer>, compactGlow: Bool, command: MTLCommandBuffer,
         timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?
     ) -> Bool {
         rasterPass.sampleBufferAttachments[0]?.sampleBuffer = nil
@@ -150,6 +150,32 @@ final class GPURenderer {
                 })
         else { return false }
 
+        func blurPass(
+            _ directionAndRadius: SIMD2<Int32>, from source: MTLTexture, to dest: MTLTexture,
+            start: Bool = false, end: Bool = false
+        ) -> Bool {
+            var step = directionAndRadius
+            return dispatch(
+                .postProcessing, pipeline: blur, width: cells.width, height: cells.height,
+                start: start, end: end
+            ) { enc in
+                enc.setBytes(&step, length: MemoryLayout<SIMD2<Int32>>.size, index: 0)
+                enc.setTexture(source, index: 0)
+                enc.setTexture(dest, index: 1)
+            }
+        }
+        let endAtBlur = layout.height == 0
+        if compactGlow {
+            guard blurPass(SIMD2(2, 0), from: glowA, to: glowB, start: true),
+                blurPass(SIMD2(0, -1), from: glowB, to: glow, end: endAtBlur)
+            else { return false }
+        } else {
+            guard blurPass(SIMD2(3, 0), from: glowA, to: glowB, start: true),
+                blurPass(SIMD2(2, 0), from: glowB, to: glowA),
+                blurPass(SIMD2(0, 1), from: glowA, to: glowB),
+                blurPass(SIMD2(0, -1), from: glowB, to: glow, end: endAtBlur)
+            else { return false }
+        }
         if layout.height > 0 {
             let start = cpuProfile != nil ? threadCPUTime() : 0
             let width = cells.width - 5
@@ -165,7 +191,7 @@ final class GPURenderer {
             guard
                 dispatch(
                     .postProcessing, pipeline: hud, width: width, height: layout.height,
-                    end: false,
+                    start: false,
                     bind: { enc in
                         enc.setBytes(&dimensions, length: MemoryLayout.size(ofValue: dimensions), index: 0)
                         enc.setBuffer(staging, offset: 0, index: 1)
@@ -176,28 +202,10 @@ final class GPURenderer {
                             enc.setBytes(&zero, length: 4, index: 2)
                         }
                         enc.setTexture(cells, index: 0)
-                        enc.setTexture(glowA, index: 1)
                     })
             else { return false }
         }
 
-        func blurPass(
-            _ directionAndRadius: SIMD2<Int32>, from source: MTLTexture, to dest: MTLTexture,
-            start: Bool = false, end: Bool = false
-        ) -> Bool {
-            var step = directionAndRadius
-            return dispatch(
-                .postProcessing, pipeline: blur, width: cells.width, height: cells.height,
-                start: start, end: end
-            ) { enc in
-                enc.setBytes(&step, length: MemoryLayout<SIMD2<Int32>>.size, index: 0)
-                enc.setTexture(source, index: 0)
-                enc.setTexture(dest, index: 1)
-            }
-        }
-        return blurPass(SIMD2(3, 0), from: glowA, to: glowB, start: layout.height == 0)
-            && blurPass(SIMD2(2, 0), from: glowB, to: glowA)
-            && blurPass(SIMD2(0, 1), from: glowA, to: glowB)
-            && blurPass(SIMD2(0, -1), from: glowB, to: glow, end: true)
+        return true
     }
 }

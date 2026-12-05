@@ -152,9 +152,9 @@ final class SceneRenderer {
         guard let cpu else { return nil }
         let timing = cpu.render(measure: measure, profile: profile)
         let layout = hud.layout(for: scene, counter: cpu.hudCounter)
-        layout.writeLines(formatCount: String.init) { cpu.output.drawHUD($0, row: $1 + 2) }
         let start = measure ? CACurrentMediaTime() : 0
-        let glow = cpu.output.pack(measure: measure, profile: profile)
+        let glow = cpu.output.pack(compactGlow: scene.style.compactGlow, measure: measure, profile: profile)
+        layout.writeLines(formatCount: String.init) { cpu.output.drawHUD($0, row: $1 + 2) }
         return measure
             ? FrameTimings(
                 geometry: timing.geometry, resolve: timing.resolve,
@@ -197,7 +197,10 @@ final class SceneRenderer {
                     collectStatus: hud.showsStatus(for: scene), cpuProfile: cpuProfile)
             else { return nil }
             let layout = hud.layout(for: scene, counter: frame.hudCounter)
-            guard gpu.grid.encode(frame, layout: layout, command: cmd, timings: timings, cpuProfile: cpuProfile)
+            guard
+                gpu.grid.encode(
+                    frame, layout: layout, compactGlow: scene.style.compactGlow, command: cmd, timings: timings,
+                    cpuProfile: cpuProfile)
             else { return nil }
         } else {
             let uploadStart = cpuProfile != nil ? threadCPUTime() : 0

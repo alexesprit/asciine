@@ -1,6 +1,6 @@
 # Asciine
 
-Asciine is a native macOS screensaver for procedural ASCII worlds. Each display runs its own view. Aquarium animates fish, anemones and bubbles in a blue underwater scene. Spheres renders three lit, moving spheres above a dotted plane. Both scenes support CPU and Metal GPU rendering.
+Asciine is a native macOS screensaver for procedural ASCII worlds. Each display runs its own view. Aquarium animates fish, anemones and bubbles in a blue underwater scene. Spheres renders three lit, moving spheres above a dotted plane. Ocean Drive depicts a coastal Art Deco street at blue hour. All three scenes support CPU and Metal GPU rendering.
 
 Asciine originated from [ASCII Reef by a0s](https://github.com/a0s/ascii-reef). Asciine is distributed under the [MIT license](LICENSE).
 
