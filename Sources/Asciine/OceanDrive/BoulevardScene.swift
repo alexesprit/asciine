@@ -18,10 +18,25 @@ struct BoulevardLens {
 
 final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
     let cols, rows: Int
+    private let lens: BoulevardLens
     let cam: Camera
     static let bloomThreshold: Float = 0.70
     let world: Boulevard
     private(set) var traffic: OceanTraffic
+    private(set) var weather: BoulevardWeather
+    private let seed: UInt64
+    var rainMode: RainMode {
+        get { weather.mode }
+        set {
+            guard newValue != weather.mode else { return }
+            if seconds == 0 {
+                weather = BoulevardWeather(seed: seed, mode: newValue)
+            } else {
+                weather.mode = newValue
+            }
+        }
+    }
+    lazy var lamps = BoulevardLamps(world: world)
     private var seconds: Double = 0
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
@@ -53,6 +68,9 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: BoulevardLens = BoulevardLens(),
         traffic: OceanTraffic? = nil, now: @escaping () -> Date = Date.init
     ) {
+        self.lens = lens
+        self.seed = seed
+        weather = BoulevardWeather(seed: seed)
         self.now = now
         self.cols = cols
         self.rows = rows
@@ -65,12 +83,31 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
                 seed: seed, settings: Boulevard.trafficSettings, warmupTicks: enabled ? 30 * OceanTraffic.hz : 0)
     }
 
+    /// A grid change needs fresh projection caches but retains the running simulation.
+    init(reframing street: BoulevardScene, cols: Int, rows: Int, cellAspect: Float) {
+        self.cols = cols
+        self.rows = rows
+        lens = street.lens
+        cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
+        seed = street.seed
+        world = street.world
+        weather = street.weather
+        traffic = street.traffic
+        seconds = street.seconds
+        now = street.now
+        clock = street.clock
+        environment = street.environment
+        civilSeconds = street.civilSeconds
+        windIntensity = street.windIntensity
+    }
+
     func mesh(for car: StreetCar) -> Boulevard.CarMesh { world.carMeshes[car.appearance] }
 
     func advance(_ dt: Float) {
         guard dt > 0 else { return }
         let previous = seconds
         seconds += Double(dt)
+        weather.advance(to: Int((seconds * Double(BoulevardWeather.hz)).rounded()))
         if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
         if !world.carMeshes.isEmpty { traffic.advance(to: Int(seconds * Double(OceanTraffic.hz))) }
     }

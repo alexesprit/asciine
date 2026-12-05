@@ -27,6 +27,7 @@ func checkBoulevard(device: MTLDevice) throws {
         clipped.allSatisfy({ simd_dot($0 - camera.pos, camera.fwd) >= BoulevardCPU.near - 0.0001 })
     else { throw snapshotError("Near-plane crossing failed.") }
 
+    try checkBoulevardRain(cols: scene.cols, rows: scene.rows, aspect: scene.cam.aspect)
     try checkCivilTime(scene)
     try checkTraffic(scene)
     try checkBrakeLights(renderer: renderer, target: target, queue: queue)
@@ -42,6 +43,21 @@ func checkBoulevard(device: MTLDevice) throws {
             moving.clock = .fixed(hour * 3600)
             try compareStreet(moving, renderer: renderer, target: target, queue: queue)
         }
+        moving.rainMode = .on
+        for hour in [0, 12] {
+            moving.clock = .fixed(hour * 3600)
+            moving.advance(1)
+            try compareStreet(moving, renderer: renderer, target: target, queue: queue)
+        }
+        let episodes = BoulevardScene(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        episodes.rainMode = .dynamic
+        for seconds: Float in [5, 15, 28, 35, 55, 75, 80] {
+            episodes.advance(seconds - episodes.time)
+            try compareStreet(episodes, renderer: renderer, target: target, queue: queue)
+        }
+        moving.rainMode = .off
+        moving.clock = .fixed(0)
         // Change strength at fixed time to catch stale or hard-coded Metal uniforms.
         for strength: Float in [0, 0.45, 1.6] {
             moving.windIntensity = strength
@@ -230,6 +246,17 @@ private func compareStreet(_ scene: BoulevardScene, renderer: SceneRenderer, tar
                 }
                 palmCells += 1
                 if abs(gpuLight - buf.lum[i]) > 0.0001 { palmLightingDifferences += 1 }
+            }
+        }
+        if scene.weather.hasDrops, gpuMaterials[i] == buf.mat[i],
+            buf.mat[i] == 0 || buf.mat[i] == Boulevard.Finish.paving.rawValue
+        {
+            let a = output.cells[offset + 3], b = layers[0][offset + 3]
+            let drops: [UInt8] = [ch("|") - 32, ch("/") - 32, ch("\\") - 32]
+            if drops.contains(a) || drops.contains(b) {
+                guard a == b,
+                    (0..<3).allSatisfy({ abs(Int(output.cells[offset + $0]) - Int(layers[0][offset + $0])) <= 1 })
+                else { throw snapshotError("Rain stroke differs at matched cell \(i), time \(scene.time).") }
             }
         }
         if (0..<4).contains(where: {

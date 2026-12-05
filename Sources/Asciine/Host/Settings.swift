@@ -20,10 +20,12 @@ enum Settings {
         var denser = false
         var frameLimit = FrameLimit.fps30
         var scene = SceneChoice.aquarium
+        var oceanRain = RainMode.off
         var oceanTime = "local"
         var backend = RenderBackend.cpu
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
+            oceanRain = RainMode(saved: source("oceanRain"))
             if let time = source("oceanTime") as? String, BoulevardClock(argument: time) != nil { oceanTime = time }
             if let v = source("spanning") as? Bool { spanning = v }
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
@@ -83,7 +85,8 @@ enum Settings {
     private static func save(_ values: Values) {
         guard values != current() else { return }
         let saved: [String: Any] = [
-            "oceanTime": values.oceanTime, "scene": values.scene.rawValue, "hud": values.hud,
+            "oceanRain": values.oceanRain.rawValue, "oceanTime": values.oceanTime, "scene": values.scene.rawValue,
+            "hud": values.hud,
             "showPerformance": values.showPerformance,
             "spanning": values.spanning, "denser": values.denser,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
@@ -115,6 +118,11 @@ enum Settings {
     static var denser: Bool {
         get { current().denser }
         set { var v = current(); v.denser = newValue; save(v) }
+    }
+
+    static var oceanRain: RainMode {
+        get { current().oceanRain }
+        set { var v = current(); v.oceanRain = newValue; save(v) }
     }
 
     static var oceanTime: String {
@@ -152,6 +160,7 @@ final class SettingsSheet: NSObject {
     private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
     private let densityPopup = NSPopUpButton()
     private let frameLimitPopup = NSPopUpButton()
+    private let rainPopup = NSPopUpButton()
     private let oceanPopup = NSPopUpButton()
     private let oceanRow = NSStackView()
     private let scenePopup = NSPopUpButton()
@@ -159,7 +168,7 @@ final class SettingsSheet: NSObject {
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 378)
+        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 410)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled], backing: .buffered, defer: true)
@@ -198,8 +207,14 @@ final class SettingsSheet: NSObject {
         scenePopup.action = #selector(changed)
         let sceneRow = NSStackView(views: [sceneLabel, scenePopup])
         let oceanLabel = NSTextField(labelWithString: "Boulevard time")
-        oceanRow.addArrangedSubview(oceanLabel)
-        oceanRow.addArrangedSubview(oceanPopup)
+        oceanRow.orientation = .vertical
+        oceanRow.alignment = .leading
+        oceanRow.addArrangedSubview(NSStackView(views: [oceanLabel, oceanPopup]))
+        rainPopup.addItems(withTitles: RainMode.allCases.map { $0.rawValue.capitalized })
+        rainPopup.setAccessibilityLabel("Rain mode")
+        oceanRow.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "Rain"), rainPopup]))
+        rainPopup.target = self
+        rainPopup.action = #selector(changed)
         oceanPopup.setAccessibilityLabel(oceanLabel.stringValue)
         oceanPopup.target = self
         oceanPopup.action = #selector(changed)
@@ -239,6 +254,7 @@ final class SettingsSheet: NSObject {
 
     func load() {
         oceanRow.isHidden = Settings.scene != .oceanDrive
+        rainPopup.selectItem(at: RainMode.allCases.firstIndex(of: Settings.oceanRain)!)
         let time = Settings.oceanTime
         oceanPopup.removeAllItems()
         let times = ["local", "cycle"] + (0..<24).map { String(format: "%02d:00", $0) }
@@ -264,6 +280,7 @@ final class SettingsSheet: NSObject {
     }
 
     @objc private func changed() {
+        Settings.oceanRain = RainMode.allCases[rainPopup.indexOfSelectedItem]
         Settings.spanning = spanBox.state == .on
         Settings.hud = hudBox.state == .on
         Settings.showPerformance = performanceBox.state == .on

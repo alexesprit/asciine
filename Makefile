@@ -25,7 +25,7 @@ INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 all: saver
 
-ci: lint format unused check check-traffic check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
+ci: lint format unused check check-weather check-traffic check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
 
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
@@ -158,6 +158,14 @@ fps-snapshot check-fps:
 			SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/fps-module-cache -D ASCIINE_ENERGY_BENCHMARK"; \
 		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
 		else build/energy/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
+
+.PHONY: check-weather
+check-weather: build/weather-check
+	build/weather-check
+
+build/weather-check: $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/BoulevardWeather.swift $(ASCIINE_SRC)/OceanDrive/RainCurtain.swift Tools/weather-tests/main.swift
+	@mkdir -p build
+	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/weather-module-cache $^ -o $@
 
 TRAFFIC_CHECK := $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/StreetCar.swift Tools/traffic-tests/main.swift
 build/traffic-check: $(TRAFFIC_CHECK)

@@ -36,6 +36,7 @@ var hud = true
 var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
+var rainMode: RainMode?
 var oceanTime: BoulevardClock?
 var denser = false
 var compare = false
@@ -64,6 +65,13 @@ while !args.isEmpty {
             exit(2)
         }
         choice = selected
+    case "--rain": rainMode = .on
+    case "--rain-mode":
+        guard let mode = RainMode(rawValue: value()) else {
+            FileHandle.standardError.write(Data("Expected --rain-mode off|on|dynamic.\n".utf8))
+            exit(2)
+        }
+        rainMode = mode
     case "--ocean-time":
         guard let clock = BoulevardClock(argument: value()), clock != .local else {
             FileHandle.standardError.write(
@@ -87,8 +95,8 @@ while !args.isEmpty {
     }
 }
 
-if oceanTime != nil && (choice != .oceanDrive || compare) {
-    FileHandle.standardError.write(Data("--ocean-time requires an Ocean Drive capture.\n".utf8))
+if (rainMode != nil || oceanTime != nil) && (choice != .oceanDrive || compare) {
+    FileHandle.standardError.write(Data("Weather and time options require an Ocean Drive capture.\n".utf8))
     exit(2)
 }
 
@@ -121,6 +129,7 @@ renderer.selectBackend(backend)
 let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
 renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale, denser: denser)
 let scene = choice.make(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed)
+if let rainMode { (scene as? BoulevardScene)?.rainMode = rainMode }
 if let oceanTime { (scene as? BoulevardScene)?.clock = oceanTime }
 renderer.hud.showStatus = hud
 FileHandle.standardError.write(

@@ -187,6 +187,7 @@ final class BoulevardCPU: SceneCPU {
             }
             buf.color[i] = buf.par[i] * light
         }
+        if scene.weather.wetness > 0 || scene.weather.hasDrops { scene.shadeWeather(buf) }
         if let profile {
             profile.softwareRaster += resolveCPU - cpuStart
             profile.resolve += threadCPUTime() - resolveCPU
