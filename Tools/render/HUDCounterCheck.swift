@@ -21,7 +21,6 @@ private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
         output = CPUGrid(cols: cols, rows: rows)
     }
 
-    func advance(_: Float) {}
     func makeCPU() -> SceneCPU { self }
     func render(measure _: Bool, profile _: CPUFrameProfile?) -> (geometry: Double, resolve: Double) {
         output.buf.clear()

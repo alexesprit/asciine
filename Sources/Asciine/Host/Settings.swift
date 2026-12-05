@@ -14,6 +14,7 @@ enum Settings {
     static let module = "io.github.alexesprit.asciine"
 
     private struct Values: Equatable {
+        var spanning = false
         var hud = true
         var showPerformance = false
         var denser = false
@@ -22,6 +23,7 @@ enum Settings {
         var backend = RenderBackend.cpu
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
+            if let v = source("spanning") as? Bool { spanning = v }
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
             if let v = source("hud") as? Bool { hud = v }
             if let v = source("showPerformance") as? Bool { showPerformance = v }
@@ -80,7 +82,7 @@ enum Settings {
         guard values != current() else { return }
         let saved: [String: Any] = [
             "scene": values.scene.rawValue, "hud": values.hud, "showPerformance": values.showPerformance,
-            "denser": values.denser,
+            "spanning": values.spanning, "denser": values.denser,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
         ]
         if let data = try? PropertyListSerialization.data(fromPropertyList: saved, format: .xml, options: 0) {
@@ -90,6 +92,11 @@ enum Settings {
         }
         // If the write failed, the choice still holds while this process lives.
         cached = (stamp(), values)
+    }
+
+    static var spanning: Bool {
+        get { current().spanning }
+        set { var v = current(); v.spanning = newValue; save(v) }
     }
 
     static var hud: Bool {
@@ -132,6 +139,7 @@ final class SettingsSheet: NSObject {
     private let content: NSView
     private var panel: NSPanel?
     private var watch: Timer?
+    private let spanBox = NSButton(checkboxWithTitle: "Span displays", target: nil, action: nil)
     private let hudBox = NSButton(checkboxWithTitle: "Show the status line", target: nil, action: nil)
     private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
     private let densityPopup = NSPopUpButton()
@@ -141,7 +149,7 @@ final class SettingsSheet: NSObject {
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 300)
+        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 338)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled], backing: .buffered, defer: true)
@@ -159,6 +167,8 @@ final class SettingsSheet: NSObject {
         done.keyEquivalent = "\r"
         done.bezelStyle = .rounded
 
+        spanBox.target = self
+        spanBox.action = #selector(changed)
         hudBox.target = self
         hudBox.action = #selector(changed)
         performanceBox.target = self
@@ -191,7 +201,7 @@ final class SettingsSheet: NSObject {
         doneRow.orientation = .horizontal
 
         let stack = NSStackView(views: [
-            title, sceneRow, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
+            title, sceneRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -211,6 +221,8 @@ final class SettingsSheet: NSObject {
     }
 
     func load() {
+        spanBox.isEnabled = Settings.scene.supportsSpanning
+        spanBox.state = Settings.spanning ? .on : .off
         hudBox.state = Settings.hud ? .on : .off
         performanceBox.state = Settings.showPerformance ? .on : .off
         densityPopup.selectItem(at: Settings.denser ? 1 : 0)
@@ -229,6 +241,7 @@ final class SettingsSheet: NSObject {
     }
 
     @objc private func changed() {
+        Settings.spanning = spanBox.state == .on
         Settings.hud = hudBox.state == .on
         Settings.showPerformance = performanceBox.state == .on
         Settings.denser = densityPopup.indexOfSelectedItem == 1

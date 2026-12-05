@@ -7,6 +7,16 @@
 import AppKit
 import Metal
 
+if CommandLine.arguments.dropFirst().first == "layout" {
+    do {
+        try captureLayout(Array(CommandLine.arguments.dropFirst(2)))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("Layout capture failed: \(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
+}
+
 if CommandLine.arguments.dropFirst().first == "snapshot" {
     do {
         exit(try runSnapshots(Array(CommandLine.arguments.dropFirst(2))))

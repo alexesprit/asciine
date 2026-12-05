@@ -53,8 +53,8 @@ final class SceneRenderer {
     private(set) var cols = 0
     private(set) var rows = 0
     private(set) var targetSize = CGSize.zero
-    private var originX: Float = 0
-    private var originY: Float = 0
+    private(set) var originX: Float = 0
+    private(set) var originY: Float = 0
 
     var cellAspect: Float { cellW > 0 ? Float(cellH) / Float(cellW) : 2 }
 

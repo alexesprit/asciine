@@ -27,6 +27,20 @@ public final class AsciineView: ScreenSaverView {
     private var front = 0
     private(set) var renderer: SceneRenderer?
     private var scene: RenderScene?
+    private var session: LiveWorld?
+    private var projectedLayout: DisplayLayout?
+    private var projectedDisplay: DisplayRegion?
+    private var virtualLayout: DisplayLayout?
+    private var virtualID: String?
+    private var spanning = false
+    private var nativeActivation = false
+
+    /// The standalone host loads this bundle dynamically.
+    @objc public func configureVirtualLayout(_ path: String, displayID: String) {
+        virtualLayout = try? DisplayLayout(file: URL(fileURLWithPath: path))
+        virtualID = displayID
+    }
+
     private var sceneChoice = SceneChoice.aquarium
     private var lastFrame: CFTimeInterval = 0
     private var stopped = false
@@ -367,13 +381,17 @@ public final class AsciineView: ScreenSaverView {
         loadBenchmarkReefs()
         #endif
         denser = Settings.denser
+        nativeActivation = isRealScreenSaver
         applySceneSettings()
         super.startAnimation()
     }
 
     private func applySceneSettings() {
-        if sceneChoice != Settings.scene {
-            sceneChoice = Settings.scene
+        let choice =
+            virtualLayout.flatMap { _ in SceneChoice.allCases.first(where: \.supportsSpanning) } ?? Settings.scene
+        spanning = virtualLayout != nil || Settings.spanning
+        if sceneChoice != choice {
+            sceneChoice = choice
             discardScene()
         }
         renderer?.selectBackend(Settings.backend)
@@ -382,6 +400,9 @@ public final class AsciineView: ScreenSaverView {
     private func discardScene() {
         renderer?.discardScene()
         scene = nil
+        session = nil
+        projectedLayout = nil
+        projectedDisplay = nil
     }
 
     public override func stopAnimation() {
@@ -389,7 +410,7 @@ public final class AsciineView: ScreenSaverView {
         super.stopAnimation()
         log.info("stop \(Int(self.bounds.width))x\(Int(self.bounds.height))")
         sheet?.closePanel()
-        if !isThumbnail { discardScene() }
+        if !isThumbnail || session != nil { discardScene() }
     }
 
     /// System Settings loads the saver into the same kind of host process
@@ -466,6 +487,7 @@ public final class AsciineView: ScreenSaverView {
         let now = CACurrentMediaTime()
         guard !isThumbnail, now - lastWatch >= 1 else { return }
         lastWatch = now
+        if spanning && Self.isLegacyHost { nativeActivation = isRealScreenSaver }
         if mayBeSeen {
             if dormant || dismissedAt != nil { log.info("may be seen again") }
             dormant = false
@@ -613,6 +635,35 @@ public final class AsciineView: ScreenSaverView {
         ]
     }
 
+    private func joinWorld(_ layout: DisplayLayout) -> LiveWorld? {
+        for view in Self.registeredViews.allObjects
+        where view.sceneChoice == sceneChoice
+            && (virtualLayout == nil) == (view.virtualLayout == nil) && (virtualLayout == nil || view.window === window)
+        {
+            if let session = view.session { return session }
+        }
+        return sceneChoice.makeWorld(layout: layout).map(LiveWorld.init)
+    }
+
+    private func spanningTarget() -> (DisplayLayout, DisplayRegion)? {
+        guard spanning, sceneChoice.supportsSpanning else { return nil }
+        if let layout = virtualLayout, let display = layout.displays.first(where: { $0.id == virtualID }) {
+            return (layout, display)
+        }
+        guard nativeActivation, !isPreview, !isThumbnail, let screen = window?.screen,
+            let layout = ScreenLayout.current.layout, let displayID, let id = ScreenLayout.current.ids[displayID],
+            let display = layout.displays.first(where: { $0.id == id }),
+            session != nil
+                || Self.registeredViews.allObjects.contains(where: {
+                    $0 !== self && $0.nativeActivation && $0.spanning && $0.sceneChoice == sceneChoice && !$0.isPreview
+                        && !$0.isThumbnail
+                        && !$0.stopped && !$0.dormant && $0.isAnimating && $0.window?.screen != nil
+                        && $0.window?.screen != screen
+                })
+        else { return nil }
+        return (layout, display)
+    }
+
     private func drawFrame(timing: inout FrameTiming?) -> Bool {
         let measurePerformance = timing != nil
         let profileStages = showPerformance && !isThumbnail
@@ -623,14 +674,15 @@ public final class AsciineView: ScreenSaverView {
         let measureEnergy = false
         #endif
         guard let renderer = renderer, let canvas = canvas, let device = device else { return false }
-        let pixels = canvas.convertToBacking(canvas.bounds).size
+        let virtual = virtualLayout?.displays.first { $0.id == virtualID }
+        let pixels = virtual?.pixels ?? canvas.convertToBacking(canvas.bounds).size
         let w = Int(pixels.width.rounded()), h = Int(pixels.height.rounded())
         guard w >= 16, h >= 16 else { return false }
         if targets.count != 2 || targets[0].width != w || targets[0].height != h {
             guard makeTargets(device, width: w, height: h) else { return false }
         }
         let size = CGSize(width: w, height: h)
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let scale = virtual?.scale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
 
         #if ASCIINE_ENERGY_BENCHMARK
         if let benchmarkReefs, benchmarkReef == nil {
@@ -645,9 +697,23 @@ public final class AsciineView: ScreenSaverView {
         // a new scene when the grid changes, and now and then on a very long
         // run, before its clock loses precision
         let resized = renderer.layout(pixels: size, scale: scale, denser: denser)
-        if resized || scene == nil || scene?.cols != renderer.cols || scene?.rows != renderer.rows
+        if let (layout, display) = spanningTarget(),
+            let shared = session ?? joinWorld(layout)
+        {
+            if resized || session !== shared || projectedDisplay != display || projectedLayout != layout {
+                shared.world.updateLayout(layout)
+                scene = shared.world.makeView(display: display, renderer: renderer)
+                projectedLayout = layout
+                projectedDisplay = display
+                session = shared
+            }
+        } else if session != nil || resized || scene == nil || scene?.cols != renderer.cols
+            || scene?.rows != renderer.rows
             || (scene?.time ?? 0) > 6 * 3600
         {
+            session = nil
+            projectedDisplay = nil
+            projectedLayout = nil
             #if ASCIINE_ENERGY_BENCHMARK
             let seed = benchmarkReef.map { UInt64($0.seed) } ?? UInt64.random(in: 1...UInt64.max >> 1)
             #else
@@ -665,7 +731,7 @@ public final class AsciineView: ScreenSaverView {
         renderer.hud = RenderHUD(
             showStatus: showHUD && !isThumbnail,
             performance: profileStages ? Self.processPerformance.lines + performance.lines : [])
-        scene.advance(Float(dt))
+        (scene as? IndependentScene)?.advance(Float(dt))
         timing?.backend = renderer.backend
         timing?.cpuProfile = cpuProfile
         if renderer.backend == .cpu {

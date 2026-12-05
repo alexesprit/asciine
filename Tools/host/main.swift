@@ -11,6 +11,7 @@ import ScreenSaver
 var path = "build/Asciine.saver"
 var frames = 0
 var fpsBackend: String?
+var layoutPath: String?
 var preview = false
 var options = false
 var size = NSSize(width: 1080, height: 680)
@@ -25,6 +26,7 @@ while !args.isEmpty {
     case "--preview":
         preview = true
         size = NSSize(width: 320, height: 200)
+    case "--layout": layoutPath = args.isEmpty ? "" : args.removeFirst()
     case "--options": options = true
     default: path = a
     }
@@ -41,6 +43,11 @@ let hidden = frames > 0 || fpsBackend != nil
 let app = NSApplication.shared
 app.setActivationPolicy(hidden ? .prohibited : .regular)
 
+let virtualLayout = try layoutPath.map { try DisplayLayout(file: URL(fileURLWithPath: $0)) }
+if let layout = virtualLayout {
+    let ratio = min(1000 / layout.bounds.width, 680 / layout.bounds.height, 1)
+    size = CGSize(width: layout.bounds.width * ratio, height: layout.bounds.height * ratio)
+}
 let rect = NSRect(origin: .zero, size: size)
 guard let view = cls.init(frame: rect, isPreview: preview) else {
     FileHandle.standardError.write("the view refused to start\n".data(using: .utf8)!)
@@ -51,7 +58,29 @@ let window = NSWindow(
     contentRect: rect, styleMask: [.titled, .closable, .resizable, .miniaturizable],
     backing: .buffered, defer: false)
 window.title = bundle.infoDictionary?["CFBundleName"] as? String ?? "Screen Saver"
-window.contentView = view
+var views = [view]
+if let layout = virtualLayout, let path = layoutPath {
+    let container = NSView(frame: rect)
+    container.wantsLayer = true
+    container.layer?.backgroundColor = NSColor.darkGray.cgColor
+    window.contentView = container
+    for (index, display) in layout.displays.enumerated() {
+        let saver = index == 0 ? view : cls.init(frame: rect, isPreview: false)!
+        let selector = NSSelectorFromString("configureVirtualLayout:displayID:")
+        guard saver.responds(to: selector) else { fatalError("Bundle lacks virtual display support") }
+        _ = saver.perform(selector, with: path, with: display.id)
+        let scale = rect.width / layout.bounds.width
+        saver.frame = CGRect(
+            x: (display.frame.minX - layout.bounds.minX) * scale,
+            y: (display.frame.minY - layout.bounds.minY) * scale,
+            width: display.frame.width * scale, height: display.frame.height * scale)
+        container.addSubview(saver)
+        if index > 0 { views.append(saver) }
+    }
+    window.styleMask.remove(.resizable)
+} else {
+    window.contentView = view
+}
 window.isReleasedWhenClosed = false
 
 final class Closer: NSObject, NSWindowDelegate {
@@ -86,14 +115,14 @@ if hidden {
 
 // startAnimation sets up the view's own timer; all that is left to do is watch
 if let fpsBackend { try runFPSTrial(view: view, window: window, backend: fpsBackend) }
-view.startAnimation()
+views.forEach { $0.startAnimation() }
 let began = Date()
 let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     guard frames > 0 else { return }
-    let shown = (view.value(forKey: "framesDrawn") as? Int) ?? -1
+    let shown = views.map { ($0.value(forKey: "framesDrawn") as? Int) ?? -1 }.min() ?? -1
     let waited = Date().timeIntervalSince(began)
     if shown >= frames || waited > 10 {
-        view.stopAnimation()
+        views.forEach { $0.stopAnimation() }
         let sheet = view.hasConfigureSheet && view.configureSheet != nil
         print(
             String(

@@ -29,10 +29,13 @@ protocol RenderScene: AnyObject {
     var time: Float { get }
     var style: ASCIICompositeStyle { get }
     var debugDescription: String { get }
-    func advance(_ dt: Float)
     var status: SceneStatus? { get }
     var cpuBackend: CPUScene? { get }
     var gpuBackend: GPUScene? { get }
+}
+
+protocol IndependentScene: RenderScene {
+    func advance(_ dt: Float)
 }
 
 protocol CPUScene {

@@ -3,7 +3,7 @@ import Foundation
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off]
+      asciine config set [--scene aquarium|spheres] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         FPS is a positive integer.
     """
 
@@ -16,11 +16,14 @@ private func configure(_ arguments: ArraySlice<String>) throws {
         path = try settingsPath()
         configuration = try effectiveSettings(readSettings(path))
     case "set":
-        let parsed = try options(flags, values: ["--scene", "--density", "--fps", "--hud", "--backend"])
+        let parsed = try options(
+            flags, values: ["--scene", "--density", "--fps", "--hud", "--backend", "--display-mode"])
         var changes: [String: Any] = [:]
         for (option, value) in parsed {
             switch (option, value) {
             case ("--density", "normal"), ("--density", "denser"): changes["denser"] = value == "denser"
+            case ("--display-mode", "shared"), ("--display-mode", "independent"):
+                changes["spanning"] = value == "shared"
             case ("--fps", _):
                 guard let limit = FrameLimit(argument: value) else {
                     throw CommandError("Expected a positive integer or unlimited for --fps.")

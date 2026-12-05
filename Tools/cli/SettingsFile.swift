@@ -48,6 +48,7 @@ func readSettings(_ path: URL) throws -> [String: Any] {
 func effectiveSettings(_ values: [String: Any]) -> [String: Any] {
     let frameLimit = (values["frameLimit"] as? Int).flatMap(FrameLimit.init(rawValue:)) ?? .fps30
     return [
+        "spanning": values["spanning"] as? Bool ?? false,
         "hud": values["hud"] as? Bool ?? true, "showPerformance": values["showPerformance"] as? Bool ?? false,
         "denser": values["denser"] as? Bool ?? false, "frameLimit": frameLimit.rawValue,
         "scene": (SceneChoice(rawValue: values["scene"] as? String ?? "") ?? .aquarium).rawValue,

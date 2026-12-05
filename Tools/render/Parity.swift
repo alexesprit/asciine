@@ -279,6 +279,7 @@ func compareBackends(device: MTLDevice) throws {
 /// Exercise the same simulation state through both adapters and check that
 /// every ground and sphere draw really reached the grid.
 func compareSphereBackends(device: MTLDevice) throws {
+    try checkSpanning(device: device)
     try checkHUDCounters(device: device)
     let size = CGSize(width: 960, height: 600)
     let desc = MTLTextureDescriptor.texture2DDescriptor(

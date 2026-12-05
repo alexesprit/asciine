@@ -42,3 +42,36 @@ NSApplication.shared.setActivationPolicy(.prohibited)
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
 print("CPU stop and same-size restart passed for full-size and thumbnail views.")
+
+private func checkSharedLifetime() {
+    let layout = "Tests/layouts/horizontal.json"
+    func start(_ id: String) -> AsciineView {
+        guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), isPreview: false),
+            let renderer = view.renderer
+        else { fail("Missing virtual saver") }
+        view.configureVirtualLayout(layout, displayID: id)
+        startCPUFrame(view, renderer: renderer)
+        return view
+    }
+
+    let first = start("display-1")
+    guard let a = first.renderer?.cpuScene else { fail("Missing first view") }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+    let second = start("display-2")
+    guard let b = second.renderer?.cpuScene, a !== b, a.time > 0, a.time == b.time else {
+        fail("Late join did not consume the live world revision")
+    }
+    let time = a.time
+    for _ in 0..<4 { first.animateOneFrame(); second.animateOneFrame() }
+    guard a.time == time, b.time == time else { fail("A render callback advanced the world") }
+    first.stopAnimation()
+    second.configureVirtualLayout("Tests/layouts/portrait.json", displayID: "display-2")
+    second.animateOneFrame()
+    guard let portrait = second.renderer?.cpuScene, portrait !== b, portrait.time == time else {
+        fail("Layout change reset the clock or reused stale projection")
+    }
+    second.stopAnimation()
+}
+
+checkSharedLifetime()
+print("Shared virtual saver late join, render cadence, stop and layout replacement passed.")

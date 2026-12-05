@@ -51,7 +51,7 @@ final class ReefScene {
 
 }
 
-extension ReefScene: RenderScene, CPUScene, GPUScene {
+extension ReefScene: IndependentScene, CPUScene, GPUScene {
     var cpuBackend: CPUScene? { self }
     var gpuBackend: GPUScene? { self }
     var time: Float { world.time }

@@ -57,7 +57,7 @@ unused:
 		index -module-name AsciineBenchmark -D ASCIINE_ENERGY_BENCHMARK -o "$$scan/benchmark" $(BENCHMARK_SOURCES); \
 		index -module-name AsciineBenchmark -D ASCIINE_ENERGY_BENCHMARK -D BENCHMARK_TESTS \
 			-o "$$scan/benchmark-check" $(BENCHMARK_SOURCES) $(BENCHMARK_TEST); \
-		index -module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift); \
+		index -module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift; \
 		index -module-name AsciineDMG -o "$$scan/dmg" Tools/dmg/main.swift; \
 		printf '{"indexstores":["%s/index"],"plists":["Resources/Info.plist"],"test_targets":[],"xibs":[],"xcdatamodels":[],"xcmappingmodels":[]}\n' \
 			"$$scan" > "$$scan/project.json"; \
@@ -121,7 +121,7 @@ uninstall:
 	rm -rf "$(INSTALL_DIR)/$(NAME).saver"
 
 # a small host that loads the bundle like the system does
-build/asciine-host: $(wildcard Tools/host/*.swift)
+build/asciine-host: $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift
 	@mkdir -p build
 	$(SWIFTC) -O -swift-version 5 -module-cache-path build/asciine-host-module-cache $^ -o $@
 
@@ -139,6 +139,7 @@ check: $(SAVER) build/asciine-host build/asciine-lifecycle-check
 	build/asciine-lifecycle-check
 	build/asciine-host $(SAVER) --preview --frames 30
 	build/asciine-host $(SAVER) --frames 30
+	build/asciine-host $(SAVER) --layout Tests/layouts/laptop.json --frames 8
 
 # the off-screen renderer: `make frame` writes build/frame.png
 build/asciine-render: Makefile $(RENDER_SOURCES)

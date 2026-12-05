@@ -1,0 +1,5 @@
+[
+  {"id": "display-1", "frame": [[0, 0], [640, 400]], "pixels": [640, 400], "scale": 1, "rotation": 0},
+  {"id": "display-2", "frame": [[-520, 310], [560, 380]], "pixels": [560, 380], "scale": 1, "rotation": 0},
+  {"id": "display-3", "frame": [[720, -140], [320, 600]], "pixels": [320, 600], "scale": 1, "rotation": 90}
+]

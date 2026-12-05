@@ -31,14 +31,25 @@ struct SphereDraws {
         }
     }
 
-    private let sphere, ground: Mesh
+    private final class Geometry {
+        let sphere, ground: Mesh
+        init?(device: MTLDevice) {
+            guard let sphere = Mesh(device: device, mesh: .sphere), let ground = Mesh(device: device, mesh: .ground)
+            else { return nil }
+            self.sphere = sphere
+            self.ground = ground
+        }
+    }
+
+    // Views on one Metal device share immutable mesh buffers while they are in use.
+    private static let meshes = NSMapTable<AnyObject, Geometry>.weakToWeakObjects()
+    private let geometry: Geometry
 
     init?(device: MTLDevice, scene: SphereScene) {
         projection = Self.projection(scene)
-        guard let sphere = Mesh(device: device, mesh: .sphere), let ground = Mesh(device: device, mesh: .ground)
-        else { return nil }
-        self.sphere = sphere
-        self.ground = ground
+        guard let meshes = Self.meshes.object(forKey: device) ?? Geometry(device: device) else { return nil }
+        Self.meshes.setObject(meshes, forKey: device)
+        geometry = meshes
     }
 
     private let projection: simd_float4x4
@@ -52,7 +63,9 @@ struct SphereDraws {
         let y = row(cam.up * (2 * cam.focal / Float(scene.rows)))
         let w = row(cam.fwd)
         // The raster vertex function maps forward distance to the grid depth range.
-        return simd_float4x4(rows: [x, y, .zero, w])
+        return simd_float4x4(rows: [
+            x + w * (2 * cam.cx / Float(scene.cols) - 1), y + w * (1 - 2 * cam.cy / Float(scene.rows)), .zero, w,
+        ])
     }
 
     func encode(scene: SphereScene, on encoder: MTLRenderCommandEncoder) {
@@ -60,10 +73,10 @@ struct SphereDraws {
         var light = SphereScene.light
         encoder.setVertexBytes(&projection, length: MemoryLayout<simd_float4x4>.stride, index: 0)
         encoder.setVertexBytes(&light, length: MemoryLayout<V3>.stride, index: 3)
-        ground.draw(on: encoder, center: .zero, radius: 1, color: SphereScene.groundColor, id: 1)
+        geometry.ground.draw(on: encoder, center: .zero, radius: 1, color: SphereScene.groundColor, id: 1)
         for (index, ball) in SphereScene.balls.enumerated() {
-            sphere.draw(
-                on: encoder, center: scene.center(of: ball), radius: ball.radius, color: ball.color, id: index + 2)
+            geometry.sphere.draw(
+                on: encoder, center: scene.center(at: index), radius: ball.radius, color: ball.color, id: index + 2)
         }
     }
 }
