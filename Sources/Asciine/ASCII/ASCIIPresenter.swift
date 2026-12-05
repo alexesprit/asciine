@@ -11,10 +11,7 @@ private let shaderSource = """
         float cw, ch;      // cell size, pixels
         float gw, gh;      // grid size, cells
         float rw, rh;      // target size, pixels
-        float time;
-        float glow;
-        float pad0, pad1;
-        float4 waterTop, waterBottom, surfaceBacking;
+        float4 gradientTop, gradientBottom, surfaceBacking;
     };
 
     struct VOut { float4 pos [[position]]; };
@@ -37,7 +34,7 @@ private let shaderSource = """
         float2 uv = frag / float2(u.rw, u.rh);
 
         // deep water: a little lighter where the light comes in
-        float3 col = mix(u.waterTop.rgb, u.waterBottom.rgb, smoothstep(0.0, 0.9, uv.y));
+        float3 col = mix(u.gradientTop.rgb, u.gradientBottom.rgb, smoothstep(0.0, 0.9, uv.y));
         float2 v = uv - float2(0.5, 0.42);
         col *= 1.0 - 0.55 * dot(v, v);
 
@@ -49,7 +46,7 @@ private let shaderSource = """
         if (u.surfaceBacking.a > 0 && inGrid && coverage.read(uint2(ci)).r != 0) {
             col = mix(col, u.surfaceBacking.rgb, u.surfaceBacking.a);
         }
-        col += halo * u.glow;
+        col += halo * u.gradientTop.w;
 
         if (inGrid) {
             float4 c = cells.read(uint2(ci));
@@ -76,12 +73,23 @@ struct ASCIICompositeStyle {
     var surfaceBacking: SIMD4<Float> = .zero
 }
 
+private struct CompositeUniforms {
+    // Five aligned float4 values shared with the fragment shader.
+    let cell, dimensions, gradientTop, gradientBottom, surfaceBacking: SIMD4<Float>
+}
+
 final class ASCIIPresenter {
     private let device: MTLDevice
     private let pipeline: MTLRenderPipelineState
     private(set) var atlas: MTLTexture?
 
     init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
+        precondition(
+            MemoryLayout<CompositeUniforms>.stride == 80
+                && MemoryLayout<CompositeUniforms>.offset(of: \.dimensions) == 16
+                && MemoryLayout<CompositeUniforms>.offset(of: \.gradientTop) == 32
+                && MemoryLayout<CompositeUniforms>.offset(of: \.gradientBottom) == 48
+                && MemoryLayout<CompositeUniforms>.offset(of: \.surfaceBacking) == 64)
         self.device = device
         let lib = try device.makeLibrary(source: shaderSource, options: nil)
         let d = MTLRenderPipelineDescriptor()
@@ -143,19 +151,17 @@ final class ASCIIPresenter {
     }
 
     func encode(
-        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?, time: Float,
+        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?,
         origin: SIMD2<Float>, cellSize: SIMD2<Int>, targetSize: CGSize,
         command: MTLCommandBuffer, pass: MTLRenderPassDescriptor, timings: GPUStageTimings?
     ) -> Bool {
         guard let atlas else { return false }
-        let top = style.top, bottom = style.bottom
-        var u: [Float] = [
-            origin.x, origin.y, Float(cellSize.x), Float(cellSize.y),
-            Float(grid.cells.width), Float(grid.cells.height), Float(targetSize.width), Float(targetSize.height),
-            time, style.glowStrength, 0, 0,
-            top.x, top.y, top.z, 0, bottom.x, bottom.y, bottom.z, 0,
-            style.surfaceBacking.x, style.surfaceBacking.y, style.surfaceBacking.z, style.surfaceBacking.w,
-        ]
+        var uniforms = CompositeUniforms(
+            cell: SIMD4(origin.x, origin.y, Float(cellSize.x), Float(cellSize.y)),
+            dimensions: SIMD4(
+                Float(grid.cells.width), Float(grid.cells.height), Float(targetSize.width), Float(targetSize.height)),
+            gradientTop: SIMD4(style.top, style.glowStrength), gradientBottom: SIMD4(style.bottom, 0),
+            surfaceBacking: style.surfaceBacking)
         let compositePass: MTLRenderPassDescriptor
         if let timings, timings.atStageBoundary, let profiledPass = pass.copy() as? MTLRenderPassDescriptor {
             timings.attachRenderSamples(to: profiledPass, stage: .composite)
@@ -166,7 +172,7 @@ final class ASCIIPresenter {
         guard let enc = command.makeRenderCommandEncoder(descriptor: compositePass) else { return false }
         enc.label = "Final compositing"
         enc.setRenderPipelineState(pipeline)
-        enc.setFragmentBytes(&u, length: MemoryLayout<Float>.stride * u.count, index: 0)
+        enc.setFragmentBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         enc.setFragmentTexture(grid.cells, index: 0)
         enc.setFragmentTexture(atlas, index: 1)
         enc.setFragmentTexture(grid.glow, index: 2)

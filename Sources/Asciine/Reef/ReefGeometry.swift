@@ -7,49 +7,12 @@ enum Mat {
     static let arm: UInt8 = 3  // anemone tentacle
 }
 
-// Geometry submission used by the CPU reference renderer.
-protocol ReefGeometry {
-    static var usesWorldSpace: Bool { get }
-    var submissionProfile: CPUFrameProfile? { get }
-    func spine(_: [V3]) -> Int
-    func mesh(_: [Vtx], mat _: UInt8, oid _: UInt16) -> Int
-    func face(_ a: Int, _ b: Int, _ c: Int, in vertices: [Vtx], base _: Int, mat: UInt8, oid: UInt16)
-    func mark(_ p: V3, _ g: UInt8, _ c: V3, bias: Float)
-    func line(_ a: V3, _ b: V3, _ c: V3)
-    func filament(_ a: V3, _ b: V3, oid: UInt16, lumA: Float, lumB: Float, par: V3)
-}
-
-extension ReefGeometry {
-    @inline(__always) func measureSubmission<T>(_ submit: () -> T) -> T {
+extension CellBuffer {
+    @inline(__always) func measureSubmission(_ submit: () -> Void) {
         guard let profile = submissionProfile else { return submit() }
         let start = threadCPUTime()
-        let result = submit()
-        let duration = threadCPUTime() - start
-        if Self.usesWorldSpace { profile.preparation += duration } else { profile.softwareRaster += duration }
-        return result
-    }
-
-    @inline(__always) func position(_ p: V3, _ cam: Camera) -> V3 {
-        Self.usesWorldSpace ? p : cam.project(p)
-    }
-
-    @inline(__always) func eyeDepth(_ p: V3, _ position: V3, _ cam: Camera) -> Float {
-        Self.usesWorldSpace ? max(simd_dot(p - cam.pos, cam.fwd), 0.05) : position.z
-    }
-}
-
-extension CellBuffer: ReefGeometry {
-    static var usesWorldSpace: Bool { false }
-
-    @inline(__always) func spine(_: [V3]) -> Int { 0 }
-
-    @inline(__always) func mesh(_: [Vtx], mat _: UInt8, oid _: UInt16) -> Int { 0 }
-
-    @inline(__always) func face(
-        _ a: Int, _ b: Int, _ c: Int, in vertices: [Vtx], base _: Int,
-        mat: UInt8, oid: UInt16
-    ) {
-        tri(vertices[a], vertices[b], vertices[c], mat: mat, oid: oid)
+        submit()
+        profile.softwareRaster += threadCPUTime() - start
     }
 
     @inline(__always) func mark(_ p: V3, _ g: UInt8, _ c: V3, bias: Float) {

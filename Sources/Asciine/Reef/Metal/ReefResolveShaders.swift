@@ -109,6 +109,3 @@ kernel void reef_resolve(
     }
 }
 """#
-
-let gpuShaderSource = [gridShaderSource, reefRasterShaderSource, reefResolveShaderSource, geometryShaderSource].joined(
-    separator: "\n")

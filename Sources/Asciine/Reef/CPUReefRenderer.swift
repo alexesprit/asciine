@@ -41,7 +41,7 @@ final class CPUReefRenderer: SceneCPU {
 
     var hudCounter: HUDCounter<UInt32>? { (ReefScene.countLabel, UInt32(charCount)) }
 
-    private func drawGeometry<G: ReefGeometry>(to buf: G) {
+    private func drawGeometry(to buf: CellBuffer) {
         world.anemone.draw(buf, cam)
         world.fish.draw(buf, cam, time: world.time)
         drawCorals(buf)
@@ -56,20 +56,20 @@ final class CPUReefRenderer: SceneCPU {
         return p + V3(0.05 * p.y * sin(world.time * 0.6 + ph + p.y * 2), 0, 0) + world.fish.vel * (near * 0.5 * p.y)
     }
 
-    private func drawCorals<G: ReefGeometry>(_ buf: G) {
+    private func drawCorals(_ buf: CellBuffer) {
         for c in world.corals {
             for s in c.segs {
-                let a = buf.position(swayed(s.a, c.ph), cam)
+                let a = cam.project(swayed(s.a, c.ph))
                 let end = swayed(s.b, c.ph)
-                let b = buf.position(end, cam)
-                let lit = (0.35 + 0.9 * s.b.y) * fog(buf.eyeDepth(end, b, cam))
+                let b = cam.project(end)
+                let lit = (0.35 + 0.9 * s.b.y) * fog(b.z)
                 let color = c.tint * min(lit, 0.85)
                 buf.measureSubmission { buf.line(a, b, color) }
             }
             for (i, t) in c.tips.enumerated() {
                 let tip = swayed(t, c.ph) + V3(0, 0.02, 0)
-                let p = buf.position(tip, cam)
-                let lit = min((0.5 + 0.9 * t.y) * fog(buf.eyeDepth(tip, p, cam)), 1)
+                let p = cam.project(tip)
+                let lit = min((0.5 + 0.9 * t.y) * fog(p.z), 1)
                 let glyph = i % 3 == 0 ? ch("o") : ch("*")
                 let color = c.tint * lit
                 buf.measureSubmission { buf.mark(p, glyph, color, bias: -0.01) }
@@ -77,11 +77,11 @@ final class CPUReefRenderer: SceneCPU {
         }
     }
 
-    private func drawParticles<G: ReefGeometry>(_ buf: G) {
+    private func drawParticles(_ buf: CellBuffer) {
         let blue = rgb(104, 160, 250)
         for s in world.snow {
-            let p = buf.position(s.p, cam)
-            let z = buf.eyeDepth(s.p, p, cam)
+            let p = cam.project(s.p)
+            let z = p.z
             if z < 0.6 { continue }
             let w = 0.5 + 0.5 * sin(world.time * s.sp + s.ph)
             let b = 0.3 + 0.7 * w * w
@@ -91,8 +91,8 @@ final class CPUReefRenderer: SceneCPU {
         }
         let pale = rgb(170, 214, 255)
         for b in world.bubbles where b.delay <= 0 {
-            let p = buf.position(b.p, cam)
-            let z = buf.eyeDepth(b.p, p, cam)
+            let p = cam.project(b.p)
+            let z = p.z
             if z < 0.6 { continue }
             let g: UInt8 = b.size < 0.4 ? ch(".") : (b.size < 0.75 ? ch("o") : ch("O"))
             let color = pale * (0.85 * fog(z))

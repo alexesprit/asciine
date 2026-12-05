@@ -243,7 +243,7 @@ final class SceneRenderer {
 
         guard
             presenter.encode(
-                grid, style: style, coverage: coverage, time: scene.time,
+                grid, style: style, coverage: coverage,
                 origin: SIMD2(originX, originY), cellSize: SIMD2(cellW, cellH), targetSize: targetSize,
                 command: cmd, pass: pass, timings: timings)
         else { return nil }

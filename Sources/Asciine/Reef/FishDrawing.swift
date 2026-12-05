@@ -84,25 +84,25 @@ extension Fish {
 
     // MARK: drawing
 
-    private func ray<G: ReefGeometry>(_ buf: G, _ cam: Camera, _ a: V3, _ m: V3, _ b: V3, _ bright: Float) {
+    private func ray(_ buf: CellBuffer, _ cam: Camera, _ a: V3, _ m: V3, _ b: V3, _ bright: Float) {
         let n = 7
-        var prev = buf.position(a, cam)
+        var prev = cam.project(a)
         for k in 1...n {
             let q = Float(k) / Float(n)
             let ab = lerp(a, m, q), mb = lerp(m, b, q)
             let p = lerp(ab, mb, q)
-            let cur = buf.position(p, cam)
-            let col = Fish.finColor(q - 0.5 / Float(n)) * (bright * (0.45 + 0.55 * fog(buf.eyeDepth(p, cur, cam))))
+            let cur = cam.project(p)
+            let col = Fish.finColor(q - 0.5 / Float(n)) * (bright * (0.45 + 0.55 * fog(cur.z)))
             buf.measureSubmission { buf.line(prev, cur, col) }
             prev = cur
         }
     }
 
-    private func ray<G: ReefGeometry>(_ buf: G, _ cam: Camera, _ a: V3, _ b: V3, _ bright: Float) {
+    private func ray(_ buf: CellBuffer, _ cam: Camera, _ a: V3, _ b: V3, _ bright: Float) {
         ray(buf, cam, a, (a + b) * 0.5, b, bright)
     }
 
-    func draw<G: ReefGeometry>(_ buf: G, _ cam: Camera, time: Float) {
+    func draw(_ buf: CellBuffer, _ cam: Camera, time: Float) {
         // body
         let NS = 34, NT = 22
         var P = [V3](repeating: .zero, count: NS * NT)
@@ -147,19 +147,18 @@ extension Fish {
                 var l = 0.3 + 0.5 * diff + 0.3 * head * head
                 // light rippling down from the surface
                 l *= 0.82 + 0.36 * vnoise(P[k].x * 3.1 + time * 0.9, P[k].y * 2.2 + P[k].z * 3.1 - time * 0.6)
-                let sp = buf.position(P[k], cam)
-                V[k] = Vtx(s: sp, lum: min(l, 1) * (0.45 + 0.55 * fog(buf.eyeDepth(P[k], sp, cam))), p: LP[k])
+                let sp = cam.project(P[k])
+                V[k] = Vtx(s: sp, lum: min(l, 1) * (0.45 + 0.55 * fog(sp.z)), p: LP[k])
             }
         }
         buf.measureSubmission {
-            let base = buf.mesh(V, mat: Mat.body, oid: Fish.oid)
             for i in 0..<(NS - 1) {
                 for j in 0..<NT {
                     let jb = (j + 1) % NT
                     let a = i * NT + j, b = (i + 1) * NT + j
                     let c = i * NT + jb, d = (i + 1) * NT + jb
-                    buf.face(a, b, c, in: V, base: base, mat: Mat.body, oid: Fish.oid)
-                    buf.face(c, b, d, in: V, base: base, mat: Mat.body, oid: Fish.oid)
+                    buf.tri(V[a], V[b], V[c], mat: Mat.body, oid: Fish.oid)
+                    buf.tri(V[c], V[b], V[d], mat: Mat.body, oid: Fish.oid)
                 }
             }
         }
@@ -172,9 +171,9 @@ extension Fish {
             let y = Fish.eyeAt.y
             let z = w * (1 - (y * y) / (hh * hh)).squareRoot() * side
             let p = world(Fish.eyeAt.x, y, z + lateral(s)) + S * (side * 0.004)
-            let sp = buf.position(p, cam)
+            let sp = cam.project(p)
             // only when the fish is so small that the eye could fall between cells
-            let cols = Fish.eyeR * Fish.L * cam.focal * cam.aspect / buf.eyeDepth(p, sp, cam)
+            let cols = Fish.eyeR * Fish.L * cam.focal * cam.aspect / sp.z
             if cols > 1.2 { continue }
             buf.measureSubmission { buf.mark(sp, ch("@"), Fish.eyeTint, bias: -0.012) }
         }
