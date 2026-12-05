@@ -88,10 +88,12 @@ struct Camera {
     var cx: Float = 0
     var cy: Float = 0
 
+    var orthographic = false
+
     @inline(__always) func project(_ p: V3) -> V3 {
         let d = p - pos
         let z = max(simd_dot(d, fwd), 0.05)
-        let k = focal / z
+        let k = orthographic ? focal : focal / z
         return V3(cx + simd_dot(d, right) * k * aspect, cy - simd_dot(d, up) * k, z)
     }
 }

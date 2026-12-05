@@ -10,6 +10,7 @@ func checkSpanning(device: MTLDevice) throws {
     guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm),
         let queue = device.makeCommandQueue()
     else { throw GridSetupError() }
+    try checkWideDesktopSilhouettes(renderer: renderer)
     for name in ["single", "horizontal", "vertical", "laptop", "mixed", "portrait", "offset"] {
         let url = URL(fileURLWithPath: "Tests/layouts/\(name).json")
         let layout = try DisplayLayout(file: url)
@@ -119,4 +120,29 @@ func checkSpanning(device: MTLDevice) throws {
     print(
         "Spanning projection, world ticks, crossings and off-axis CPU/GPU ownership passed; CPU/GPU edge differences: \(edgeDifferences); stitched differences: \(differences)."
     )
+}
+
+private func checkWideDesktopSilhouettes(renderer: SceneRenderer) throws {
+    let layout = try DisplayLayout(file: URL(fileURLWithPath: "Tests/layouts/wide-desktop.json"))
+    let world = SphereWorld(layout: layout)
+    // At each arrival the blue sphere is fully visible and clear of its neighbors.
+    for (display, tick) in zip(layout.displays, [0, 840, 1260]) {
+        world.seek(to: tick)
+        renderer.layout(pixels: display.pixels, scale: display.scale, denser: true)
+        renderer.selectBackend(.cpu)
+        renderer.renderCPU(world.makeView(display: display, renderer: renderer))
+        guard let owners = renderer.cpu?.output.buf.oid else { throw GridSetupError() }
+        var bounds = CGRect.null
+        for i in owners.indices where owners[i] == 3 {
+            bounds = bounds.union(CGRect(x: i % renderer.cols, y: i / renderer.cols, width: 1, height: 1))
+        }
+        let pitchX = CGFloat(renderer.cellW) * display.frame.width / display.pixels.width
+        let pitchY = CGFloat(renderer.cellH) * display.frame.height / display.pixels.height
+        let width = bounds.width * pitchX, height = bounds.height * pitchY
+        let diameter: CGFloat = 211.2  // radius 1.1 at 96 points per unit
+        try requireSpan(
+            !bounds.isNull && abs(width - diameter) <= pitchX && abs(height - diameter) <= pitchY,
+            "\(display.id) blue sphere measures \(width) × \(height) desktop points")
+        print("\(display.id) blue sphere: \(width) × \(height) desktop points")
+    }
 }

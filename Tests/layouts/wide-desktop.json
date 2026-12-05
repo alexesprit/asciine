@@ -1,0 +1,5 @@
+[
+  {"id": "center", "frame": [[0, 0], [2304, 1296]], "pixels": [4608, 2592], "scale": 2, "rotation": 0},
+  {"id": "left", "frame": [[-1728, -164], [1728, 1117]], "pixels": [3456, 2234], "scale": 2, "rotation": 0},
+  {"id": "right", "frame": [[2304, -88], [2560, 1440]], "pixels": [5120, 2880], "scale": 2, "rotation": 0}
+]

@@ -61,10 +61,11 @@ struct SphereDraws {
         }
         let x = row(cam.right * (2 * cam.focal * cam.aspect / Float(scene.cols)))
         let y = row(cam.up * (2 * cam.focal / Float(scene.rows)))
-        let w = row(cam.fwd)
+        let depth = row(cam.fwd)
+        let w = cam.orthographic ? SIMD4<Float>(0, 0, 0, 1) : depth
         // The raster vertex function maps forward distance to the grid depth range.
         return simd_float4x4(rows: [
-            x + w * (2 * cam.cx / Float(scene.cols) - 1), y + w * (1 - 2 * cam.cy / Float(scene.rows)), .zero, w,
+            x + w * (2 * cam.cx / Float(scene.cols) - 1), y + w * (1 - 2 * cam.cy / Float(scene.rows)), depth, w,
         ])
     }
 

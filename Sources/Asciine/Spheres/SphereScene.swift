@@ -75,7 +75,8 @@ class SphereScene {
         cam = Camera(
             pos: position, right: V3(1, 0, 0), up: simd_cross(V3(1, 0, 0), forward), fwd: forward,
             focal: projection?.z ?? min(Float(rows) * 1.45, Float(cols) / cellAspect), aspect: cellAspect,
-            cx: projection?.x ?? (Float(cols) * 0.5), cy: projection?.y ?? (Float(rows) * 0.5))
+            cx: projection?.x ?? (Float(cols) * 0.5), cy: projection?.y ?? (Float(rows) * 0.5),
+            orthographic: world != nil)
     }
 
     func center(at index: Int) -> V3 {
@@ -92,6 +93,7 @@ final class IndependentSpheres: SphereScene, IndependentScene {
 }
 
 final class SphereWorld: SharedWorld {
+    private static let pointsPerUnit: Float = 96
     private let origin: CGPoint
     private var route: [SIMD2<Float>] = []
     private var routeStart = 0
@@ -137,13 +139,12 @@ final class SphereWorld: SharedWorld {
         for (index, ball) in SphereScene.balls.enumerated() {
             let phase = ball.center.x
             let base = ball.center + V3(7 * sin(time * 0.42 + phase), 4 * sin(time * 0.31 + phase), 0)
-            let depth = simd_dot(base - V3(0, 2.5, 6.5), forward)
-            centers[index] = base + (V3(offset.x, 0, 0) + up * offset.y) * (depth / 640)
+            centers[index] = base + (V3(offset.x, 0, 0) + up * offset.y) / Self.pointsPerUnit
         }
     }
 
     func makeView(display: DisplayRegion, renderer: SceneRenderer) -> RenderScene {
-        let projection = display.gridProjection(renderer: renderer, origin: origin, focalPoints: 640)
+        let projection = display.gridProjection(renderer: renderer, origin: origin, focalPoints: Self.pointsPerUnit)
         return SphereScene(
             cols: renderer.cols, rows: renderer.rows, cellAspect: projection.aspect, world: self,
             projection: projection.centerAndFocal)

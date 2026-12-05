@@ -18,7 +18,7 @@ vertex SurfaceVaryings sphere_vertex(
     float3 world = object.centerAndRadius.xyz + vertexData.position * object.centerAndRadius.w;
     float4 clip = viewProjection * float4(world, 1.0f);
     float illumination = 0.18f + 0.82f * saturate(dot(vertexData.normal, light));
-    return {float4(clip.xy / clip.w, clip.w / 64.0f, 1.0f), float4(object.colorAndID.rgb, illumination), (uint(object.colorAndID.w) << 8) | 2u};
+    return {float4(clip.xy / clip.w, clip.z / 64.0f, 1.0f), float4(object.colorAndID.rgb, illumination), (uint(object.colorAndID.w) << 8) | 2u};
 }
 
 fragment Attributes sphere_fragment(SurfaceVaryings v [[stage_in]]) {
