@@ -138,8 +138,6 @@ Each display centers its own integer-pixel glyph grid. Cell centers line up when
 
 ### World lifetime and content
 
-Previously each render callback advanced a scene whose lifetime depended on the local character grid. Its adapters also captured its camera. Sharing that object would couple simulation speed to callback count and give all targets the same lens. The independent factory still creates an advancing scene for each view. The shared factory creates a world from a layout, and the world supplies a render scene per viewport. Each renderer owns its character grid, projection-dependent adapter, submission resources and HUD. Spheres shares immutable mesh buffers among active Metal adapters on the same device.
-
 A live session samples monotonic elapsed time at 60 ticks per second on the main run loop. Spheres evaluates three analytic trajectories once per revision. The views read the published time and centers on that thread and encode the current constants into their own command buffers. A slow or faster display may skip or repeat a revision. Displays are presented independently. Offscreen capture selects a single tick for the entire arrangement.
 
 The group follows a smooth path between display centers in fixture order, with independent horizontal and vertical motion for each ball. Corners and gaps have ordinary world coordinates. A crossing remains visible wherever a display covers the geometry. A layout change starts the next path at the current offset and preserves the simulation clock.
