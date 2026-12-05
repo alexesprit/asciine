@@ -1,0 +1,21 @@
+# Scene organization
+
+Start in `Sources/Asciine/<Scene>/<Scene>Scene.swift`. The entry point owns the view's camera, implements its scene contracts, and supplies the backend adapters. Use the directory's spelling for scene-level names, including the plural in `SpheresScene`. The public Aquarium selection (`aquarium`) maps to `ReefScene`. Storage keys, CLI spellings and display labels have their own compatibility requirements.
+
+| Location within the scene | Ownership | Example |
+| --- | --- | --- |
+| `World/` | Simulation state, time, environmental inputs and entity behavior | `Reef/World/Fish.swift`, `OceanDrive/World/OceanDriveWeather.swift` |
+| `Geometry/` | Backend-independent shapes, rest poses, mesh data and construction | `Spheres/Geometry/SphereMesh.swift`, `OceanDrive/Geometry/PalmRig.swift` |
+| `Rendering/` | One file per backend adapter, plus projection, draw preparation, shading and scene-specific effects | `Rendering/ReefCPU.swift`, `Rendering/ReefGPU.swift`, Ocean Drive's `LampReflections.swift` |
+| `Rendering/Shaders/` | Scene Metal source and assembly of the scene's grid program | `SpheresShaders.swift` holds both. Reef assembles three shader fragments in `ReefShaders.swift`. |
+| `Assets/` | Authored resources owned and consumed by that scene | Add when a scene has a resource to package. All three current scenes generate their geometry in code. |
+
+Use `<Scene>CPU` and `<Scene>GPU` for the types returned by the backend factories. Keep a named component with its primary type or extension. Use domain names such as `StreetCar` and `PalmRig` when the domain identifies the component. Keep graphics-device resources with the adapter that owns them. Reef's Metal frame buffers belong beside `ReefGPU`, while its fish body profile belongs in `Geometry/`.
+
+Use `<Scene>World` for a distinct world when the implementation needs one. `ReefWorld` advances an independent aquarium. `SpheresWorld` publishes state to multiple viewports, and the independent Spheres view advances its own clock. Ocean Drive keeps time and coordinates its traffic and weather models in `OceanDriveScene`. Its immutable street mesh is `OceanDriveGeometry`.
+
+Create directories as components acquire those responsibilities. A small scene can keep its camera and backend factories in its entry point and its shader assembly alongside the source. Split an entity's simulation from its drawing when they have separate consumers. For example, the headless traffic target compiles `StreetCar`, `TrafficSettings` and `OceanDriveTraffic`. Projection, trip tags and lamp intensity live together in `Rendering/VehiclePose.swift`.
+
+Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
+
+The saver, render tool and Periphery discover scene Swift sources recursively. Check the explicit configuration CLI and headless source lists in the Makefile when moving a dependency of those tools. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands.
