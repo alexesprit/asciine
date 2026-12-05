@@ -56,8 +56,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
             let faces = device.makeBuffer(bytes: faceData, length: faceData.count * MemoryLayout<PalmFace>.stride),
             let parts = device.makeBuffer(bytes: partData, length: partData.count * MemoryLayout<PalmPart>.stride),
             let mesh = IndexedBuffers(
-                device: device, vertices: BoulevardSurface.prepare(scene.world), indices: scene.world.indices),
-            let function = library.makeFunction(name: "boulevard_resolve")
+                device: device, vertices: BoulevardSurface.prepare(scene.world), indices: scene.world.indices)
         else { throw GridSetupError() }
         self.scene = scene
         self.faces = faces
@@ -65,7 +64,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
         buffers = mesh
         projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
         raster = try gridPipeline("boulevard", device: device, library: library)
-        resolve = try device.makeComputePipelineState(function: function)
+        resolve = try library.computePipeline("boulevard_resolve")
     }
 
     func prepare(
@@ -106,9 +105,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
         func draw(_ indices: Range<Int>, _ car: CarDraw) {
             var instance = car
             encoder.setVertexBytes(&instance, length: MemoryLayout<CarDraw>.stride, index: 5)
-            encoder.drawIndexedPrimitives(
-                type: .triangle, indexCount: indices.count, indexType: .uint32,
-                indexBuffer: buffers.indices, indexBufferOffset: indices.lowerBound * 4)
+            buffers.draw(indices, on: encoder)
         }
         let streetCount = scene.world.carMeshes.first?.indices.lowerBound ?? buffers.count
         draw(0..<streetCount, CarDraw(pose: .identity, owner: 0, tailIntensity: 0))
@@ -231,7 +228,7 @@ vertex SurfaceVaryings boulevard_vertex(uint i [[vertex_id]], constant float4x4 
     }
     float4 p = matrix * float4(v.position, 1);
     // Hardware clips near crossings and interpolates reciprocal W.
-    return {float4(p.xy, p.w - 0.05f, p.w), v.attributes, v.tag};
+    return {float4(p.xy, p.w - \#(Camera.nearDistance)f, p.w), v.attributes, v.tag};
 }
 
 struct StreetSample { float4 attributes [[color(0)]]; uint tag [[color(1)]]; float depth [[depth(any)]]; };

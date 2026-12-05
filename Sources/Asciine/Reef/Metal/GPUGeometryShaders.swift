@@ -39,7 +39,7 @@ float3 reefNorm(float3 v, float3 fallback = float3(0, 1, 0)) {
 }
 
 float eyeDepth(float3 p, constant ResolveUniforms &u) {
-    return max(dot(p - u.camera.xyz, u.forward.xyz), 0.05f);
+    return max(dot(p - u.camera.xyz, u.forward.xyz), \#(Camera.nearDistance)f);
 }
 
 float fog(float z) { return clamp(1.0f - (z - 4.7f) * 0.3f, 0.3f, 1.0f); }

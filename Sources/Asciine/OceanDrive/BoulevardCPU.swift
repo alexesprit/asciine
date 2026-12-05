@@ -16,7 +16,6 @@ final class BoulevardCPU: SceneCPU {
 
     private var triangles: [Triangle] = []
     private static let ramp = Array(".:-=+*#%@".utf8)
-    static let near: Float = 0.05
 
     init(scene: BoulevardScene) {
         self.scene = scene
@@ -37,28 +36,11 @@ final class BoulevardCPU: SceneCPU {
             let start = triangles.count
             for offset in [i, i + 3] {
                 let face = indices[offset..<offset + 3].map { surfaces[Int($0)].position }
-                prepare(Self.clipped(face, camera: scene.cam), surface: surfaces[index], camera: scene.cam)
+                prepare(scene.cam.clippedToNearPlane(face), surface: surfaces[index], camera: scene.cam)
             }
             if triangles.count > start { staticFaces.append((index, start..<triangles.count)) }
         }
         staticCount = triangles.count
-    }
-
-    // Clip in world space before Camera.project clamps forward distance.
-    static func clipped(_ points: [V3], camera: Camera) -> [V3] {
-        var result: [V3] = []
-        var previous = points[points.count - 1]
-        var previousDepth = simd_dot(previous - camera.pos, camera.fwd)
-        for point in points {
-            let depth = simd_dot(point - camera.pos, camera.fwd)
-            if (depth >= near) != (previousDepth >= near) {
-                result.append(lerp(previous, point, (near - previousDepth) / (depth - previousDepth)))
-            }
-            if depth >= near { result.append(point) }
-            previous = point
-            previousDepth = depth
-        }
-        return result
     }
 
     private func prepare(_ points: [V3], surface: BoulevardSurface, camera: Camera) {
@@ -143,12 +125,12 @@ final class BoulevardCPU: SceneCPU {
                 p.z = -1 / p.z
                 return Vtx(s: p, lum: rgb.w, p: V3(rgb.x, rgb.y, rgb.z))
             }
-            if face.contains(where: { simd_dot($0.position - camera.pos, camera.fwd) < Self.near }) {
+            if face.contains(where: { simd_dot($0.position - camera.pos, camera.fwd) < Camera.nearDistance }) {
                 for corner in 1...2 {
                     let points = [
                         surface.position, surfaces[i + corner].position, surfaces[i + corner + 1].position,
                     ]
-                    prepare(Self.clipped(points, camera: camera), surface: surface, camera: camera)
+                    prepare(camera.clippedToNearPlane(points), surface: surface, camera: camera)
                 }
             } else {
                 let a = projected(i), b = projected(i + 1), c = projected(i + 2), d = projected(i + 3)

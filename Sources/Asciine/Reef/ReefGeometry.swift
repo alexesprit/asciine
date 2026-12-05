@@ -53,10 +53,10 @@ extension CellBuffer: ReefGeometry {
     }
 
     @inline(__always) func mark(_ p: V3, _ g: UInt8, _ c: V3, bias: Float) {
-        plot(V3(p.x, p.y, p.z + bias), g, c)
+        plot(V3(p.x, p.y, p.z + bias), g, c, mat: Mat.direct, oid: 0)
     }
 
-    @inline(__always) func line(_ a: V3, _ b: V3, _ c: V3) { stroke(a, b, c) }
+    @inline(__always) func line(_ a: V3, _ b: V3, _ c: V3) { stroke(a, b, c, mat: Mat.direct, oid: 0) }
 
     @inline(__always) func filament(_ a: V3, _ b: V3, oid: UInt16, lumA: Float, lumB: Float, par: V3) {
         thread(

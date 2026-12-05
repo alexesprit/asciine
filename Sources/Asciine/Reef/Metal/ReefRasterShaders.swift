@@ -92,7 +92,7 @@ uchar strokeGlyph(float dx, float dy) {
 // as in the CPU rasterizer. Depth is scaled by a power of two within the scene's range.
 float3 project(float3 p, constant ResolveUniforms &u) {
     float3 d = p - u.camera.xyz;
-    float z = max(dot(d, u.forward.xyz), 0.05f);
+    float z = max(dot(d, u.forward.xyz), \#(Camera.nearDistance)f);
     float k = u.camera.w / z;
     return float3(u.grid.x + dot(d, u.right.xyz) * k * u.grid.z,
                   u.grid.y - dot(d, u.up.xyz) * k, z);

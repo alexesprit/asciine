@@ -57,9 +57,7 @@ final class ReefGPUAdapter: SceneGPU, GridFrame {
         let draws = geometry.drawBuffers
         raster.setRenderPipelineState(surfacePipeline)
         raster.setVertexBuffer(draws.surfaces, offset: 0, index: 1)
-        raster.drawIndexedPrimitives(
-            type: .triangle, indexCount: draws.indices.length / MemoryLayout<UInt32>.stride,
-            indexType: .uint32, indexBuffer: draws.indices, indexBufferOffset: 0)
+        raster.drawTriangles(indices: draws.indices, range: 0..<(draws.indices.length / MemoryLayout<UInt32>.stride))
         raster.setRenderPipelineState(detailPipeline)
         raster.setVertexBuffer(draws.details, offset: 0, index: 1)
         raster.drawPrimitives(type: .triangleStrip, indirectBuffer: draws.drawLayout, indirectBufferOffset: 0)
@@ -75,13 +73,9 @@ final class ReefGPUAdapter: SceneGPU, GridFrame {
         else { throw SetupError.incompatibleUniformLayout }
         guard GPUGeometry.matchesShaderLayout else { throw SetupError.incompatibleGeometryLayout }
 
-        func pipeline(_ name: String) throws -> MTLComputePipelineState {
-            guard let function = library.makeFunction(name: name) else { throw SetupError.missingFunction(name) }
-            return try device.makeComputePipelineState(function: function)
-        }
-        pose = try pipeline("reef_pose")
-        generate = try pipeline("reef_geometry")
-        resolve = try pipeline("reef_resolve")
+        pose = try library.computePipeline("reef_pose")
+        generate = try library.computePipeline("reef_geometry")
+        resolve = try library.computePipeline("reef_resolve")
         guard let geometry = GPUGeometry(device: device),
             let statusCount = device.makeBuffer(length: 4, options: .storageModePrivate)
         else { throw SetupError.allocationFailed }
@@ -91,7 +85,7 @@ final class ReefGPUAdapter: SceneGPU, GridFrame {
 
     private enum SetupError: Error {
         case incompatibleUniformLayout, incompatibleGeometryLayout
-        case missingFunction(String), allocationFailed
+        case allocationFailed
     }
 
     func prepare(

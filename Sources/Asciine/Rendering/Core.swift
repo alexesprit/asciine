@@ -79,6 +79,24 @@ func vnoise(_ x: Float, _ y: Float) -> Float {
 /// The eye of the scene. Screen space is the character grid: x in columns,
 /// y in rows (down), z is the distance along the view axis.
 struct Camera: Equatable {
+    static let nearDistance: Float = 0.05
+    // Clip in world space before Camera.project clamps forward distance.
+    func clippedToNearPlane(_ points: [V3]) -> [V3] {
+        var result: [V3] = []
+        guard var previous = points.last else { return [] }
+        var previousDepth = simd_dot(previous - pos, fwd)
+        for point in points {
+            let depth = simd_dot(point - pos, fwd)
+            if (depth >= Self.nearDistance) != (previousDepth >= Self.nearDistance) {
+                result.append(lerp(previous, point, (Self.nearDistance - previousDepth) / (depth - previousDepth)))
+            }
+            if depth >= Self.nearDistance { result.append(point) }
+            previous = point
+            previousDepth = depth
+        }
+        return result
+    }
+
     var pos = V3(0, 0.45, 5.6)
     var right = V3(1, 0, 0)
     var up = V3(0, 1, 0)
@@ -92,7 +110,7 @@ struct Camera: Equatable {
 
     @inline(__always) func project(_ p: V3) -> V3 {
         let d = p - pos
-        let z = max(simd_dot(d, fwd), 0.05)
+        let z = max(simd_dot(d, fwd), Self.nearDistance)
         let k = orthographic ? focal : focal / z
         return V3(cx + simd_dot(d, right) * k * aspect, cy - simd_dot(d, up) * k, z)
     }

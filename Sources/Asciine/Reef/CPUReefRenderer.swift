@@ -226,3 +226,47 @@ final class CPUReefRenderer: SceneCPU {
     }
 
 }
+
+private extension CellBuffer {
+    /// Is this cell on the visible rim of its object, and which way does the
+    /// rim run? The gradient points into the object.
+    @inline(__always) func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
+        let i = r * cols + c
+        let id = oid[i]
+        let z = depth[i]
+
+        @inline(__always) func inside(_ dc: Int, _ dr: Int) -> Float {
+            let cc = c + dc, rr = r + dr
+            if cc < 0 || rr < 0 || cc >= cols || rr >= rows { return 1 }
+            let j = rr * cols + cc
+            if oid[j] == id && mat[j] == mat[i] { return 1 }
+            // something nearer covers that cell: the rim there is not ours
+            if mat[j] != Mat.empty && depth[j] < z - 0.02 { return 1 }
+            return 0
+        }
+
+        let l = inside(-1, 0), rt = inside(1, 0), u = inside(0, -1), d = inside(0, 1)
+        var edge = l == 0 || rt == 0
+        if !edge {
+            // a flat rim only gets an outline if the shape is thick enough
+            // to still have a filling under it
+            if u == 0 && d == 0 { return (false, 0, 0) }
+            if u == 0 { edge = inside(0, 2) == 1 && inside(0, 3) == 1 }
+            if d == 0 { edge = inside(0, -2) == 1 && inside(0, -3) == 1 }
+        }
+        if !edge { return (false, 0, 0) }
+        let ul = inside(-1, -1), ur = inside(1, -1), dl = inside(-1, 1), dr = inside(1, 1)
+        let gx = (ur + 2 * rt + dr) - (ul + 2 * l + dl)
+        let gy = (dl + 2 * d + dr) - (ul + 2 * u + ur)
+        return (true, gx, gy)
+    }
+}
+
+/// Character for a rim cell given the inward gradient.
+@inline(__always) private func rimGlyph(_ gx: Float, _ gy: Float, round: Bool) -> UInt8 {
+    let tx = -gy, ty = gx
+    let ax = abs(tx), ay = abs(ty)
+    if ay < 0.42 * ax { return gy > 0 ? ch("-") : ch("_") }
+    if ax < 0.42 * ay { return round ? (gx > 0 ? ch("(") : ch(")")) : ch("|") }
+    return tx * ty < 0 ? ch("/") : ch("\\")
+}

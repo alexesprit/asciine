@@ -26,11 +26,10 @@ private final class SphereGPU: SceneGPU, GridFrame {
 
     init(scene: SphereScene, device: MTLDevice, library: MTLLibrary) throws {
         self.scene = scene
-        guard let draws = SphereDraws(device: device, scene: scene),
-            let function = library.makeFunction(name: "sphere_resolve")
+        guard let draws = SphereDraws(device: device, scene: scene)
         else { throw GridSetupError() }
         self.draws = draws
-        resolve = try device.makeComputePipelineState(function: function)
+        resolve = try library.computePipeline("sphere_resolve")
         raster = try gridPipeline("sphere", device: device, library: library)
     }
 

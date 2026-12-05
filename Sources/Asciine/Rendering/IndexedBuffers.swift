@@ -19,8 +19,21 @@ struct IndexedBuffers {
 
     func draw(on encoder: MTLRenderCommandEncoder) {
         encoder.setVertexBuffer(vertices, offset: 0, index: 1)
-        encoder.drawIndexedPrimitives(
-            type: .triangle, indexCount: count, indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0)
+        draw(0..<count, on: encoder)
+    }
+
+    /// Submit a range after the caller binds the vertex buffer.
+    func draw(_ range: Range<Int>, on encoder: MTLRenderCommandEncoder) {
+        precondition(range.lowerBound >= 0 && range.upperBound <= count)
+        encoder.drawTriangles(indices: indices, range: range)
+    }
+}
+
+extension MTLRenderCommandEncoder {
+    func drawTriangles(indices: MTLBuffer, range: Range<Int>) {
+        drawIndexedPrimitives(
+            type: .triangle, indexCount: range.count, indexType: .uint32, indexBuffer: indices,
+            indexBufferOffset: range.lowerBound * MemoryLayout<UInt32>.stride)
     }
 }
 

@@ -40,11 +40,10 @@ private final class CounterFrame: SceneGPU, GridFrame {
 
     init(_ fixture: CounterFixture, device: MTLDevice, library: MTLLibrary) throws {
         self.fixture = fixture
-        guard let buffer = device.makeBuffer(length: 4, options: .storageModeShared),
-            let clearGrid = library.makeFunction(name: "sphere_resolve")
+        guard let buffer = device.makeBuffer(length: 4, options: .storageModeShared)
         else { throw snapshotError("Could not allocate counter fixture.") }
         self.buffer = buffer
-        resolve = try device.makeComputePipelineState(function: clearGrid)
+        resolve = try library.computePipeline("sphere_resolve")
     }
 
     func prepare(
