@@ -1,0 +1,58 @@
+import Foundation
+
+private let usage = """
+    Usage:
+      asciine config show
+      asciine config set [--scene aquarium|spheres] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off]
+        FPS is a positive integer.
+    """
+
+private func configure(_ arguments: ArraySlice<String>) throws {
+    let flags = arguments.dropFirst()
+    let path: URL
+    var configuration: [String: Any]
+    switch arguments.first {
+    case "show" where flags.isEmpty:
+        path = try settingsPath()
+        configuration = try effectiveSettings(readSettings(path))
+    case "set":
+        let parsed = try options(flags, values: ["--scene", "--density", "--fps", "--hud", "--backend"])
+        var changes: [String: Any] = [:]
+        for (option, value) in parsed {
+            switch (option, value) {
+            case ("--density", "normal"), ("--density", "denser"): changes["denser"] = value == "denser"
+            case ("--fps", _):
+                guard let limit = FrameLimit(argument: value) else {
+                    throw CommandError("Expected a positive integer or unlimited for --fps.")
+                }
+                changes["frameLimit"] = limit.rawValue
+            case ("--hud", "on"), ("--hud", "off"): changes["hud"] = value == "on"
+            case ("--scene", _) where SceneChoice(rawValue: value) != nil: changes["scene"] = value
+            case ("--backend", _) where RenderBackend(rawValue: value) != nil: changes["backend"] = value
+            default: throw CommandError("Invalid value \(value) for \(option).")
+            }
+        }
+        guard !changes.isEmpty else { throw CommandError("Provide at least one setting.") }
+        path = try settingsPath()
+        let lock = try acquireBenchmarkLock()
+        defer { try? lock.close() }
+        configuration = try updateSettings(path, changes)
+    default:
+        throw CommandError(usage)
+    }
+    configuration["path"] = path.path
+    FileHandle.standardOutput.write(try json(configuration))
+}
+
+do {
+    let arguments = CommandLine.arguments.dropFirst()
+    if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
+        print(usage)
+    } else {
+        guard geteuid() != 0 else { throw CommandError("Run as your logged-in user.") }
+        try configure(arguments)
+    }
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(1)
+}

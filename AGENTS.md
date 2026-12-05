@@ -1,0 +1,40 @@
+# Development commands
+
+| Command | What it does |
+| --- | --- |
+| `make run` | Opens the screensaver in a local preview window. |
+| `make ci` | Runs lint, formatting, unused-code analysis, smoke tests, benchmark checks, and visual regression checks. |
+| `make lint` | Runs SwiftLint on `Sources` and `Tools`. |
+| `make lint:fix` | Applies supported lint fixes and checks for remaining violations. |
+| `make format` | Checks Swift formatting in `Sources` and `Tools`. |
+| `make format:fix` | Formats Swift files in place. |
+| `make unused` | Runs Periphery and fails on unused-code findings. |
+| `make check` | Runs the screensaver smoke tests. |
+| `make check-benchmark` | Runs the offline benchmark checks. |
+| `make fps-snapshot` | Preserves an instrumented saver build for an FPS comparison. |
+| `make check-fps FPS_REFERENCE=path/to/Asciine.saver` | Compares Unlimited CPU and GPU throughput against the preserved build. |
+| `make check-visual` | Compares offscreen CPU and GPU renders with a saved reference. |
+
+Periphery exceptions live next to the declarations they cover, including buffers read by Metal shaders. Check macOS and Metal runtime usage before removing a flagged declaration.
+
+# Visual regression checks
+
+For changes to the aquarium simulation or rendering pipeline, use the local workflow below. Run both checks on the same Metal-capable Mac with the same OS and Swift toolchain.
+
+1. Before editing, run `make check-visual` against the local release baseline in `Tests/visual/reference/`. If the check passes, record the `build/visual.XXXXXX/candidate` path printed by the command as your pre-change snapshot. If the baseline is missing or the comparison fails, report it and preserve any report files for diagnosis.
+2. After editing, run `make check-visual VISUAL_REFERENCE=build/visual.XXXXXX/candidate` with the actual pre-change path. Use that same snapshot for every retry and report the result with a link to the run's `report/report.md`. Keep the pre-change directory through verification, since `make clean` removes it.
+3. For the next core change, repeat the release check and record a fresh pre-change snapshot.
+
+Treat `Tests/visual/reference/` as read-only. The project owner updates the release baseline explicitly after the core work is merged. The baseline and generated runs are both Git-ignored.
+
+See [the visual regression guide](docs/visual-regression.md) for fixture settings, tolerances, and the release update procedure.
+
+# FPS comparisons
+
+Use this opt-in check when investigating the throughput impact of a simulation, renderer, or frame-scheduling change. Run it on the same Metal-capable Mac with a logged-in graphical session, stable display settings, and a quiet desktop.
+
+1. Before editing, run `make fps-snapshot`. Save the printed path to the instrumented `.saver` bundle. Keep it through all retries.
+2. After editing, run `make check-fps FPS_REFERENCE=build/fps.XXXXXX/Asciine.saver`, substituting the saved path. The command builds the current working tree and runs both bundles in a local saver host with isolated preferences.
+3. Link the printed `report.md` and report the mean layer updates per second, sample standard deviation, and percentage change for each backend. For a suspected regression, repeat against the same reference and check whether the slowdown exceeds normal run-to-run variation.
+
+Each CPU and GPU comparison uses Unlimited FPS, Denser density, seed 7, and a single matched view. Two before–after–after–before blocks give four passes per build and backend. Each pass warms up for 5 seconds and measures for 12 seconds. The comparison takes about five minutes plus build time and reports deltas for interpretation. Power sampling is available separately through the [energy benchmark](docs/energy-benchmark.md). `make clean` removes the local snapshots and reports.

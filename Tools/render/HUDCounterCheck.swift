@@ -1,0 +1,97 @@
+import Metal
+
+// Empty grid with a fixed field so leftover counter labels and digits are observable.
+private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
+    let cols, rows: Int
+    let cam = Camera()
+    let time: Float = 0
+    let style = ASCIICompositeStyle(top: .zero, bottom: .zero, glowStrength: 0)
+    let debugDescription = "HUD counter fixture"
+    let status: SceneStatus? = SceneStatus(fields: [.init(label: "speed", value: 1, precision: 0, unit: "")])
+    let output: CPUGrid
+    let program = GridProgram(source: gridShaderSource + "\n" + sphereShaderSource)
+    var value: UInt32?
+    var hudCounter: HUDCounter<UInt32>? { value.map { ("cells", $0) } }
+    var cpuBackend: CPUScene? { self }
+    var gpuBackend: GPUScene? { self }
+
+    init(cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+        output = CPUGrid(cols: cols, rows: rows)
+    }
+
+    func advance(_: Float) {}
+    func makeCPU() -> SceneCPU { self }
+    func render(measure _: Bool, profile _: CPUFrameProfile?) -> (geometry: Double, resolve: Double) {
+        output.buf.clear()
+        return (0, 0)
+    }
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+        try CounterFrame(self, device: device, library: library)
+    }
+}
+
+private final class CounterFrame: SceneGPU, GridFrame {
+    let fixture: CounterFixture
+    let resolve: MTLComputePipelineState
+    let buffer: MTLBuffer
+    let scenePreparationTime: CFTimeInterval = 0
+    var hudCounter: HUDCounter<MTLBuffer>?
+
+    init(_ fixture: CounterFixture, device: MTLDevice, library: MTLLibrary) throws {
+        self.fixture = fixture
+        guard let buffer = device.makeBuffer(length: 4, options: .storageModeShared),
+            let clearGrid = library.makeFunction(name: "sphere_resolve")
+        else { throw snapshotError("Could not allocate counter fixture.") }
+        self.buffer = buffer
+        resolve = try device.makeComputePipelineState(function: clearGrid)
+    }
+
+    func prepare(
+        command _: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry _: Bool,
+        collectStatus: Bool, cpuProfile _: CPUFrameProfile?
+    ) -> GridFrame? {
+        hudCounter =
+            collectStatus
+            ? fixture.hudCounter.map { counter in
+                buffer.contents().storeBytes(of: counter.value, as: UInt32.self)
+                return (counter.label, buffer)
+            } : nil
+        return self
+    }
+
+    func draw(on _: MTLRenderCommandEncoder) {}
+    func bindResolve(_: MTLComputeCommandEncoder) {}
+}
+
+func checkHUDCounters(device: MTLDevice) throws {
+    let size = CGSize(width: 960, height: 600)
+    let desc = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .bgra8Unorm, width: Int(size.width), height: Int(size.height), mipmapped: false)
+    desc.usage = .renderTarget
+    guard let renderer = SceneRenderer(device: device, pixelFormat: desc.pixelFormat),
+        let target = device.makeTexture(descriptor: desc), let queue = device.makeCommandQueue()
+    else { throw snapshotError("HUD counter check setup failed.") }
+    renderer.layout(pixels: size, scale: 1)
+    let fixture = CounterFixture(cols: renderer.cols, rows: renderer.rows)
+    let cases: [(UInt32?, String)] = [(42, "speed 1   cells 42"), (0, "speed 1   cells 0"), (nil, "speed 1")]
+    for backend in [RenderBackend.cpu, .gpu] {
+        renderer.selectBackend(backend)
+        for (value, expected) in cases {
+            fixture.value = value
+            let command = try drawOffscreen(renderer, fixture, into: target)
+            command.waitUntilCompleted()
+            guard command.status == .completed, let cells = renderer.gridTextures?.cells else {
+                throw snapshotError("HUD counter frame failed.")
+            }
+            let pixels = try readOffscreen([cells], queue: queue)[0]
+            let row = (0..<fixture.cols).map { pixels[(2 * fixture.cols + $0) * 4 + 3] + 32 }
+            let actual = String(decoding: row, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            guard actual == expected else {
+                throw snapshotError("\(backend.title) HUD counter expected '\(expected)', received '\(actual)'.")
+            }
+        }
+    }
+    print("HUD counter checks passed on CPU and GPU for 42, zero and unavailable.")
+}

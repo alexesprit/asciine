@@ -1,0 +1,141 @@
+import Foundation
+
+let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+let build = root.appendingPathComponent("build/energy")
+let power = "/usr/bin/powermetrics"
+let sudo = "/usr/bin/sudo"
+let scenarios: [(name: String, denser: Bool?, fps: Int)] = [
+    ("idle", nil, 0), ("normal-30", false, 30), ("normal-60", false, 60),
+    ("denser-30", true, 30), ("denser-60", true, 60), ("denser-unlimited", true, 0),
+]
+
+typealias BenchmarkError = CommandError
+
+final class Interrupt {
+    private let lock = NSLock()
+    private var pending = false
+
+    func request() {
+        lock.lock()
+        pending = true
+        lock.unlock()
+    }
+
+    func check() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if pending { throw BenchmarkError("Interrupted.") }
+    }
+}
+
+let interrupt = Interrupt()
+
+func run(_ command: [String], output: Any? = nil, errors: Any? = nil) throws {
+    try interrupt.check()
+    let process = try launch(command, directory: root, output: output, errors: errors)
+    while process.isRunning {
+        do {
+            try interrupt.check()
+        } catch {
+            process.terminate()
+            process.waitUntilExit()
+            throw error
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    guard process.terminationStatus == 0 else {
+        throw BenchmarkError("\(command.joined(separator: " ")) exited with status \(process.terminationStatus).")
+    }
+}
+
+func waitUntil(_ message: String, interruptible: Bool = true, _ condition: () throws -> Bool) throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + 20
+    repeat {
+        if interruptible { try interrupt.check() }
+        if try condition() { return }
+        Thread.sleep(forTimeInterval: 0.5)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw BenchmarkError(message)
+}
+
+func write(_ text: String, to path: URL) throws {
+    try Data(text.utf8).write(to: path)
+}
+
+func saveJSON(_ value: Any, to path: URL) throws {
+    try json(value).write(to: path)
+}
+
+func outputHandle(_ path: URL) throws -> FileHandle {
+    try Data().write(to: path)
+    return try FileHandle(forWritingTo: path)
+}
+
+let usage = """
+    Usage:
+      asciine-benchmark run [--mode suite|single|compare] [--output DIRECTORY] [--notes TEXT]
+        suite or single: [--backend TARGET]
+        compare: --backends TARGET,TARGET[,TARGET...]
+        single or compare: [--density normal|denser] [--fps FPS|unlimited]
+        [--warmup SECONDS] [--duration SECONDS] [--cooldown SECONDS] [--cooldown-timeout SECONDS]
+        [--repetitions COUNT] [--order forward|reverse|alternating|counterbalanced|abba]
+        [--preflight | --verify-only]
+        TARGET: [LABEL=]cpu|gpu[@SAVER_PATH|@installed]
+      asciine-benchmark fps-compare BEFORE_SAVER AFTER_SAVER NEW_OUTPUT_DIRECTORY
+      asciine-benchmark compare CPU_DIRECTORY GPU_DIRECTORY
+      asciine-benchmark config verify [--views COUNT]
+      Use asciine config to read or change saver settings.
+    """
+
+// periphery:ignore - Retain the dispatch sources so their signal handlers remain active.
+let signalHandlers = [SIGINT, SIGTERM, SIGHUP].map { number in
+    signal(number, SIG_IGN)
+    let handler = DispatchSource.makeSignalSource(signal: number, queue: .global())
+    handler.setEventHandler { interrupt.request() }
+    handler.resume()
+    return handler
+}
+
+func main() throws {
+    let arguments = CommandLine.arguments.dropFirst()
+    if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
+        print(usage)
+        return
+    }
+    guard geteuid() != 0 else {
+        throw BenchmarkError("Run as your logged-in user. The tool elevates only powermetrics.")
+    }
+    switch arguments.first {
+    case "run":
+        try benchmark(
+            options(
+                arguments.dropFirst(),
+                values: [
+                    "--output", "--notes", "--mode", "--backend", "--backends", "--density",
+                    "--fps", "--warmup", "--duration", "--cooldown", "--cooldown-timeout",
+                    "--repetitions", "--order",
+                ],
+                switches: ["--preflight", "--verify-only"]))
+    case "compare" where arguments.count == 3:
+        try compareRuns(cpu: arguments[arguments.startIndex + 1], gpu: arguments[arguments.startIndex + 2])
+    case "fps-compare" where arguments.count == 4:
+        let paths = arguments.dropFirst().map { URL(fileURLWithPath: $0).standardizedFileURL }
+        try compareFPS(before: paths[0], after: paths[1], output: paths[2])
+    case "config" where arguments.dropFirst().first == "verify":
+        try verifyConfiguration(arguments.dropFirst(2))
+    default:
+        throw BenchmarkError(usage)
+    }
+}
+
+do {
+    #if BENCHMARK_TESTS
+    try checkBenchmark()
+    #else
+    try main()
+    #endif
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(1)
+}

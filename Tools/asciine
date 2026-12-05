@@ -1,0 +1,198 @@
+#!/bin/bash
+# Drive the screen saver from a terminal: pick it, start it,
+# look at the processes that host it, clean up after them. Nothing here needs
+# System Settings.
+#
+#   Tools/asciine status              what is chosen, the timeout, the options, the host processes
+#   Tools/asciine config show         show the effective saver options
+#   Tools/asciine config set ...      update saver options (see config --help)
+#   Tools/asciine use [path.saver]    make Asciine the screen saver (default: the installed copy)
+#   Tools/asciine idle <sec|0>        start the saver after this many seconds idle (0: never)
+#   Tools/asciine start               start the screen saver now
+#   Tools/asciine stop                dismiss it (a press of shift)
+#   Tools/asciine hosts               legacyScreenSaver processes: age, CPU, what they loaded
+#   Tools/asciine reset               kill the hosts and restart WallpaperAgent: a clean slate
+#   Tools/asciine settings            open System Settings at the screen saver
+#   Tools/asciine options             the Options sheet in a window of its own (build/asciine-host)
+#   Tools/asciine log [minutes]       what the saver and its hosts logged (default: follow live)
+set -euo pipefail
+
+NAME=Asciine
+INSTALLED="$HOME/Library/Screen Savers/$NAME.saver"
+STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG=/usr/bin/log   # zsh has a builtin of that name
+
+die() { echo "asciine: $*" >&2; exit 1; }
+
+hosts() {
+    local found=0
+    while read -r pid etime cpu; do
+        [ -n "$pid" ] || continue
+        found=1
+        local parent ours
+        parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+        ours=$(lsof -p "$pid" 2>/dev/null | awk '$4=="txt" && /\.saver\//{print $NF}' | sed 's|.*/||' | sort -u | tr '\n' ' ')
+        printf '  pid %-6s up %-12s cpu %5s%%  loaded: %s\n' "$pid" "$etime" "$cpu" "${ours:-nothing}"
+    done < <(ps axo pid=,etime=,%cpu=,comm= | awk '$4 ~ /legacyScreenSaver$/ {print $1, $2, $3}')
+    [ $found = 1 ] || echo "  none"
+}
+
+case "${1:-status}" in
+status)
+    python3 -I - "$STORE" <<'EOF'
+import plistlib, sys
+store = plistlib.load(open(sys.argv[1], "rb"))
+def show(label, entry):
+    if entry.get("Type") == "linked":
+        entry = {"Desktop": entry.get("Linked"), "Idle": entry.get("Linked")}
+    for kind in ("Desktop", "Idle"):
+        try:
+            choice = entry[kind]["Content"]["Choices"][0]
+        except (KeyError, IndexError, TypeError):
+            continue
+        what = choice.get("Provider", "?")
+        if choice.get("Configuration"):
+            try:
+                cfg = plistlib.loads(choice["Configuration"])
+                what += "  " + str(cfg.get("module", {}).get("relative", cfg))
+            except Exception:
+                pass
+        print(f"  {label:<22} {'wallpaper' if kind == 'Desktop' else 'screen saver':<13} {what}")
+show("all displays", store.get("AllSpacesAndDisplays", {}))
+for key in ("Displays", "Spaces"):
+    for k, v in (store.get(key) or {}).items():
+        show(f"{key[:-1].lower()} {k[:12]}", v)
+EOF
+    echo "  idle time: $(defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo default) s"
+    [ -d "$INSTALLED" ] && echo "  installed: $(defaults read "$INSTALLED/Contents/Info" CFBundleShortVersionString) at $INSTALLED"
+    echo "options:"
+    "$0" config show | sed 's/^/  /' || true
+    echo "hosts:"; hosts
+    ;;
+
+config)
+    shift
+    make -C "$ROOT" -s build/asciine-config >&2
+    exec "$ROOT/build/asciine-config" "$@"
+    ;;
+
+use)
+    saver="${2:-$INSTALLED}"
+    [ -d "$saver" ] || die "no screen saver at $saver"
+    saver="$(cd "$saver" && pwd)"
+    python3 -I - "$STORE" "$saver" <<'EOF'
+import datetime, plistlib, shutil, sys, urllib.parse
+path, saver = sys.argv[1], sys.argv[2]
+shutil.copy2(path, path + ".asciine-backup")
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+store = plistlib.load(open(path, "rb"))
+url = "file://" + urllib.parse.quote(saver)
+config = plistlib.dumps({"module": {"relative": url}}, fmt=plistlib.FMT_BINARY)
+
+def bump(encoded):
+    # System Settings raises this number each time a legacy saver is chosen;
+    # the agent takes a new one as "load the bundle again"
+    try:
+        opts = plistlib.loads(encoded) if encoded else {}
+    except Exception:
+        opts = {}
+    values = opts.setdefault("values", {})
+    try:
+        n = int(values["legacyScreenSaverGenerationCount"]["picker"]["_0"]["id"])
+    except (KeyError, ValueError, TypeError):
+        n = 0
+    values["legacyScreenSaverGenerationCount"] = {"picker": {"_0": {"id": str(n + 1)}}}
+    return plistlib.dumps(opts, fmt=plistlib.FMT_BINARY)
+
+def set_idle(entry):
+    # "linked": the saver follows the wallpaper; split them
+    if entry.get("Type") == "linked" and "Linked" in entry:
+        entry["Desktop"] = entry.pop("Linked")
+        entry["Type"] = "individual"
+    idle = entry.setdefault("Idle", {})
+    content = idle.setdefault("Content", {})
+    content["Choices"] = [{"Configuration": config, "Files": [],
+                           "Provider": "com.apple.wallpaper.choice.screen-saver"}]
+    content["EncodedOptionValues"] = bump(content.get("EncodedOptionValues"))
+    content.setdefault("Shuffle", "$null")
+    # the agent throws away a store with these missing
+    for e in (entry.get("Desktop"), idle):
+        if isinstance(e, dict):
+            e.setdefault("LastSet", now)
+            e.setdefault("LastUse", now)
+
+for key in ("AllSpacesAndDisplays", "SystemDefault"):
+    if key in store:
+        set_idle(store[key])
+for key in ("Displays", "Spaces"):
+    for entry in (store.get(key) or {}).values():
+        if isinstance(entry, dict) and ("Idle" in entry or (entry.get("Type") == "linked" and "Linked" in entry)):
+            set_idle(entry)
+plistlib.dump(store, open(path, "wb"), fmt=plistlib.FMT_BINARY)
+EOF
+    # the agent reads the store when it starts
+    killall WallpaperAgent 2>/dev/null || true
+    echo "screen saver: $saver (the store before: $STORE.asciine-backup)"
+    ;;
+
+idle)
+    [ -n "${2:-}" ] || die "idle <seconds>, 0 for never"
+    defaults -currentHost write com.apple.screensaver idleTime -int "$2"
+    echo "idle time: $2 s"
+    ;;
+
+start)
+    open -a /System/Library/CoreServices/ScreenSaverEngine.app
+    ;;
+
+stop)
+    # a key press is what dismisses a screen saver (`caffeinate -u` is not
+    # enough); shift alone types nothing into whatever is underneath
+    osascript -e 'tell application "System Events" to key code 56' >/dev/null
+    killall ScreenSaverEngine 2>/dev/null || true
+    ;;
+
+hosts)
+    hosts
+    ;;
+
+reset)
+    killall legacyScreenSaver 2>/dev/null || true
+    killall WallpaperAgent 2>/dev/null || true
+    # the Settings pane keeps a connection to the old host; it has to go too
+    if pgrep -x "System Settings" >/dev/null; then
+        osascript -e 'quit app "System Settings"' >/dev/null 2>&1 || true
+        reopen=1
+    fi
+    sleep 2
+    [ "${reopen:-0}" = 1 ] && "$0" settings
+    echo "hosts:"; hosts
+    ;;
+
+settings)
+    open "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"
+    ;;
+
+options)
+    make -C "$ROOT" -s saver build/asciine-host >/dev/null
+    "$ROOT/build/asciine-host" "$ROOT/build/$NAME.saver" --options
+    ;;
+
+log)
+    pred='process == "legacyScreenSaver" OR subsystem == "io.github.alexesprit.asciine" OR eventMessage CONTAINS "Asciine"'
+    if [ -n "${2:-}" ]; then
+        "$LOG" show --info --last "${2}m" --style compact --predicate "$pred"
+    else
+        "$LOG" stream --info --style compact --predicate "$pred"
+    fi
+    ;;
+
+-h|--help|help)
+    sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//'
+    ;;
+
+*)
+    die "no command $1 (see: asciine help)"
+    ;;
+esac

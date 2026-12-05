@@ -1,0 +1,330 @@
+import AppKit
+import ScreenSaver
+import os
+
+private let settingsLog = Logger(subsystem: "io.github.alexesprit.asciine", category: "options")
+
+/// What the user can change in "Options…".
+///
+/// Kept in a small property list of our own, not in ScreenSaverDefaults. The
+/// saver runs inside the sandboxed legacyScreenSaver. The options sheet and
+/// saver can both read the file in Application Support even when the host
+/// cannot read the system preferences.
+enum Settings {
+    static let module = "io.github.alexesprit.asciine"
+
+    private struct Values: Equatable {
+        var hud = true
+        var showPerformance = false
+        var denser = false
+        var frameLimit = FrameLimit.fps30
+        var scene = SceneChoice.aquarium
+        var backend = RenderBackend.cpu
+        /// Whatever `source` has a value for replaces what is here.
+        mutating func take(_ source: (String) -> Any?) {
+            if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
+            if let v = source("hud") as? Bool { hud = v }
+            if let v = source("showPerformance") as? Bool { showPerformance = v }
+            if let v = source("denser") as? Bool { denser = v }
+            if let v = source("frameLimit") as? Int, let limit = FrameLimit(rawValue: v) { frameLimit = limit }
+            if let v = source("backend") as? String, let backend = RenderBackend(rawValue: v) { self.backend = backend }
+        }
+    }
+
+    /// `~/Library/Application Support/io.github.alexesprit.asciine/settings.plist`.
+    /// Inside the sandbox "~" is the host's container,
+    /// `~/Library/Containers/com.apple.ScreenSaver.Engine.legacyScreenSaver/Data`,
+    /// the one place the saver is allowed to write to.
+    static let file: URL = {
+        let support =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return support.appendingPathComponent(module).appendingPathComponent("settings.plist")
+    }()
+
+    /// Tells one version of the file from the next without opening it. An
+    /// atomic write puts a new file in place of the old one, hence the inode.
+    private struct Stamp: Equatable {
+        var inode: UInt64
+        var seconds: Int
+        var nanoseconds: Int
+        var size: Int64
+    }
+
+    private static func stamp() -> Stamp? {
+        var s = stat()
+        guard stat(file.path, &s) == 0 else { return nil }
+        return Stamp(
+            inode: UInt64(s.st_ino), seconds: s.st_mtimespec.tv_sec,
+            nanoseconds: s.st_mtimespec.tv_nsec, size: Int64(s.st_size))
+    }
+
+    /// What was read last, and the state of the file at that moment.
+    private static var cached: (stamp: Stamp?, values: Values)?
+
+    /// The options sheet and saver can run in different processes. Reload when the file changes.
+    private static func current() -> Values {
+        let now = stamp()
+        if let c = cached, c.stamp == now { return c.values }
+        var values = Values()
+        if now != nil, let data = try? Data(contentsOf: file),
+            let saved = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        {
+            values.take { saved[$0] }
+        }
+        cached = (now, values)
+        return values
+    }
+
+    private static func save(_ values: Values) {
+        guard values != current() else { return }
+        let saved: [String: Any] = [
+            "scene": values.scene.rawValue, "hud": values.hud, "showPerformance": values.showPerformance,
+            "denser": values.denser,
+            "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
+        ]
+        if let data = try? PropertyListSerialization.data(fromPropertyList: saved, format: .xml, options: 0) {
+            try? FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+        }
+        // If the write failed, the choice still holds while this process lives.
+        cached = (stamp(), values)
+    }
+
+    static var hud: Bool {
+        get { current().hud }
+        set { var v = current(); v.hud = newValue; save(v) }
+    }
+
+    static var showPerformance: Bool {
+        get { current().showPerformance }
+        set { var v = current(); v.showPerformance = newValue; save(v) }
+    }
+
+    static var denser: Bool {
+        get { current().denser }
+        set { var v = current(); v.denser = newValue; save(v) }
+    }
+
+    static var scene: SceneChoice {
+        get { current().scene }
+        set { var v = current(); v.scene = newValue; save(v) }
+    }
+
+    static var backend: RenderBackend {
+        get {
+            let v = current();
+            return v.scene.supportedBackends.contains(v.backend) ? v.backend : v.scene.supportedBackends[0]
+        }
+        set { var v = current(); v.backend = newValue; save(v) }
+    }
+
+    static var frameLimit: FrameLimit {
+        get { current().frameLimit }
+        set { var v = current(); v.frameLimit = newValue; save(v) }
+    }
+}
+
+/// The options sheet: built by hand, there is no nib in the bundle.
+final class SettingsSheet: NSObject {
+    let window: NSWindow
+    private let content: NSView
+    private var panel: NSPanel?
+    private var watch: Timer?
+    private let hudBox = NSButton(checkboxWithTitle: "Show the status line", target: nil, action: nil)
+    private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
+    private let densityPopup = NSPopUpButton()
+    private let frameLimitPopup = NSPopUpButton()
+    private let scenePopup = NSPopUpButton()
+    private let backendPopup = NSPopUpButton()
+    var onChange: (() -> Void)?
+
+    override init() {
+        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 300)
+        window = NSWindow(
+            contentRect: contentRect,
+            styleMask: [.titled], backing: .buffered, defer: true)
+        content = NSView(frame: contentRect)
+        super.init()
+        window.title = "Asciine"
+        window.isReleasedWhenClosed = false
+
+        let title = NSTextField(labelWithString: "Asciine")
+        title.font = .boldSystemFont(ofSize: 14)
+        let densityLabel = NSTextField(labelWithString: "ASCII density")
+        let backendLabel = NSTextField(labelWithString: "Rendering backend")
+        let frameLimitLabel = NSTextField(labelWithString: "FPS limit")
+        let done = NSButton(title: "Done", target: self, action: #selector(close))
+        done.keyEquivalent = "\r"
+        done.bezelStyle = .rounded
+
+        hudBox.target = self
+        hudBox.action = #selector(changed)
+        performanceBox.target = self
+        performanceBox.action = #selector(changed)
+        densityPopup.addItems(withTitles: ["Normal", "Denser"])
+        densityPopup.setAccessibilityLabel(densityLabel.stringValue)
+        densityPopup.target = self
+        densityPopup.action = #selector(changed)
+        frameLimitPopup.setAccessibilityLabel(frameLimitLabel.stringValue)
+        frameLimitPopup.target = self
+        frameLimitPopup.action = #selector(changed)
+        let sceneLabel = NSTextField(labelWithString: "Scene")
+        scenePopup.addItems(withTitles: SceneChoice.allCases.map { $0.rawValue.capitalized })
+        scenePopup.setAccessibilityLabel(sceneLabel.stringValue)
+        scenePopup.target = self
+        scenePopup.action = #selector(changed)
+        let sceneRow = NSStackView(views: [sceneLabel, scenePopup])
+        backendPopup.setAccessibilityLabel(backendLabel.stringValue)
+        backendPopup.target = self
+        backendPopup.action = #selector(changed)
+        let densityRow = NSStackView(views: [densityLabel, densityPopup])
+        densityRow.orientation = .horizontal
+        densityRow.spacing = 10
+        let frameLimitRow = NSStackView(views: [frameLimitLabel, frameLimitPopup])
+        frameLimitRow.orientation = .horizontal
+        frameLimitRow.spacing = 10
+        let backendRow = NSStackView(views: [backendLabel, backendPopup])
+        backendRow.spacing = 10
+        let doneRow = NSStackView(views: [NSView(), done])
+        doneRow.orientation = .horizontal
+
+        let stack = NSStackView(views: [
+            title, sceneRow, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 18, right: 22)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            doneRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -44),
+        ])
+        window.contentView = content
+        load()
+    }
+
+    func load() {
+        hudBox.state = Settings.hud ? .on : .off
+        performanceBox.state = Settings.showPerformance ? .on : .off
+        densityPopup.selectItem(at: Settings.denser ? 1 : 0)
+        let limit = Settings.frameLimit
+        let limits = FrameLimit.presets.contains(limit) ? FrameLimit.presets : [limit] + FrameLimit.presets
+        frameLimitPopup.removeAllItems()
+        for option in limits {
+            frameLimitPopup.addItem(withTitle: option.title)
+            frameLimitPopup.lastItem?.tag = option.rawValue
+        }
+        frameLimitPopup.selectItem(withTag: limit.rawValue)
+        scenePopup.selectItem(at: SceneChoice.allCases.firstIndex(of: Settings.scene)!)
+        backendPopup.removeAllItems()
+        backendPopup.addItems(withTitles: Settings.scene.supportedBackends.map(\.title))
+        backendPopup.selectItem(withTitle: Settings.backend.title)
+    }
+
+    @objc private func changed() {
+        Settings.hud = hudBox.state == .on
+        Settings.showPerformance = performanceBox.state == .on
+        Settings.denser = densityPopup.indexOfSelectedItem == 1
+        Settings.scene = SceneChoice.allCases[scenePopup.indexOfSelectedItem]
+        if let title = backendPopup.titleOfSelectedItem,
+            let selected = Settings.scene.supportedBackends.first(where: { $0.title == title })
+        {
+            Settings.backend = selected
+        }
+        Settings.frameLimit = FrameLimit(rawValue: frameLimitPopup.selectedTag()) ?? .fps30
+        load()
+        onChange?()
+    }
+
+    /// The window to hand to the host, which will begin it as a sheet.
+    func prepare() -> NSWindow {
+        closePanel()
+        window.contentView = content
+        load()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.detachIfNotShown() }
+        return window
+    }
+
+    /// macOS 26: once the Screen Saver sheet of System Settings has been
+    /// opened a second time, a sheet the host begins never reaches the
+    /// screen, and it blocks "Options…" for as long as it is not ended.
+    private func detachIfNotShown() {
+        guard let parent = window.sheetParent, !window.occlusionState.contains(.visible) else { return }
+        settingsLog.notice("the options sheet was not shown: opening a panel instead")
+        parent.endSheet(window)
+        window.orderOut(nil)
+
+        let p = NSPanel(
+            contentRect: content.frame, styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+            backing: .buffered, defer: false)
+        p.title = window.title
+        p.titleVisibility = .hidden
+        p.titlebarAppearsTransparent = true
+        p.isMovableByWindowBackground = true
+        p.isReleasedWhenClosed = false
+        p.isFloatingPanel = true
+        p.level = .modalPanel
+        p.hidesOnDeactivate = false
+        p.contentView = content
+        p.setFrameOrigin(SettingsSheet.origin(for: p.frame.size))
+        // the main window of System Settings and its Screen Saver sheet
+        let under = SettingsSheet.settingsWindows().map(\.id)
+        p.orderFrontRegardless()
+        panel = p
+        // nothing tells the host that the sheet under the panel has been closed
+        watch = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            let now = Set(SettingsSheet.settingsWindows().map(\.id))
+            if !under.allSatisfy(now.contains) { self?.closePanel() }
+        }
+    }
+
+    /// The windows of System Settings on screen, front to back, in Cocoa coordinates.
+    private static func settingsWindows() -> [(id: Int, frame: NSRect)] {
+        let all =
+            CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let pids = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
+            .map { Int($0.processIdentifier) }
+        return all.compactMap { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int, pids.contains(pid),
+                (w[kCGWindowLayer as String] as? Int) == 0,
+                let id = w[kCGWindowNumber as String] as? Int,
+                let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+                let r = CGRect(dictionaryRepresentation: bounds)
+            else { return nil }
+            return (id, NSRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height))
+        }
+    }
+
+    /// Centred on the Screen Saver sheet of System Settings, or on the screen with the pointer.
+    private static func origin(for size: NSSize) -> NSPoint {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let area = settingsWindows().first?.frame ?? screen?.visibleFrame ?? .zero
+        return NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2)
+    }
+
+    func closePanel() {
+        watch?.invalidate()
+        watch = nil
+        panel?.close()
+        panel = nil
+    }
+
+    @objc private func close() {
+        if panel != nil {
+            closePanel()
+        } else if let parent = window.sheetParent {
+            parent.endSheet(window)
+        } else {
+            window.close()
+        }
+    }
+}

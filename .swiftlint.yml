@@ -1,0 +1,19 @@
+only_rules:
+  - compiler_protocol_init
+  - duplicate_imports
+  - empty_count
+  - identical_operands
+  - implicit_optional_initialization
+  - legacy_constructor
+  - legacy_hashing
+  - legacy_random
+  - no_fallthrough_only
+  - nsobject_prefer_isequal
+  - overridden_super_call
+  - private_over_fileprivate
+  - redundant_discardable_let
+  - redundant_nil_coalescing
+  - unused_closure_parameter
+  - unused_enumerated
+  - unused_optional_binding
+  - void_return

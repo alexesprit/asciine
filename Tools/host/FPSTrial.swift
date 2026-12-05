@@ -1,0 +1,46 @@
+import AppKit
+import ScreenSaver
+
+func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String) throws -> Never {
+    let files = FileManager.default
+    guard ["cpu", "gpu"].contains(backend),
+        let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        support.standardizedFileURL
+            == URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("Library/Application Support", isDirectory: true).standardizedFileURL
+    else { throw NSError(domain: "FPS trial requires an isolated home and CPU or GPU backend", code: 1) }
+
+    let pixels = view.convertToBacking(view.bounds).size
+    let display = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    let binding: [String: Any] = [
+        "displayID": display?.uint32Value ?? CGMainDisplayID(), "displayUUID": "local", "displayName": "local",
+        "width": Int(pixels.width), "height": Int(pixels.height), "preset": "blue", "seed": 7,
+    ]
+    let settings: [String: Any] = [
+        "backend": backend, "denser": true, "hud": true, "showPerformance": false, "frameLimit": 0,
+        "benchmarkReefs": [binding],
+    ]
+    let directory = support.appendingPathComponent("io.github.alexesprit.asciine")
+    try files.createDirectory(at: directory, withIntermediateDirectories: true)
+    let data = try PropertyListSerialization.data(fromPropertyList: settings, format: .binary, options: 0)
+    try data.write(to: directory.appendingPathComponent("settings.plist"), options: .atomic)
+
+    view.startAnimation()
+    // Leave the same run loop and Unlimited frame scheduler active throughout both windows.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+        let first = view.value(forKey: "framesDrawn") as? Int ?? 0
+        guard first > 0 else { exit(1) }
+        let start = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let frames = (view.value(forKey: "framesDrawn") as? Int ?? 0) - first
+            view.stopAnimation()
+            guard frames > 0 else { exit(1) }
+            print("\(frames) \(elapsed)")
+            exit(0)
+        }
+    }
+    NSApp.run()
+    exit(1)
+}

@@ -1,0 +1,184 @@
+// Renders frames of the scene off screen: a PNG to look at, or plain text.
+//
+//   asciine-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
+//               [--out frame.png] [--text] [--no-hud]
+//   asciine-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
+
+import AppKit
+import Metal
+
+if CommandLine.arguments.dropFirst().first == "snapshot" {
+    do {
+        exit(try runSnapshots(Array(CommandLine.arguments.dropFirst(2))))
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
+}
+
+var width = 1512, height = 982
+var scale: CGFloat = 2
+var times: [Float] = [8]
+var seed: UInt64 = 7
+var out = "frame.png"
+var asText = false
+var hud = true
+var debug = false
+var choice = SceneChoice.aquarium
+var backend = RenderBackend.cpu
+var compare = false
+var video: (start: Double, length: Double, fps: Double)?
+
+var args = Array(CommandLine.arguments.dropFirst())
+while !args.isEmpty {
+    let a = args.removeFirst()
+    func value() -> String { args.isEmpty ? "" : args.removeFirst() }
+    switch a {
+    case "--size":
+        let p = value().split(separator: "x").compactMap { Int($0) }
+        if p.count == 2 { width = p[0]; height = p[1] }
+    case "--scale": scale = CGFloat(Double(value()) ?? 2)
+    case "--times": times = value().split(separator: ",").compactMap { Float($0) }
+    case "--seed": seed = UInt64(value()) ?? 7
+    case "--out": out = value()
+    case "--text": asText = true
+    case "--no-hud": hud = false
+    case "--debug": debug = true
+    case "--compare": compare = true
+    case "--scene":
+        guard let selected = SceneChoice(rawValue: value()) else {
+            FileHandle.standardError.write(Data("Expected --scene aquarium|spheres\n".utf8))
+            exit(2)
+        }
+        choice = selected
+    case "--backend":
+        guard let selected = RenderBackend(rawValue: value()) else {
+            FileHandle.standardError.write(Data("Expected --backend cpu|gpu\n".utf8))
+            exit(2)
+        }
+        backend = selected
+    case "--video":
+        // start,duration,fps: raw BGRA frames on standard output, for ffmpeg
+        let p = value().split(separator: ",").compactMap { Double($0) }
+        if p.count == 3 { video = (p[0], p[1], p[2]) }
+    default:
+        FileHandle.standardError.write("unknown option \(a)\n".data(using: .utf8)!)
+        exit(2)
+    }
+}
+
+guard let device = MTLCreateSystemDefaultDevice(),
+    let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
+else {
+    FileHandle.standardError.write("no Metal device\n".data(using: .utf8)!)
+    exit(1)
+}
+
+if compare {
+    do {
+        switch choice {
+        case .aquarium: try compareBackends(device: device)
+        case .spheres: try compareSphereBackends(device: device)
+        }
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+}
+if asText && backend == .gpu {
+    FileHandle.standardError.write(Data("--text uses the CPU reference. Use PNG or video with GPU.\n".utf8))
+    exit(2)
+}
+guard choice.supportedBackends.contains(backend) else { exit(2) }
+renderer.selectBackend(backend)
+let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
+renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale)
+let scene = choice.make(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed)
+renderer.hud.showStatus = hud
+FileHandle.standardError.write(
+    "grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(using: .utf8)!)
+
+let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
+td.usage = [.renderTarget, .shaderRead]
+td.storageMode = .shared
+let target = device.makeTexture(descriptor: td)!
+
+if let v = video {
+    let step = Float(1 / v.fps)
+    var t = 0.0
+    while t < v.start {
+        scene.advance(step)
+        t += 1 / v.fps
+    }
+    let out = FileHandle.standardOutput
+    var pixels = [UInt8](repeating: 0, count: pw * ph * 4)
+    for _ in 0..<Int((v.length * v.fps).rounded()) {
+        scene.advance(step)
+        if backend == .cpu { renderer.renderCPU(scene) }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        guard let cmd = renderer.draw(scene: scene, pass: pass, present: nil) else { exit(1) }
+        cmd.waitUntilCompleted()
+        guard cmd.status == .completed else { exit(1) }
+        target.getBytes(&pixels, bytesPerRow: pw * 4, from: MTLRegionMake2D(0, 0, pw, ph), mipmapLevel: 0)
+        out.write(Data(pixels))
+    }
+    exit(0)
+}
+
+var now: Float = 0
+var spent: Double = 0
+var frames = 0
+for (index, t) in times.sorted().enumerated() {
+    while now < t {
+        scene.advance(1 / 30)
+        now += 1 / 30
+        if backend == .cpu {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            renderer.renderCPU(scene)
+            spent += CFAbsoluteTimeGetCurrent() - t0
+            frames += 1
+        }
+    }
+    if backend == .cpu { renderer.renderCPU(scene) }
+    if debug {
+        FileHandle.standardError.write(Data((scene.debugDescription + "\n").utf8))
+    }
+    if asText {
+        print(renderer.cpu!.output.text())
+        continue
+    }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = target
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    guard let cmd = renderer.draw(scene: scene, pass: pass, present: nil) else {
+        FileHandle.standardError.write("draw failed\n".data(using: .utf8)!)
+        exit(1)
+    }
+    cmd.waitUntilCompleted()
+    guard cmd.status == .completed else { exit(1) }
+
+    var pixels = [UInt8](repeating: 0, count: pw * ph * 4)
+    target.getBytes(&pixels, bytesPerRow: pw * 4, from: MTLRegionMake2D(0, 0, pw, ph), mipmapLevel: 0)
+    var path = out
+    if times.count > 1 {
+        let url = URL(fileURLWithPath: out)
+        let stem = url.deletingPathExtension().path
+        path = "\(stem)_\(index).\(url.pathExtension.isEmpty ? "png" : url.pathExtension)"
+    }
+    do {
+        try writeOffscreenPNG(pixels, width: pw, height: ph, to: URL(fileURLWithPath: path))
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+    FileHandle.standardError.write("wrote \(path) (t=\(t))\n".data(using: .utf8)!)
+}
+if frames > 0 {
+    FileHandle.standardError.write(
+        String(format: "scene: %.2f ms per frame\n", spent / Double(frames) * 1000).data(using: .utf8)!)
+}

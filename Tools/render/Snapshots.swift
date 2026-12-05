@@ -1,0 +1,197 @@
+import Foundation
+import Metal
+
+struct SnapshotManifest: Codable {
+    let format: Int
+    let revision: String
+    let system: String
+    let device: String
+    let frames: [SnapshotFrame]
+}
+
+struct SnapshotFrame: Codable {
+    struct Input: Codable, Equatable {
+        let backend, preset: String
+        let seed: UInt64
+        let tick, ticksPerSecond, width, height, cols, rows, cellWidth, cellHeight: Int
+        let scale, lowest: Float  // Format 1 records the historical minimum swim height.
+        let denser: Bool
+
+        var name: String { "\(backend)-\(preset)-\(tick)" }
+    }
+
+    let input: Input
+    // Position, right, up, forward, focal length, aspect, and optical center.
+    let camera: [Float]
+}
+
+func snapshotError(_ message: String) -> NSError {
+    NSError(domain: "AsciineSnapshots", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+func newSnapshotDirectory(_ path: String) throws -> URL {
+    let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    // Exclusive creation also protects reference directories when paths alias through symlinks.
+    guard mkdir(url.path, 0o755) == 0 else {
+        let reason = String(cString: strerror(errno))
+        throw snapshotError("Could not create new directory \(url.path) (\(reason)).")
+    }
+    return url
+}
+
+func writeSnapshotJSON<T: Encodable>(_ value: T, to url: URL) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    try encoder.encode(value).write(to: url, options: .atomic)
+}
+
+func runSnapshots(_ args: [String]) throws -> Int32 {
+    if [3, 5].contains(args.count), args[0] == "capture" {
+        guard args.count == 3 || args[3] == "--scene",
+            let choice = SceneChoice(rawValue: args.count == 5 ? args[4] : "aquarium")
+        else { throw snapshotError("Expected --scene aquarium|spheres.") }
+        let directory = try newSnapshotDirectory(args[1])
+        try captureSnapshots(in: directory, revision: args[2], choice: choice)
+        return 0
+    }
+    if args.count == 4, args[0] == "compare" {
+        let reference = URL(fileURLWithPath: args[1], isDirectory: true)
+        let candidate = URL(fileURLWithPath: args[2], isDirectory: true)
+        let report = try newSnapshotDirectory(args[3])
+        do {
+            return try compareSnapshots(reference: reference, candidate: candidate, report: report) ? 0 : 1
+        } catch {
+            struct ComparisonError: Encodable {
+                let passed = false
+                let error: String
+            }
+            try writeSnapshotJSON(
+                ComparisonError(error: error.localizedDescription),
+                to: report.appendingPathComponent("report.json"))
+            throw error
+        }
+    }
+    throw snapshotError(
+        """
+        Usage
+          asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres]
+          asciine-render snapshot compare REFERENCE CANDIDATE NEW_REPORT_DIRECTORY
+        """)
+}
+
+private func captureSnapshots(in directory: URL, revision: String, choice: SceneChoice) throws {
+    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
+    else { throw snapshotError("Metal is required for offscreen capture.") }
+    let seed: UInt64 = 2_770_075_649
+    let width = 960, height = 600, cols = 192, rows = 60
+    let denser = false
+    let scale: Float = 1
+    let ticksPerSecond = 60
+    var frames: [SnapshotFrame] = []
+
+    for backend in choice.supportedBackends {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width,
+            height: height, mipmapped: false)
+        desc.usage = .renderTarget
+        desc.storageMode = .private
+        guard let target = device.makeTexture(descriptor: desc),
+            let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
+        else { throw snapshotError("Could not initialize the \(backend.rawValue) fixture.") }
+        renderer.selectBackend(backend)
+        renderer.layout(pixels: CGSize(width: width, height: height), scale: CGFloat(scale), denser: denser)
+        guard renderer.cols == cols, renderer.rows == rows else {
+            throw snapshotError(
+                "Fixture expected grid \(cols)x\(rows), got \(renderer.cols)x\(renderer.rows).")
+        }
+        let scene = choice.make(cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed)
+        renderer.hud.showStatus = false
+        var previousTick = 0
+        for tick in [90, 435, 900] {
+            for _ in previousTick..<tick { scene.advance(1 / Float(ticksPerSecond)) }
+            previousTick = tick
+            let input = SnapshotFrame.Input(
+                backend: backend.rawValue, preset: choice == .aquarium ? "blue" : choice.rawValue,
+                seed: seed, tick: tick, ticksPerSecond: ticksPerSecond,
+                width: width, height: height, cols: cols, rows: rows,
+                cellWidth: renderer.cellW, cellHeight: renderer.cellH,
+                scale: scale, lowest: 0, denser: denser)
+            let command = try drawOffscreen(renderer, scene, into: target)
+            command.waitUntilCompleted()
+            guard command.status == .completed else {
+                throw command.error ?? snapshotError("Render failed for \(input.name).")
+            }
+            let camera = scene.cam
+            let values =
+                [camera.pos, camera.right, camera.up, camera.fwd].flatMap { [$0.x, $0.y, $0.z] }
+                + [camera.focal, camera.aspect, camera.cx, camera.cy]
+            let layers = try snapshotLayers(renderer, scene, target: target, queue: queue)
+            let packed = Data(SnapshotStage.allCases.flatMap { layers[$0]! })
+            let compressed = try (packed as NSData).compressed(using: .zlib)
+            try compressed.write(
+                to: directory.appendingPathComponent(input.name + ".stages.zlib"), options: .atomic)
+            try writeOffscreenPNG(
+                layers[.composite]!, width: width, height: height,
+                to: directory.appendingPathComponent(input.name + ".png"))
+            frames.append(SnapshotFrame(input: input, camera: values))
+        }
+    }
+    let manifest = SnapshotManifest(
+        format: 1, revision: revision,
+        system: ProcessInfo.processInfo.operatingSystemVersionString,
+        device: device.name, frames: frames)
+    try writeSnapshotJSON(manifest, to: directory.appendingPathComponent("manifest.json"))
+    print("Captured \(frames.count) frames in \(directory.path)")
+}
+
+private func snapshotLayers(
+    _ renderer: SceneRenderer, _ scene: RenderScene, target: MTLTexture,
+    queue: MTLCommandQueue
+) throws -> [SnapshotStage: [UInt8]] {
+    guard let grid = renderer.gridTextures else { throw snapshotError("Missing grid textures.") }
+    var textures = [grid.cells, grid.glow, target]
+    if renderer.backend == .gpu {
+        guard let raster = renderer.rasterTextures else { throw snapshotError("Missing GPU raster textures.") }
+        textures += [raster.tags, raster.depth, raster.attributes]
+    }
+    let bytes = try readOffscreen(textures, queue: queue)
+    let buf = renderer.cpu?.output.buf
+    guard renderer.backend != .cpu || buf != nil else { throw snapshotError("Missing CPU raster buffer.") }
+    var coverage: [UInt8] = [], owner: [UInt8] = [], glyph: [UInt8] = [], cellColor: [UInt8] = []
+    var depth: [Float] = [], lighting: [Float] = [], material: [Float] = []
+
+    func gpuFloat(_ texture: Int, _ offset: Int) -> Float {
+        bytes[texture].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Float.self) }
+    }
+    for i in 0..<(scene.rows * scene.cols) {
+        let offset = i * 4
+        let tag = buf?.mat[i] ?? bytes[3][offset]
+        let covered = tag != 0
+        let shaded = covered && tag != 1
+        coverage.append(covered ? 1 : 0)
+        owner.append(tag)
+        if let buf {
+            owner.append(UInt8(truncatingIfNeeded: buf.oid[i]))
+            owner.append(UInt8(truncatingIfNeeded: buf.oid[i] >> 8))
+            depth.append(covered ? buf.depth[i] : 0)
+            lighting.append(shaded ? buf.lum[i] : 0)
+            let v = shaded ? buf.par[i] : covered ? buf.color[i] : .zero
+            material += [v.x, v.y, v.z]
+        } else {
+            owner += bytes[3][offset + 1..<offset + 3]
+            // The GPU stores depth as eye depth / 64. Empty attributes and direct-cell light are undefined.
+            depth.append(covered ? gpuFloat(4, offset) * 64 : 0)
+            lighting.append(shaded ? gpuFloat(5, i * 16 + 12) : 0)
+            for j in 0..<3 {
+                material.append(covered ? gpuFloat(5, i * 16 + j * 4) : 0)
+            }
+        }
+        cellColor += bytes[0][offset..<offset + 3]
+        glyph.append(bytes[0][offset + 3])
+    }
+    return [
+        .coverage: coverage, .owners: owner, .depth: depth.withUnsafeBytes(Array.init),
+        .lighting: lighting.withUnsafeBytes(Array.init), .material: material.withUnsafeBytes(Array.init),
+        .glyphs: glyph, .cellColor: cellColor, .glow: bytes[1], .composite: bytes[2],
+    ]
+}

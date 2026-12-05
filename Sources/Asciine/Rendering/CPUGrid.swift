@@ -1,0 +1,117 @@
+import QuartzCore
+
+final class CPUGrid {
+    let buf: CellBuffer
+    private var cols: Int { buf.cols }
+    private var rows: Int { buf.rows }
+    /// rgb + glyph index (0 = nothing, otherwise ASCII code - 32), one per cell
+    private(set) var cells: [UInt8]
+    /// soft light around the characters, rgba per cell
+    private(set) var glow: [UInt8]
+
+    private var glowA: [V3]
+    private var glowB: [V3]
+
+    init(cols: Int, rows: Int) {
+        buf = CellBuffer(cols: cols, rows: rows)
+        cells = [UInt8](repeating: 0, count: cols * rows * 4)
+        glow = [UInt8](repeating: 0, count: cols * rows * 4)
+        glowA = [V3](repeating: .zero, count: cols * rows)
+        glowB = glowA
+    }
+
+    func drawHUD(_ text: String, row: Int) {
+        var col = 4
+        let tint = V3(0.50, 0.55, 0.63)
+        for b in text.utf8 {
+            if col >= cols - 1 { break }
+            let i = row * cols + col
+            buf.glyph[i] = b == 32 ? 0 : b
+            buf.color[i] = tint
+            col += 1
+        }
+    }
+
+    @inline(__always) private func ink(_ g: UInt8) -> Float {
+        switch g {
+        case 0, 32: return 0
+        case 46, 44, 39, 96: return 0.3  // . , ' `
+        case 45, 95, 58, 59, 47, 92, 124, 40, 41, 43, 61, 42: return 0.6
+        default: return 1
+        }
+    }
+
+    func pack(measure: Bool, profile: CPUFrameProfile?) -> CFTimeInterval {
+        let packingStart = profile != nil ? threadCPUTime() : 0
+        let n = cols * rows
+        for i in 0..<n {
+            let g = buf.glyph[i]
+            let c = buf.color[i]
+            cells[i * 4] = UInt8(clamp01(c.x) * 255)
+            cells[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
+            cells[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
+            cells[i * 4 + 3] = g > 32 && g < 127 ? g - 32 : 0
+            glowA[i] = c * ink(g)
+        }
+        // blur: wide across, narrow down (cells are twice as tall as wide)
+        let blurStart = measure ? CACurrentMediaTime() : 0
+        let blurCPUStart = profile != nil ? threadCPUTime() : 0
+        blurH(&glowA, &glowB, 3)
+        blurH(&glowB, &glowA, 2)
+        blurV(&glowA, &glowB, 1)
+        blurV(&glowB, &glowA, 1)
+        let blurCPUEnd = profile != nil ? threadCPUTime() : 0
+        let blurTime = measure ? CACurrentMediaTime() - blurStart : 0
+        for i in 0..<n {
+            let c = glowA[i]
+            glow[i * 4] = UInt8(clamp01(c.x) * 255)
+            glow[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
+            glow[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
+            glow[i * 4 + 3] = 255
+        }
+        if let profile {
+            profile.glow += blurCPUEnd - blurCPUStart
+            profile.preparation += blurCPUStart - packingStart + (threadCPUTime() - blurCPUEnd)
+        }
+        return blurTime
+    }
+
+    private func blurH(_ src: inout [V3], _ dst: inout [V3], _ rad: Int) {
+        let k = 1 / Float(2 * rad + 1)
+        for r in 0..<rows {
+            let o = r * cols
+            var sum = V3.zero
+            for c in -rad...rad { sum += src[o + min(max(c, 0), cols - 1)] }
+            for c in 0..<cols {
+                dst[o + c] = sum * k
+                sum += src[o + min(c + rad + 1, cols - 1)] - src[o + max(c - rad, 0)]
+            }
+        }
+    }
+
+    private func blurV(_ src: inout [V3], _ dst: inout [V3], _ rad: Int) {
+        let k = 1 / Float(2 * rad + 1)
+        for c in 0..<cols {
+            var sum = V3.zero
+            for r in -rad...rad { sum += src[min(max(r, 0), rows - 1) * cols + c] }
+            for r in 0..<rows {
+                dst[r * cols + c] = sum * k
+                sum += src[min(r + rad + 1, rows - 1) * cols + c] - src[max(r - rad, 0) * cols + c]
+            }
+        }
+    }
+
+    /// The frame as plain text (for tests and curiosity).
+    func text() -> String {
+        var out = ""
+        for r in 0..<rows {
+            var line = [UInt8]()
+            for c in 0..<cols {
+                let g = buf.glyph[r * cols + c]
+                line.append(g > 32 && g < 127 ? g : 32)
+            }
+            out += String(decoding: line, as: UTF8.self) + "\n"
+        }
+        return out
+    }
+}
