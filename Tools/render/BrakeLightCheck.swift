@@ -3,7 +3,7 @@ import Metal
 /// Compare resolved red rear-lamp cells on the same trip before, during and after braking.
 /// Determine each phase from observed speed changes, independently of lamp shading.
 func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue) throws {
-    var settings = Boulevard.trafficSettings
+    var settings = OceanDriveGeometry.trafficSettings
     settings.lanes = [TrafficLane(entry: -2, exit: 35, lateral: 7.5, arrivalTicks: nil)]
     let leader = StreetCar(
         id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3, distance: 36, speed: 3)
@@ -15,9 +15,9 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
     let follower = StreetCar(
         id: 8, lane: 0, appearance: longest, length: settings.vehicleLengths[longest], desiredSpeed: 8, distance: 10,
         speed: 8)
-    let traffic = try OceanTraffic(seed: 7, settings: settings, initial: [leader, follower])
-    let lens = BoulevardLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
-    let scene = BoulevardScene(
+    let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [leader, follower])
+    let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
+    let scene = OceanDriveScene(
         cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7,
         lens: lens, traffic: traffic)
 
@@ -36,12 +36,12 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
                 cells = output.cells
                 for i in output.buf.mat.indices
                 where output.buf.oid[i] == follower.owner
-                    && output.buf.mat[i] == Boulevard.Finish.neon.rawValue
+                    && output.buf.mat[i] == OceanDriveGeometry.Finish.neon.rawValue
                 { lampCells.append(i) }
             } else if backend == .gpu, let raster = renderer.rasterTextures {
                 let layers = try readOffscreen([grid.cells, raster.tags], queue: queue)
                 cells = layers[0]
-                let tag = follower.owner << 8 | UInt32(Boulevard.Finish.neon.rawValue)
+                let tag = follower.owner << 8 | UInt32(OceanDriveGeometry.Finish.neon.rawValue)
                 layers[1].withUnsafeBytes { bytes in
                     for i in 0..<(bytes.count / 4)
                     where bytes.loadUnaligned(fromByteOffset: 4 * i, as: UInt32.self) == tag {
@@ -63,8 +63,8 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
 
     var cruising: SIMD2<Int>?, braking: SIMD2<Int>?
     var speed = follower.speed
-    for _ in 0..<(8 * OceanTraffic.hz) {
-        scene.advance(1 / Float(OceanTraffic.hz))
+    for _ in 0..<(8 * OceanDriveTraffic.hz) {
+        scene.advance(1 / Float(OceanDriveTraffic.hz))
         guard let car = scene.traffic.cars.first(where: { $0.id == follower.id }) else { break }
         let delta = car.speed - speed
         speed = car.speed

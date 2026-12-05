@@ -26,7 +26,7 @@ enum Settings {
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
             oceanRain = RainMode(saved: source("oceanRain"))
-            if let time = source("oceanTime") as? String, BoulevardClock(argument: time) != nil { oceanTime = time }
+            if let time = source("oceanTime") as? String, OceanDriveClock(argument: time) != nil { oceanTime = time }
             if let v = source("spanning") as? Bool { spanning = v }
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
             if let v = source("hud") as? Bool { hud = v }
@@ -123,7 +123,7 @@ enum Settings {
     static var sceneOptions: SceneOptions {
         let values = current()
         return SceneOptions(
-            rain: values.oceanRain, clock: BoulevardClock(argument: values.oceanTime) ?? .local,
+            rain: values.oceanRain, clock: OceanDriveClock(argument: values.oceanTime) ?? .local,
             environment: ProcessInfo.processInfo.environment)
     }
 

@@ -1,15 +1,15 @@
 import simd
 
-func checkBoulevardRain(cols: Int, rows: Int, aspect: Float) throws {
+func checkOceanDriveRain(cols: Int, rows: Int, aspect: Float) throws {
     // A single eastbound trip makes it possible to distinguish its reflected tail lamps from static hotel lights.
-    var settings = Boulevard.trafficSettings
+    var settings = OceanDriveGeometry.trafficSettings
     settings.lanes = [TrafficLane(entry: -10, exit: 35, lateral: 7.5, arrivalTicks: nil)]
     let car = StreetCar(
         id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
         distance: 15, speed: 3)
-    let traffic = try OceanTraffic(seed: 7, settings: settings, initial: [car])
-    func street() -> BoulevardScene {
-        BoulevardScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic)
+    let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
+    func street() -> OceanDriveScene {
+        OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic)
     }
     let scene = street(), replay = street()
     func tailCenter() throws -> Float {
@@ -27,7 +27,7 @@ func checkBoulevardRain(cols: Int, rows: Int, aspect: Float) throws {
     guard !timeline.weather.hasDrops, timeline.weather.wetness > 0 else {
         throw snapshotError("Expected a drying road.")
     }
-    let resized = BoulevardScene(reframing: timeline, cols: cols * 2, rows: rows * 2, cellAspect: aspect)
+    let resized = OceanDriveScene(reframing: timeline, cols: cols * 2, rows: rows * 2, cellAspect: aspect)
     timeline.advance(1)
     for _ in 0..<100 { resized.advance(0.01) }
     guard resized.weather.births == timeline.weather.births, resized.weather.wetness == timeline.weather.wetness,
@@ -49,7 +49,7 @@ func checkBoulevardRain(cols: Int, rows: Int, aspect: Float) throws {
     var reflections = 0, drops = 0
     for i in dry.indices where buf.color[i] != dry[i] {
         switch buf.mat[i] {
-        case Boulevard.Finish.paving.rawValue:
+        case OceanDriveGeometry.Finish.paving.rawValue:
             if buf.glyph[i] == ch("=") || buf.glyph[i] == ch("-") { reflections += 1 }
         case 0:
             if buf.glyph[i] != 0 { drops += 1 }

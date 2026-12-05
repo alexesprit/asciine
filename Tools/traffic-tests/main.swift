@@ -41,34 +41,34 @@ func checkInitialPopulation() throws {
         StreetCar(id: id, lane: lane, appearance: 0, length: 4, desiredSpeed: 3, speed: 3)
     }
     let valid = [car(7, lane: 0), car(8, lane: 1)]
-    let model = try OceanTraffic(seed: 7, settings: settings, initial: valid)
+    let model = try OceanDriveTraffic(seed: 7, settings: settings, initial: valid)
     guard Set(model.cars.map(\.id)) == [7, 8] else { throw Failure("Valid initial fleet was rejected or changed.") }
 
-    let cases: [([StreetCar], OceanTraffic.InitialStateError)] = [
+    let cases: [([StreetCar], OceanDriveTraffic.InitialStateError)] = [
         ([car(7, lane: -1)], .invalidLane), ([car(7, lane: 2)], .invalidLane),
         ([car(7, lane: 0), car(7, lane: 1)], .duplicateID),
         ([car(7, lane: 0), car(8, lane: 0)], .laneOverCapacity),
     ]
     for (initial, expected) in cases {
         do {
-            _ = try OceanTraffic(seed: 7, settings: settings, initial: initial)
+            _ = try OceanDriveTraffic(seed: 7, settings: settings, initial: initial)
             throw Failure("Invalid initial fleet accepted; expected \(expected).")
-        } catch let error as OceanTraffic.InitialStateError where error == expected {}
+        } catch let error as OceanDriveTraffic.InitialStateError where error == expected {}
     }
 }
 
 func checkFollowing() throws {
     let leader = StreetCar(id: 7, lane: 0, appearance: 1, length: 5.5, desiredSpeed: 3, distance: 33, speed: 3)
     let follower = StreetCar(id: 8, lane: 0, appearance: 0, length: 4, desiredSpeed: 8, distance: 7, speed: 8)
-    var flow = try OceanTraffic(seed: 7, settings: fixture, initial: [follower, leader])
+    var flow = try OceanDriveTraffic(seed: 7, settings: fixture, initial: [follower, leader])
     var brakingTicks = 0, matchedTicks = 0, recoveredTicks = 0
-    for tick in 1...(60 * OceanTraffic.hz) {
+    for tick in 1...(60 * OceanDriveTraffic.hz) {
         let previous = flow.cars
         flow.advance(to: tick)
         try checkClearance(flow.cars, settings: fixture)
         guard let car = flow.cars.first(where: { $0.id == follower.id }) else { continue }
         let prior = previous.first { $0.id == car.id }!
-        let measured = (car.speed - prior.speed) * Float(OceanTraffic.hz)
+        let measured = (car.speed - prior.speed) * Float(OceanDriveTraffic.hz)
         guard abs(car.acceleration - measured) < 0.001, measured >= -fixture.comfortBraking - 0.001,
             measured <= fixture.acceleration + 0.001
         else { throw Failure("Abrupt or unreported speed change.") }
@@ -91,12 +91,12 @@ func checkEmergencyBraking() throws {
     let follower = StreetCar(
         id: 8, lane: 0, appearance: 0, length: 4, desiredSpeed: speed,
         distance: leader.distance - leader.length - minimumGap, speed: speed)
-    var flow = try OceanTraffic(seed: 7, settings: fixture, initial: [leader, follower])
+    var flow = try OceanDriveTraffic(seed: 7, settings: fixture, initial: [leader, follower])
     flow.advance(to: 1)
     guard let updated = flow.cars.first(where: { $0.id == follower.id }), flow.cars.count == 2 else {
         throw Failure("Emergency fixture lost a vehicle.")
     }
-    let measured = (updated.speed - follower.speed) * Float(OceanTraffic.hz)
+    let measured = (updated.speed - follower.speed) * Float(OceanDriveTraffic.hz)
     guard measured < -fixture.comfortBraking - 0.001, abs(updated.acceleration - measured) < 0.001 else {
         throw Failure("Follower failed to apply and report emergency braking.")
     }
@@ -107,7 +107,7 @@ func checkBlockedEntry() throws {
     var settings = fixture
     settings.lanes[0].arrivalTicks = 1...1
     let blocking = StreetCar(id: 19, lane: 0, appearance: 1, length: 5.5, desiredSpeed: 2, speed: 0)
-    var flow = try OceanTraffic(seed: 9, settings: settings, initial: [blocking])
+    var flow = try OceanDriveTraffic(seed: 9, settings: settings, initial: [blocking])
     for tick in 1...600 {
         flow.advance(to: tick)
         if flow.cars.count == 1 { continue }
@@ -127,7 +127,7 @@ func checkArrivals() throws {
     var settings = fixture
     settings.lanes[0] = TrafficLane(entry: 4, exit: 0, lateral: 2, arrivalTicks: 300...350)
     settings.lanes[1] = TrafficLane(entry: 0, exit: 4, lateral: 6, arrivalTicks: 400...520)
-    var flow = OceanTraffic(seed: 7, settings: settings)
+    var flow = OceanDriveTraffic(seed: 7, settings: settings)
     var last = [0, 0], intervals = [Set<Int>(), Set<Int>()], speeds = [Set<Float>(), Set<Float>()]
     for tick in 1...9000 {
         flow.advance(to: tick)
@@ -149,10 +149,10 @@ func checkArrivals() throws {
 func checkLongRun(seed: UInt64, intervals: ClosedRange<Int>) throws {
     var settings = fixture
     for lane in settings.lanes.indices { settings.lanes[lane].arrivalTicks = intervals }
-    var flow = OceanTraffic(seed: seed, settings: settings)
+    var flow = OceanDriveTraffic(seed: seed, settings: settings)
     var latestID: UInt64?, lastEntry: Int?, headways = Set<Int>(), speeds = Set<Float>(), styles = Set<Int>()
     var arrivals = 0, exits = 0
-    for tick in 1...(3600 * OceanTraffic.hz) {
+    for tick in 1...(3600 * OceanDriveTraffic.hz) {
         let old = flow.cars
         flow.advance(to: tick)
         try checkClearance(flow.cars, settings: settings)
@@ -165,7 +165,7 @@ func checkLongRun(seed: UInt64, intervals: ClosedRange<Int>) throws {
                 else { throw Failure("Out-of-range speed or abrupt acceleration during open flow.") }
                 let dx = x - lane.longitudinal(at: previous.distance)
                 guard car.lane == previous.lane, (car.lane == 1 ? dx : -dx) >= 0,
-                    abs(dx) <= settings.desiredSpeeds.upperBound / Float(OceanTraffic.hz) + 0.0001
+                    abs(dx) <= settings.desiredSpeeds.upperBound / Float(OceanDriveTraffic.hz) + 0.0001
                 else { throw Failure("Trip reversed, jumped or switched lanes.") }
             } else {
                 guard latestID.map({ $0 < car.id }) ?? true, x == lane.entry, car.distance == 0,
@@ -184,7 +184,7 @@ func checkLongRun(seed: UInt64, intervals: ClosedRange<Int>) throws {
         }
         for car in old where !flow.cars.contains(where: { $0.id == car.id }) {
             let remaining = settings.lanes[car.lane].length - (car.distance - car.length)
-            guard remaining >= 0, remaining <= car.desiredSpeed / Float(OceanTraffic.hz) + 0.0001 else {
+            guard remaining >= 0, remaining <= car.desiredSpeed / Float(OceanDriveTraffic.hz) + 0.0001 else {
                 throw Failure("Vehicle removed before its rear crossed the exit.")
             }
             exits += 1
@@ -198,9 +198,9 @@ func checkLongRun(seed: UInt64, intervals: ClosedRange<Int>) throws {
 func checkReplay() throws {
     var settings = fixture
     settings.lanes[1].arrivalTicks = 60...180
-    var a = OceanTraffic(seed: 11, settings: settings)
+    var a = OceanDriveTraffic(seed: 11, settings: settings)
     var b = a
-    var c = OceanTraffic(seed: 12, settings: settings)
+    var c = OceanDriveTraffic(seed: 12, settings: settings)
     var differingSeed = false
     for boundary in stride(from: 30, through: 3600, by: 30) {
         for tick in (boundary - 29)...boundary {

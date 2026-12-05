@@ -27,7 +27,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
             case ("--density", "normal"), ("--density", "denser"): changes["denser"] = value == "denser"
             case ("--display-mode", "shared"), ("--display-mode", "independent"):
                 changes["spanning"] = value == "shared"
-            case ("--ocean-time", _) where BoulevardClock(argument: value) != nil: changes["oceanTime"] = value
+            case ("--ocean-time", _) where OceanDriveClock(argument: value) != nil: changes["oceanTime"] = value
             case ("--fps", _):
                 guard let limit = FrameLimit(argument: value) else {
                     throw CommandError("Expected a positive integer or unlimited for --fps.")
@@ -48,7 +48,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
     default:
         throw CommandError(usage)
     }
-    configuration["oceanTime"] = oceanTime.flatMap { BoulevardClock(argument: $0) == nil ? nil : $0 } ?? "local"
+    configuration["oceanTime"] = oceanTime.flatMap { OceanDriveClock(argument: $0) == nil ? nil : $0 } ?? "local"
     configuration["path"] = path.path
     FileHandle.standardOutput.write(try json(configuration))
 }

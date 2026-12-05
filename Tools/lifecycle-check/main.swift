@@ -119,13 +119,13 @@ private func checkStreetReframe() {
         let renderer = view.renderer
     else { fail("Missing street preview") }
     startCPUFrame(view, renderer: renderer)
-    guard let initial = renderer.cpuScene as? BoulevardScene,
+    guard let initial = renderer.cpuScene as? OceanDriveScene,
         initial.clock == .fixed(43200), initial.weather.mode == .on
     else { fail("Live options were lost") }
     view.setFrameSize(CGSize(width: 420, height: 220))
     view.layoutSubtreeIfNeeded()
     view.animateOneFrame()
-    guard let resized = renderer.cpuScene as? BoulevardScene, initial !== resized,
+    guard let resized = renderer.cpuScene as? OceanDriveScene, initial !== resized,
         resized.time > initial.time, resized.weather.tick >= initial.weather.tick,
         resized.traffic.tick >= initial.traffic.tick, resized.clock == initial.clock,
         resized.weather.seed == initial.weather.seed
@@ -137,7 +137,7 @@ checkStreetReframe()
 
 private func checkResumption() {
     var civil = Date(timeIntervalSince1970: 0)
-    let scene = BoulevardScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, now: { civil })
+    let scene = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, now: { civil })
     scene.clock = .local
     let before = scene.environment
     civil.addTimeInterval(12 * 3600)
@@ -147,7 +147,7 @@ private func checkResumption() {
     else { fail("A live gap replayed history or kept stale civil lighting") }
     scene.advance(60)
     guard scene.weather.tick == 3606, scene.traffic.tick == 3606 else { fail("Offline replay lost ticks") }
-    let spheres = IndependentSpheres(cols: 32, rows: 16, cellAspect: 2)
+    let spheres = SpheresIndependentScene(cols: 32, rows: 16, cellAspect: 2)
     spheres.advanceLive(elapsed: 7 * 3600)
     guard spheres.time == 7 * 3600, spheres.needsRestart else { fail("Float clock rollover was lost") }
 }

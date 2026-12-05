@@ -7,11 +7,12 @@ SWIFTC    := xcrun swiftc
 SWIFTFLAGS := -O -wmo -swift-version 5 -parse-as-library -module-name $(NAME)
 
 ASCIINE_SRC  := Sources/Asciine
-CORE      := $(wildcard $(ASCIINE_SRC)/OceanDrive/*.swift $(ASCIINE_SRC)/Spheres/*.swift $(ASCIINE_SRC)/Reef/*.swift $(ASCIINE_SRC)/Reef/Metal/*.swift $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
+SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
+CORE      := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
 SOURCES   := $(CORE) $(wildcard $(ASCIINE_SRC)/Host/*.swift)
 RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
-CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/BoulevardClock.swift Tools/config/main.swift
+CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
 BENCHMARK_TEST := Tools/benchmark-tests/Checks.swift
 SWIFT_PATHS := Sources Tools
@@ -163,11 +164,11 @@ fps-snapshot check-fps:
 check-weather: build/weather-check
 	build/weather-check
 
-build/weather-check: $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/BoulevardWeather.swift $(ASCIINE_SRC)/OceanDrive/RainCurtain.swift Tools/weather-tests/main.swift
+build/weather-check: $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/World/OceanDriveWeather.swift $(ASCIINE_SRC)/OceanDrive/Rendering/RainGeneration.swift Tools/weather-tests/main.swift
 	@mkdir -p build
 	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/weather-module-cache $^ -o $@
 
-TRAFFIC_CHECK := $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/StreetCar.swift Tools/traffic-tests/main.swift
+TRAFFIC_CHECK := $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/World/StreetCar.swift $(ASCIINE_SRC)/OceanDrive/World/TrafficSettings.swift $(ASCIINE_SRC)/OceanDrive/World/OceanDriveTraffic.swift Tools/traffic-tests/main.swift
 build/traffic-check: $(TRAFFIC_CHECK)
 	@mkdir -p build
 	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/traffic-module-cache $(TRAFFIC_CHECK) -o $@

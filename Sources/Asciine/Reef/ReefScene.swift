@@ -67,13 +67,8 @@ extension ReefScene: IndependentScene, CPUScene, GPUScene {
         world.advance(dt)
         updateCamera()
     }
-    func makeCPU() -> SceneCPU { CPUReefRenderer(scene: self) }
-    var program: GridProgram { Self.shaders }
-    private static let shaders = GridProgram(
-        source: [
-            gridShaderSource, reefRasterShaderSource, reefResolveShaderSource, geometryShaderSource,
-        ].joined(separator: "\n"))
+    func makeCPU() -> SceneCPU { ReefCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
-        try ReefGPUAdapter(device: device, scene: self, library: library)
+        try ReefGPU(device: device, scene: self, library: library)
     }
 }

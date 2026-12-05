@@ -1,18 +1,18 @@
 import Foundation
 import simd
 
-func checkCivilTime(_ scene: BoulevardScene) throws {
+func checkCivilTime(_ scene: OceanDriveScene) throws {
     let instant = Date(timeIntervalSince1970: 0)
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: -60)!
-    guard BoulevardClock.local.seconds(at: 123, now: { instant }, calendar: calendar) == 86340,
-        BoulevardClock(argument: "23:59") == .fixed(86340), BoulevardClock(argument: "24:00") == nil,
-        BoulevardClock.cycle.seconds(at: 120) == 0
+    guard OceanDriveClock.local.seconds(at: 123, now: { instant }, calendar: calendar) == 86340,
+        OceanDriveClock(argument: "23:59") == .fixed(86340), OceanDriveClock(argument: "24:00") == nil,
+        OceanDriveClock.cycle.seconds(at: 120) == 0
     else { throw snapshotError("Civil time source or midnight wrap failed.") }
 
     var date = instant
     var reads = 0
-    let live = BoulevardScene(cols: 48, rows: 32, cellAspect: 1, seed: 7) {
+    let live = OceanDriveScene(cols: 48, rows: 32, cellAspect: 1, seed: 7) {
         reads += 1
         return date
     }
@@ -25,8 +25,8 @@ func checkCivilTime(_ scene: BoulevardScene) throws {
     guard reads == 2, live.environment != initial else { throw snapshotError("Street ignored the injected clock.") }
 
     let midnight = scene.environment
-    let vertices = scene.world.vertices
-    let indices = scene.world.indices
+    let vertices = scene.geometry.vertices
+    let indices = scene.geometry.indices
     scene.clock = .fixed(43200)
     let day = scene.environment
     guard day.neon < midnight.neon, day.windows < midnight.windows, day.streetLamps < midnight.streetLamps,
@@ -36,7 +36,7 @@ func checkCivilTime(_ scene: BoulevardScene) throws {
     else { throw snapshotError("Missing day/night lighting response.") }
     var previous = midnight
     for minute in 1...1440 {
-        let next = BoulevardEnvironment(seconds: Double(minute % 1440 * 60))
+        let next = OceanDriveEnvironment(seconds: Double(minute % 1440 * 60))
         guard simd_distance(previous.direction, next.direction) < 0.035,
             simd_distance(previous.skyBottom, next.skyBottom) < 0.035,
             simd_distance(previous.tint, next.tint) < 0.035,
@@ -47,8 +47,8 @@ func checkCivilTime(_ scene: BoulevardScene) throws {
     scene.clock = .fixed(0)
     guard scene.environment == midnight, scene.time == 0,
         vertices.withUnsafeBufferPointer({ $0.baseAddress })
-            == scene.world.vertices.withUnsafeBufferPointer({ $0.baseAddress }),
+            == scene.geometry.vertices.withUnsafeBufferPointer({ $0.baseAddress }),
         indices.withUnsafeBufferPointer({ $0.baseAddress })
-            == scene.world.indices.withUnsafeBufferPointer({ $0.baseAddress })
+            == scene.geometry.indices.withUnsafeBufferPointer({ $0.baseAddress })
     else { throw snapshotError("Changing the clock replaced geometry or advanced simulation.") }
 }

@@ -3,19 +3,19 @@ import simd
 precondition(RainMode(saved: false) == .off && RainMode(saved: true) == .on)
 precondition(RainMode(saved: "dynamic") == .dynamic && RainMode(saved: nil) == .off)
 for mode in RainMode.allCases {
-    var frequent = BoulevardWeather(seed: 7, mode: mode)
+    var frequent = OceanDriveWeather(seed: 7, mode: mode)
     var sparse = frequent
     var low: Float = 1, high: Float = 0
     var residualWetness = false
-    for tick in 1...(BoulevardWeather.hz * 3600) {
+    for tick in 1...(OceanDriveWeather.hz * 3600) {
         let last = frequent
         frequent.advance(to: tick)
         precondition((0...1).contains(frequent.intensity) && (0...1).contains(frequent.wetness))
         precondition(abs(frequent.intensity - last.intensity) < 0.003)
         precondition(abs(frequent.wetness - last.wetness) < 0.002)
         precondition(simd_distance(frequent.wind, last.wind) < 0.02)
-        precondition(frequent.births.count == BoulevardWeather.historyCount)
-        precondition(tick - frequent.births[0].tick < BoulevardWeather.birthTicks * BoulevardWeather.historyCount)
+        precondition(frequent.births.count == OceanDriveWeather.historyCount)
+        precondition(tick - frequent.births[0].tick < OceanDriveWeather.birthTicks * OceanDriveWeather.historyCount)
         low = min(low, frequent.intensity)
         high = max(high, frequent.intensity)
         if !frequent.hasDrops && frequent.wetness > 0.1 { residualWetness = true }
@@ -33,7 +33,7 @@ for mode in RainMode.allCases {
     case .dynamic: precondition(low == 0 && high > 0.85 && residualWetness)
     }
 }
-var changing = BoulevardWeather(seed: 9)
+var changing = OceanDriveWeather(seed: 9)
 changing.mode = .on
 changing.advance(to: 1)
 precondition(changing.intensity > 0 && changing.intensity < 0.01 && changing.wetness < 0.01)
@@ -52,7 +52,7 @@ precondition(changing.wetness == 0)
 print("Weather modes, migration, continuity, wetness, replay and one-hour resource bounds passed.")
 
 // Every tile contributes at most one trajectory per live generation, regardless of session length.
-var storm = BoulevardWeather(seed: 7, mode: .on)
+var storm = OceanDriveWeather(seed: 7, mode: .on)
 var minLength = Int.max, maxLength = 0
 var slowest = Int.max, fastest = 0
 for tick in stride(from: 30, through: 7200, by: 30) {
@@ -81,7 +81,7 @@ for tick in stride(from: 30, through: 7200, by: 30) {
 precondition(minLength == 1 && maxLength > 2 && fastest > slowest)
 print("Particle speed, length, wind travel and tile bounds passed.")
 
-var fast = BoulevardWeather(seed: 9, rates: WeatherRates(wettingPerSecond: 0.15))
+var fast = OceanDriveWeather(seed: 9, rates: WeatherRates(wettingPerSecond: 0.15))
 fast.mode = .on
 fast.advance(to: established.tick)
 precondition(fast.wetness > established.wetness && fast.wind == established.wind)

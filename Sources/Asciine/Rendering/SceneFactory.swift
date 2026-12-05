@@ -1,9 +1,9 @@
 struct SceneOptions {
     let rain: RainMode
-    let clock: BoulevardClock
+    let clock: OceanDriveClock
     let trafficEnabled: Bool
 
-    init(rain: RainMode = .off, clock: BoulevardClock = .fixed(0), environment: [String: String] = [:]) {
+    init(rain: RainMode = .off, clock: OceanDriveClock = .fixed(0), environment: [String: String] = [:]) {
         self.rain = rain
         self.clock = clock
         trafficEnabled = environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1"
@@ -16,7 +16,7 @@ extension SceneChoice {
     func makeWorld(layout: DisplayLayout) -> SharedWorld? {
         switch self {
         case .aquarium, .oceanDrive: return nil
-        case .spheres: return SphereWorld(layout: layout)
+        case .spheres: return SpheresWorld(layout: layout)
         }
     }
 
@@ -25,12 +25,12 @@ extension SceneChoice {
     {
         switch self {
         case .oceanDrive:
-            let scene = BoulevardScene(
+            let scene = OceanDriveScene(
                 cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled)
             scene.configure(options)
             return scene
         case .aquarium: return ReefScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)
-        case .spheres: return IndependentSpheres(cols: cols, rows: rows, cellAspect: cellAspect)
+        case .spheres: return SpheresIndependentScene(cols: cols, rows: rows, cellAspect: cellAspect)
         }
     }
 }

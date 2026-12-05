@@ -1,0 +1,120 @@
+import Metal
+import simd
+
+final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
+    let cols, rows: Int
+    private let lens: OceanDriveLens
+    let cam: Camera
+    static let bloomThreshold: Float = 0.70
+    let geometry: OceanDriveGeometry
+    private(set) var traffic: OceanDriveTraffic
+    private(set) var weather: OceanDriveWeather
+    private let seed: UInt64
+    var rainMode: RainMode {
+        get { weather.mode }
+        set {
+            guard newValue != weather.mode else { return }
+            if seconds == 0 {
+                weather = OceanDriveWeather(seed: seed, mode: newValue)
+            } else {
+                weather.mode = newValue
+            }
+        }
+    }
+    lazy var lamps = LampReflections(geometry: geometry)
+    private var seconds: Double = 0
+    var time: Float { Float(seconds) }
+    var windIntensity: Float = 1
+    let debugDescription = "Ocean Drive"
+    var clock = OceanDriveClock.fixed(0) {
+        didSet { updateEnvironment() }
+    }
+    private let now: () -> Date
+    private var civilSeconds = 0.0
+    private(set) var environment = OceanDriveEnvironment.midnight
+
+    private func updateEnvironment() {
+        let sample = clock.seconds(at: seconds, now: now)
+        guard sample != civilSeconds else { return }
+        civilSeconds = sample
+        environment = OceanDriveEnvironment(seconds: sample)
+    }
+    var style: ASCIICompositeStyle {
+        ASCIICompositeStyle(
+            top: environment.skyTop, bottom: environment.skyBottom, compactGlow: true, glowStrength: 0.30,
+            surfaceBacking: SIMD4(rgb(14, 16, 22), environment.backingOpacity))
+    }
+    var cpuBackend: CPUScene? { self }
+    var gpuBackend: GPUScene? { self }
+
+    init(
+        cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: OceanDriveLens = OceanDriveLens(),
+        traffic: OceanDriveTraffic? = nil, trafficEnabled: Bool = true, now: @escaping () -> Date = Date.init
+    ) {
+        self.lens = lens
+        self.seed = seed
+        weather = OceanDriveWeather(seed: seed)
+        self.now = now
+        self.cols = cols
+        self.rows = rows
+        cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
+        let enabled = traffic != nil || trafficEnabled
+        geometry = OceanDriveGeometry(seed: seed, traffic: enabled)
+        self.traffic =
+            traffic
+            ?? OceanDriveTraffic(
+                seed: seed, settings: OceanDriveGeometry.trafficSettings,
+                warmupTicks: enabled ? 30 * OceanDriveTraffic.hz : 0)
+    }
+
+    /// A grid change needs fresh projection caches but retains the running simulation.
+    init(reframing street: OceanDriveScene, cols: Int, rows: Int, cellAspect: Float) {
+        self.cols = cols
+        self.rows = rows
+        lens = street.lens
+        cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
+        seed = street.seed
+        geometry = street.geometry
+        weather = street.weather
+        traffic = street.traffic
+        seconds = street.seconds
+        now = street.now
+        clock = street.clock
+        environment = street.environment
+        civilSeconds = street.civilSeconds
+        windIntensity = street.windIntensity
+    }
+
+    func configure(_ options: SceneOptions) {
+        rainMode = options.rain
+        clock = options.clock
+    }
+
+    func reframed(cols: Int, rows: Int, cellAspect: Float) -> IndependentScene? {
+        OceanDriveScene(reframing: self, cols: cols, rows: rows, cellAspect: cellAspect)
+    }
+
+    func mesh(for car: StreetCar) -> OceanDriveGeometry.CarMesh { geometry.carMeshes[car.appearance] }
+
+    // Weather and traffic use integer ticks derived from a Double timeline.
+    // A six-hour Float rollover would needlessly replace the running street.
+    var needsRestart: Bool { false }
+
+    func advanceLive(elapsed: Double) {
+        advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
+        if clock == .local && elapsed > LiveStep.maximumSeconds { updateEnvironment() }
+    }
+
+    func advance(_ dt: Float) {
+        guard dt > 0 else { return }
+        let previous = seconds
+        seconds += Double(dt)
+        weather.advance(to: Int((seconds * Double(OceanDriveWeather.hz)).rounded()))
+        if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
+        if !geometry.carMeshes.isEmpty { traffic.advance(to: Int(seconds * Double(OceanDriveTraffic.hz))) }
+    }
+    func makeCPU() -> SceneCPU { OceanDriveCPU(scene: self) }
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+        try OceanDriveGPU(scene: self, device: device, library: library)
+    }
+}

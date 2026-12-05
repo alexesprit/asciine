@@ -9,7 +9,7 @@ private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
     let debugDescription = "HUD counter fixture"
     let status: SceneStatus? = SceneStatus(fields: [.init(label: "speed", value: 1, precision: 0, unit: "")])
     let output: CPUGrid
-    let program = GridProgram(source: gridShaderSource + "\n" + sphereShaderSource)
+    let program = SpheresScene.shaders
     var value: UInt32?
     var hudCounter: HUDCounter<UInt32>? { value.map { ("cells", $0) } }
     var cpuBackend: CPUScene? { self }

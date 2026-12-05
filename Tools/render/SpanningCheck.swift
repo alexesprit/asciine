@@ -24,7 +24,7 @@ func checkSpanning(device: MTLDevice) throws {
     for name in ["single", "horizontal", "vertical", "laptop", "mixed", "portrait", "offset"] {
         let url = URL(fileURLWithPath: "Tests/layouts/\(name).json")
         let layout = try DisplayLayout(file: url)
-        let world = SphereWorld(layout: layout)
+        let world = SpheresWorld(layout: layout)
         world.seek(to: 93)
         let center = world.centers[0]
         var reference: CGPoint?
@@ -56,7 +56,7 @@ func checkSpanning(device: MTLDevice) throws {
         return DisplayRegion(id: id, frame: rect, pixels: rect.size, scale: 1, rotation: 0)
     }
     let left = region("left", 0, 320), right = region("right", 320, 320)
-    let world = SphereWorld(layout: try DisplayLayout([left, right]))
+    let world = SpheresWorld(layout: try DisplayLayout([left, right]))
     var horizontal = false, vertical = false
     var previous = CGPoint.zero
     renderer.layout(pixels: left.pixels, scale: 1)
@@ -134,7 +134,7 @@ func checkSpanning(device: MTLDevice) throws {
 
 private func checkWideDesktopSilhouettes(renderer: SceneRenderer) throws {
     let layout = try DisplayLayout(file: URL(fileURLWithPath: "Tests/layouts/wide-desktop.json"))
-    let world = SphereWorld(layout: layout)
+    let world = SpheresWorld(layout: layout)
     // At each arrival the blue sphere is fully visible and clear of its neighbors.
     for (display, tick) in zip(layout.displays, [0, 840, 1260]) {
         world.seek(to: tick)

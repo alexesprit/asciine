@@ -40,7 +40,7 @@ var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
 var rainMode: RainMode?
-var oceanTime: BoulevardClock?
+var oceanTime: OceanDriveClock?
 var denser = false
 var compare = false
 var video: (start: Double, length: Double, fps: Double)?
@@ -76,7 +76,7 @@ while !args.isEmpty {
         }
         rainMode = mode
     case "--ocean-time":
-        guard let clock = BoulevardClock(argument: value()), clock != .local else {
+        guard let clock = OceanDriveClock(argument: value()), clock != .local else {
             FileHandle.standardError.write(
                 Data("Expected --ocean-time HH:MM or cycle for deterministic capture.\n".utf8))
             exit(2)
@@ -114,7 +114,7 @@ if compare {
     do {
         switch choice {
         case .aquarium: try compareBackends(device: device)
-        case .oceanDrive: try checkBoulevard(device: device)
+        case .oceanDrive: try checkOceanDrive(device: device)
         case .spheres: try compareSphereBackends(device: device)
         }
         exit(0)
