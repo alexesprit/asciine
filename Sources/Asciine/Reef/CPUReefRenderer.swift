@@ -20,7 +20,6 @@ final class CPUReefRenderer: SceneCPU {
 
     @discardableResult
     func render(measure: Bool = false, profile: CPUFrameProfile? = nil) -> (geometry: Double, resolve: Double) {
-        scene.updateCamera()
         buf.submissionProfile = profile
         buf.measureSubmission { buf.clear() }
         let rasterBeforeDraw = profile?.softwareRaster ?? 0

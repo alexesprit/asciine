@@ -42,7 +42,7 @@ func captureLayout(_ arguments: [String]) throws {
         renderer.layout(pixels: display.pixels, scale: display.scale)
         renderer.selectBackend(backend)
         renderer.hud = RenderHUD(showStatus: false, performance: diagnostics ? ["\(display.id)  tick \(tick)"] : [])
-        let scene = world.makeView(display: display, renderer: renderer)
+        let scene = world.makeView(display: display, metrics: renderer.metrics)
         let width = Int(display.pixels.width), height = Int(display.pixels.height)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)

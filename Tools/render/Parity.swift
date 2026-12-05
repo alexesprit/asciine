@@ -65,7 +65,9 @@ func compareBackends(device: MTLDevice) throws {
             // Submit the three independent GPU renderers before waiting on any of them.
             let commands = try pairs.map { pair in
                 for scene in [pair.cpuScene, pair.gpuScene] {
-                    for _ in tick..<targetTick { scene.world.advance(1 / 30) }
+                    for _ in tick..<targetTick { scene.advance(1 / 30) }
+                    let eye = V3(0.22 * sin(scene.time * 0.045), 0.45 + 0.03 * sin(scene.time * 0.037), 5.6)
+                    guard scene.cam.pos == eye else { throw failure("Stale Reef camera before drawing") }
                 }
                 for renderer in [pair.cpu, pair.gpu] {
                     renderer.hud.showStatus = targetTick != 45

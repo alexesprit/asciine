@@ -49,6 +49,12 @@ final class SceneRenderer {
         return stageTimings?.results() ?? [:]
     }
 
+    var metrics: GridMetrics {
+        GridMetrics(
+            cols: cols, rows: rows, cellW: cellW, cellH: cellH, originX: originX, originY: originY,
+            targetSize: targetSize)
+    }
+
     private(set) var cellW = 0
     private(set) var cellH = 0
     private(set) var cols = 0

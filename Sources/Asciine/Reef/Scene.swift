@@ -31,9 +31,10 @@ final class ReefScene {
         world = ReefWorld(
             width: visW, height: visH, top: cam.pos.y + horizon * visH, eye: cam.pos,
             landscape: landscape, seed: seed)
+        updateCamera()
     }
 
-    func updateCamera() {
+    private func updateCamera() {
         // The eye drifts a little, enough for the layers to slide over each other.
         cam.pos.x = 0.22 * sin(world.time * 0.045)
         cam.pos.y = 0.45 + 0.03 * sin(world.time * 0.037)
@@ -62,7 +63,10 @@ extension ReefScene: IndependentScene, CPUScene, GPUScene {
             format: "t=%.1f pos=(%.2f, %.2f, %.2f) yaw=%.0f° pitch=%.0f° speed=%.2f",
             time, f.pos.x, f.pos.y, f.pos.z, f.yaw * 180 / .pi, f.pitch * 180 / .pi, f.speed)
     }
-    func advance(_ dt: Float) { world.advance(dt) }
+    func advance(_ dt: Float) {
+        world.advance(dt)
+        updateCamera()
+    }
     func makeCPU() -> SceneCPU { CPUReefRenderer(scene: self) }
     var program: GridProgram { Self.shaders }
     private static let shaders = GridProgram(source: gpuShaderSource)

@@ -6,7 +6,7 @@ protocol SharedWorld: AnyObject {
     var tick: Int { get }
     func advanceLive(by ticks: Int)
     func seek(to tick: Int)
-    func makeView(display: DisplayRegion, renderer: SceneRenderer) -> RenderScene
+    func makeView(display: DisplayRegion, metrics: GridMetrics) -> RenderScene
     func updateLayout(_ layout: DisplayLayout)
 }
 
@@ -40,16 +40,22 @@ final class LiveWorld {
     deinit { timer?.invalidate() }
 }
 
+struct GridMetrics {
+    let cols, rows, cellW, cellH: Int
+    let originX, originY: Float
+    let targetSize: CGSize
+}
+
 extension DisplayRegion {
     /// Convert a desktop-space lens into the actual padded character grid.
-    func gridProjection(renderer: SceneRenderer, origin: CGPoint, focalPoints: Float) -> (
+    func gridProjection(metrics: GridMetrics, origin: CGPoint, focalPoints: Float) -> (
         centerAndFocal: V3, aspect: Float
     ) {
-        let x = Float(renderer.targetSize.width / frame.width) / Float(renderer.cellW)
-        let y = Float(renderer.targetSize.height / frame.height) / Float(renderer.cellH)
+        let x = Float(metrics.targetSize.width / frame.width) / Float(metrics.cellW)
+        let y = Float(metrics.targetSize.height / frame.height) / Float(metrics.cellH)
         let center = V3(
-            Float(origin.x - frame.minX) * x - renderer.originX / Float(renderer.cellW),
-            Float(frame.maxY - origin.y) * y - renderer.originY / Float(renderer.cellH), focalPoints * y)
+            Float(origin.x - frame.minX) * x - metrics.originX / Float(metrics.cellW),
+            Float(frame.maxY - origin.y) * y - metrics.originY / Float(metrics.cellH), focalPoints * y)
         return (center, x / y)
     }
 }

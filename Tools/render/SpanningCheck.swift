@@ -21,7 +21,7 @@ func checkSpanning(device: MTLDevice) throws {
         for display in layout.displays {
             for denser in [false, true] {
                 renderer.layout(pixels: display.pixels, scale: display.scale, denser: denser)
-                let scene = world.makeView(display: display, renderer: renderer)
+                let scene = world.makeView(display: display, metrics: renderer.metrics)
                 let p = scene.cam.project(center)
                 let px = Double(p.x * Float(renderer.cellW) + renderer.originX)
                 let py = Double(p.y * Float(renderer.cellH) + renderer.originY)
@@ -50,7 +50,7 @@ func checkSpanning(device: MTLDevice) throws {
     var horizontal = false, vertical = false
     var previous = CGPoint.zero
     renderer.layout(pixels: left.pixels, scale: 1)
-    let view = world.makeView(display: left, renderer: renderer)
+    let view = world.makeView(display: left, metrics: renderer.metrics)
     for tick in 0..<1800 {
         world.seek(to: tick)
         let p = view.cam.project(world.centers[0])
@@ -71,7 +71,7 @@ func checkSpanning(device: MTLDevice) throws {
     world.updateLayout(try DisplayLayout([left, right]))
     func owners(_ display: DisplayRegion) throws -> [SIMD2<UInt16>] {
         renderer.layout(pixels: display.pixels, scale: display.scale)
-        let scene = world.makeView(display: display, renderer: renderer)
+        let scene = world.makeView(display: display, metrics: renderer.metrics)
         renderer.selectBackend(.cpu)
         renderer.renderCPU(scene)
         guard let cpu = renderer.cpu?.output.buf.oid else { throw GridSetupError() }
@@ -130,7 +130,7 @@ private func checkWideDesktopSilhouettes(renderer: SceneRenderer) throws {
         world.seek(to: tick)
         renderer.layout(pixels: display.pixels, scale: display.scale, denser: true)
         renderer.selectBackend(.cpu)
-        renderer.renderCPU(world.makeView(display: display, renderer: renderer))
+        renderer.renderCPU(world.makeView(display: display, metrics: renderer.metrics))
         guard let owners = renderer.cpu?.output.buf.oid else { throw GridSetupError() }
         var bounds = CGRect.null
         for i in owners.indices where owners[i] == 3 {

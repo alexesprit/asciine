@@ -110,7 +110,7 @@ final class BoulevardCPU: SceneCPU {
         for car in scene.traffic.cars {
             let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
             let mesh = scene.mesh(for: car)
-            let center = V3(pose.x, pose.y, pose.z)
+            let center = pose.origin
             let camera = scene.cam
             let relative = center - camera.pos
             // Reject a bounding sphere outside the near or horizontal clip planes.
@@ -121,14 +121,11 @@ final class BoulevardCPU: SceneCPU {
             if depth < -mesh.radius || (camera.cx == Float(scene.cols) / 2 && abs(side) > depth * halfSlope + margin) {
                 continue
             }
-            let grade = Boulevard.downhillGrade * clamp01((pose.x - Boulevard.crest) / Boulevard.wheelbase + 0.5)
-            let forward = norm(V3(pose.w, -pose.w * grade, 0))
-            let rotation = simd_float3x3(columns: (forward, V3(grade, 1, 0) * abs(forward.x), V3(0, 0, pose.w)))
             for i in mesh.vertices {
                 let vertex = scene.world.vertices[i]
-                let p = center + rotation * vertex.position
+                let p = pose.position(vertex.position)
                 surfaces[i] = BoulevardSurface(
-                    vertex, position: p, normal: rotation * vertex.normal, midpoint: p, car: car,
+                    vertex, position: p, normal: pose.rotation * vertex.normal, midpoint: p, car: car,
                     environment: scene.environment)
             }
             project(mesh.vertices)

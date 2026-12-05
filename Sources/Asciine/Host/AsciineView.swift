@@ -709,7 +709,7 @@ public final class AsciineView: ScreenSaverView {
         {
             if resized || session !== shared || projectedDisplay != display || projectedLayout != layout {
                 shared.world.updateLayout(layout)
-                scene = shared.world.makeView(display: display, renderer: renderer)
+                scene = shared.world.makeView(display: display, metrics: renderer.metrics)
                 projectedLayout = layout
                 projectedDisplay = display
                 session = shared

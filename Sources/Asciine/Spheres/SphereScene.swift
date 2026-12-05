@@ -147,10 +147,10 @@ final class SphereWorld: SharedWorld {
         }
     }
 
-    func makeView(display: DisplayRegion, renderer: SceneRenderer) -> RenderScene {
-        let projection = display.gridProjection(renderer: renderer, origin: origin, focalPoints: Self.pointsPerUnit)
+    func makeView(display: DisplayRegion, metrics: GridMetrics) -> RenderScene {
+        let projection = display.gridProjection(metrics: metrics, origin: origin, focalPoints: Self.pointsPerUnit)
         return SphereScene(
-            cols: renderer.cols, rows: renderer.rows, cellAspect: projection.aspect, world: self,
+            cols: metrics.cols, rows: metrics.rows, cellAspect: projection.aspect, world: self,
             projection: projection.centerAndFocal)
     }
 }

@@ -100,7 +100,6 @@ final class ReefGPUAdapter: SceneGPU, GridFrame {
     ) -> GridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
         let geometryStart = cpuProfile != nil ? threadCPUTime() : 0
-        scene.updateCamera()
         let preparationStart = cpuProfile != nil ? threadCPUTime() : 0
         guard var frame = geometry.prepare(scene.world) else { return nil }
         if let cpuProfile {

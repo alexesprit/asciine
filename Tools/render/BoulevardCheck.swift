@@ -11,6 +11,7 @@ func checkBoulevard(device: MTLDevice) throws {
     else { throw snapshotError("Boulevard parity setup failed.") }
     renderer.layout(pixels: size, scale: 1)
     let scene = BoulevardScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+    try checkLampAnchors(scene)
     let world = scene.world, repeatWorld = Boulevard(seed: 7), variant = Boulevard(seed: 8)
     guard world.vertices == repeatWorld.vertices, world.indices == repeatWorld.indices,
         world.vertices != variant.vertices,
@@ -70,13 +71,8 @@ func checkBoulevard(device: MTLDevice) throws {
 private func checkTraffic(_ scene: BoulevardScene) throws {
     func hidden(_ car: StreetCar) -> Bool {
         let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
-        // At either boundary the road is flat or fully downhill.
-        let grade = pose.x > Boulevard.crest ? Boulevard.downhillGrade : 0
-        let forward = norm(V3(pose.w, -pose.w * grade, 0))
-        let up = norm(V3(grade, 1, 0))
         for vertex in scene.world.vertices[scene.mesh(for: car).vertices] {
-            let p = vertex.position
-            let point = V3(pose.x, pose.y, pose.z + pose.w * p.z) + forward * p.x + up * p.y
+            let point = pose.position(vertex.position)
             if simd_dot(point - scene.cam.pos, scene.cam.fwd) < 0 { continue }
             let hit = lerp(scene.cam.pos, point, scene.cam.pos.y / (scene.cam.pos.y - point.y))
             guard point.y < 0, (-18...Boulevard.crest).contains(hit.x), (-2...15).contains(hit.z) else { return false }
@@ -301,5 +297,31 @@ private func checkMiddayBacking(_ target: MTLTexture, queue: MTLCommandQueue) th
     let paving = (target.height - 10..<target.height).map(blue).min()!
     guard sky > 60, paving < sky / 2 else {
         throw snapshotError("Midday sky and road backing lost contrast (blue channels \(sky), \(paving)).")
+    }
+}
+
+private func checkLampAnchors(_ scene: BoulevardScene) throws {
+    for x in [Boulevard.crest - 8, Boulevard.crest + 8] {
+        for direction: Float in [-1, 1] {
+            let lane = TrafficLane(entry: x, exit: x + 15 * direction, lateral: 4)
+            let car = StreetCar(
+                id: 1, lane: 0, appearance: 0, length: 4, desiredSpeed: 3, distance: Boulevard.nose, speed: 3)
+            let pose = car.pose(in: lane)
+            let angle = atan(x > Boulevard.crest ? Boulevard.downhillGrade : 0)
+            for lamps in scene.lamps.cars {
+                guard lamps.contains(where: { $0.finish == .neon }), lamps.contains(where: { $0.finish == .tailLamp })
+                else { throw snapshotError("Missing vehicle lamp fixtures") }
+                for lamp in lamps {
+                    let p = lamp.center
+                    let expected = V3(
+                        x + direction * p.x * cos(angle) + p.y * sin(angle),
+                        Boulevard.roadHeight(at: x) - direction * p.x * sin(angle) + p.y * cos(angle),
+                        lane.lateral + direction * p.z)
+                    guard simd_distance(pose.position(p), expected) < 0.00001 else {
+                        throw snapshotError("Graded lamp anchor drift")
+                    }
+                }
+            }
+        }
     }
 }

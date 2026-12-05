@@ -78,7 +78,7 @@ func vnoise(_ x: Float, _ y: Float) -> Float {
 
 /// The eye of the scene. Screen space is the character grid: x in columns,
 /// y in rows (down), z is the distance along the view axis.
-struct Camera {
+struct Camera: Equatable {
     var pos = V3(0, 0.45, 5.6)
     var right = V3(1, 0, 0)
     var up = V3(0, 1, 0)

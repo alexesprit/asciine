@@ -143,12 +143,13 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
                 width: width, height: height, cols: cols, rows: rows,
                 cellWidth: renderer.cellW, cellHeight: renderer.cellH,
                 scale: scale, lowest: 0, denser: denser)
+            let camera = scene.cam, time = scene.time
             let command = try drawOffscreen(renderer, scene, into: target)
             command.waitUntilCompleted()
             guard command.status == .completed else {
                 throw command.error ?? snapshotError("Render failed for \(input.name).")
             }
-            let camera = scene.cam
+            guard scene.cam == camera, scene.time == time else { throw snapshotError("Draw changed scene revision") }
             let values =
                 [camera.pos, camera.right, camera.up, camera.fwd].flatMap { [$0.x, $0.y, $0.z] }
                 + [camera.focal, camera.aspect, camera.cx, camera.cy]

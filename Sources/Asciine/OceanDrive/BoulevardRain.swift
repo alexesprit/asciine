@@ -87,11 +87,11 @@ struct BoulevardLamps {
         for car in scene.traffic.cars {
             let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
             for lamp in cars[car.appearance] {
-                let source = V3(
-                    pose.x + pose.w * lamp.center.x, pose.y + lamp.center.y, pose.z + pose.w * lamp.center.z)
+                let source = pose.position(lamp.center)
                 let tail = lamp.finish == .tailLamp
                 let towardEye = SIMD2(scene.cam.pos.x - source.x, scene.cam.pos.z - source.z)
-                let facing = towardEye.x * pose.w * (tail ? -1 : 1) / max(0.001, simd_length(towardEye))
+                let facing =
+                    towardEye.x * pose.rotation.columns.2.z * (tail ? -1 : 1) / max(0.001, simd_length(towardEye))
                 guard facing > 0 else { continue }
                 stamp(
                     lamp, at: source,

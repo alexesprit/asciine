@@ -8,7 +8,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
     private let faces, parts: MTLBuffer
     private struct CarDraw {
         // periphery:ignore - Read by boulevard_vertex.
-        var pose: SIMD4<Float>
+        var pose: VehiclePose
         // periphery:ignore - Read by boulevard_vertex.
         var owner: UInt32
         // periphery:ignore - Read by boulevard_vertex.
@@ -111,7 +111,7 @@ final class BoulevardGPU: SceneGPU, GridFrame {
                 indexBuffer: buffers.indices, indexBufferOffset: indices.lowerBound * 4)
         }
         let streetCount = scene.world.carMeshes.first?.indices.lowerBound ?? buffers.count
-        draw(0..<streetCount, CarDraw(pose: .zero, owner: 0, tailIntensity: 0))
+        draw(0..<streetCount, CarDraw(pose: .identity, owner: 0, tailIntensity: 0))
         for (indices, car) in cars { draw(indices, car) }
     }
 
@@ -166,7 +166,8 @@ private struct PalmPart {
 let boulevardShaders = #"""
 struct StreetVertex { float3 position; float4 attributes; uint tag; };
 
-struct CarDraw { float4 pose; uint owner; float tailIntensity; };
+struct VehiclePose { float3 origin; float3x3 rotation; };
+struct CarDraw { VehiclePose pose; uint owner; float tailIntensity; };
 struct PalmFace { float3 normal; int part; uint twoSided; };
 struct PalmPart { float4 pivotAndPhase, axisAndPhase; float inverseHeight; };
 
@@ -206,18 +207,14 @@ vertex SurfaceVaryings boulevard_vertex(uint i [[vertex_id]], constant float4x4 
     float3 n = face.normal;
     if (face.part >= 0) n = posePalm(v, face, parts[face.part], wind);
     if (car.owner != 0) {
-        float4 pose = car.pose;
         uint finish = v.tag & 255u;
         if (finish == \#(Boulevard.Finish.tailLamp.rawValue)u) {
             finish = \#(Boulevard.Finish.neon.rawValue)u;
             v.attributes.w = car.tailIntensity;
         }
         v.tag = (car.owner << 8) | finish;
-        float grade = \#(Boulevard.downhillGrade)f * saturate((pose.x - \#(Boulevard.crest)f) / \#(Boulevard.wheelbase)f + 0.5f);
-        float3 forward = normalize(float3(pose.w, -pose.w * grade, 0));
-        float3x3 rotation(forward, float3(grade, 1, 0) * abs(forward.x), float3(0, 0, pose.w));
-        v.position = pose.xyz + rotation * v.position;
-        n = rotation * face.normal;
+        v.position = car.pose.origin + car.pose.rotation * v.position;
+        n = car.pose.rotation * face.normal;
     }
     uint finish = v.tag & 255u;
     if (finish == \#(Boulevard.Finish.neon.rawValue)u) {
