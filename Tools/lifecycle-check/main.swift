@@ -75,3 +75,62 @@ private func checkSharedLifetime() {
 
 checkSharedLifetime()
 print("Shared virtual saver late join, render cadence, stop and layout replacement passed.")
+
+private func checkSmallTargets() {
+    Settings.scene = .aquarium
+    Settings.frameLimit = .fps30
+    for dimension in [15, 16, 17] {
+        let size = NSSize(width: dimension, height: dimension)
+        guard let view = AsciineView(frame: NSRect(origin: .zero, size: size), isPreview: true),
+            let renderer = view.renderer
+        else { fail("Missing small preview") }
+        let scale = view.convertToBacking(CGSize(width: 1, height: 1)).width
+        view.setFrameSize(CGSize(width: size.width / scale, height: size.height / scale))
+        view.startAnimation()
+        renderer.selectBackend(.cpu)
+        view.animateOneFrame()
+        let first = renderer.cpuScene
+        let frames = view.framesDrawn
+        view.animateOneFrame()
+        if dimension < 16 {
+            guard first == nil, renderer.cpuScene == nil, view.framesDrawn == 0 else {
+                fail("Undersized frame accepted at \(renderer.targetSize), backing scale \(scale)")
+            }
+        } else {
+            guard let first, renderer.cpuScene === first, first.cols == renderer.cols, first.rows == renderer.rows,
+                view.framesDrawn > frames
+            else { fail("Small preview failed to reuse and publish its scene") }
+        }
+        view.stopAnimation()
+    }
+}
+
+guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+    Settings.file.path.hasPrefix(isolatedHome + "/"),
+    URL(fileURLWithPath: isolatedHome).lastPathComponent.hasPrefix("lifecycle.")
+else { fail("Run lifecycle checks through make check to isolate settings.") }
+checkSmallTargets()
+
+private func checkStreetReframe() {
+    Settings.scene = .oceanDrive
+    Settings.oceanRain = .on
+    Settings.oceanTime = "12:00"
+    guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), isPreview: true),
+        let renderer = view.renderer
+    else { fail("Missing street preview") }
+    startCPUFrame(view, renderer: renderer)
+    guard let initial = renderer.cpuScene as? BoulevardScene,
+        initial.clock == .fixed(43200), initial.weather.mode == .on
+    else { fail("Live options were lost") }
+    view.setFrameSize(CGSize(width: 420, height: 220))
+    view.layoutSubtreeIfNeeded()
+    view.animateOneFrame()
+    guard let resized = renderer.cpuScene as? BoulevardScene, initial !== resized,
+        resized.time > initial.time, resized.weather.tick >= initial.weather.tick,
+        resized.traffic.tick >= initial.traffic.tick, resized.clock == initial.clock,
+        resized.weather.seed == initial.weather.seed
+    else { fail("Live reframe reset the street") }
+    view.stopAnimation()
+}
+
+checkStreetReframe()

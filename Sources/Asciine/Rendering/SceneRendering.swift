@@ -34,7 +34,15 @@ protocol RenderScene: AnyObject {
     var gpuBackend: GPUScene? { get }
 }
 
+extension IndependentScene {
+    func configure(_: SceneOptions) {}
+    func reframed(cols _: Int, rows _: Int, cellAspect _: Float) -> IndependentScene? { nil }
+}
+
 protocol IndependentScene: RenderScene {
+    func configure(_ options: SceneOptions)
+    /// Return a new projection of this simulation, or request fresh construction.
+    func reframed(cols: Int, rows: Int, cellAspect: Float) -> IndependentScene?
     func advance(_ dt: Float)
 }
 

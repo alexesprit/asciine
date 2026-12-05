@@ -136,7 +136,7 @@ build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.sw
 # Exercise scene lifetime, then smoke-test the packaged saver in both host sizes.
 check: $(SAVER) build/asciine-host build/asciine-lifecycle-check
 	python3 Tests/cli/selection.py
-	build/asciine-lifecycle-check
+	@home=$$(mktemp -d build/lifecycle.XXXXXX); CFFIXED_USER_HOME="$$PWD/$$home" build/asciine-lifecycle-check
 	build/asciine-host $(SAVER) --preview --frames 30
 	build/asciine-host $(SAVER) --frames 30
 	build/asciine-host $(SAVER) --layout Tests/layouts/laptop.json --frames 8

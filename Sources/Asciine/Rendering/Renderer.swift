@@ -71,11 +71,13 @@ final class SceneRenderer {
         }
     }
 
+    static func supports(pixels: CGSize) -> Bool { pixels.width >= 16 && pixels.height >= 16 }
+
     /// Choose a cell size for a target of the given size in pixels and build
     /// the atlas for it. Returns false if nothing changed.
     @discardableResult
     func layout(pixels: CGSize, scale: CGFloat, denser: Bool = false) -> Bool {
-        guard pixels.width >= 16, pixels.height >= 16 else { return false }
+        guard Self.supports(pixels: pixels) else { return false }
         let s = max(scale, 1)
         let wPt = pixels.width / s, hPt = pixels.height / s
         // at least ~110 columns and ~60 rows, whichever asks for smaller cells

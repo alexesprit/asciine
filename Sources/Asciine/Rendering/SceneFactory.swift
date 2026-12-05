@@ -1,3 +1,9 @@
+struct SceneOptions {
+    var rain: RainMode = .off
+    var clock: BoulevardClock = .fixed(0)
+    var trafficEnabled = true
+}
+
 extension SceneChoice {
     var supportsSpanning: Bool { self == .spheres }
 
@@ -8,9 +14,15 @@ extension SceneChoice {
         }
     }
 
-    func make(cols: Int, rows: Int, cellAspect: Float, seed: UInt64) -> IndependentScene {
+    func make(cols: Int, rows: Int, cellAspect: Float, seed: UInt64, options: SceneOptions = SceneOptions())
+        -> IndependentScene
+    {
         switch self {
-        case .oceanDrive: return BoulevardScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)
+        case .oceanDrive:
+            let scene = BoulevardScene(
+                cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled)
+            scene.configure(options)
+            return scene
         case .aquarium: return ReefScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)
         case .spheres: return IndependentSpheres(cols: cols, rows: rows, cellAspect: cellAspect)
         }

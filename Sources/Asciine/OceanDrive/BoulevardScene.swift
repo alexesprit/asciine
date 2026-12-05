@@ -66,7 +66,7 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: BoulevardLens = BoulevardLens(),
-        traffic: OceanTraffic? = nil, now: @escaping () -> Date = Date.init
+        traffic: OceanTraffic? = nil, trafficEnabled: Bool = true, now: @escaping () -> Date = Date.init
     ) {
         self.lens = lens
         self.seed = seed
@@ -75,7 +75,7 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
         self.cols = cols
         self.rows = rows
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
-        let enabled = traffic != nil || ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1"
+        let enabled = traffic != nil || trafficEnabled
         world = Boulevard(seed: seed, traffic: enabled)
         self.traffic =
             traffic
@@ -99,6 +99,15 @@ final class BoulevardScene: IndependentScene, GPUScene, CPUScene {
         environment = street.environment
         civilSeconds = street.civilSeconds
         windIntensity = street.windIntensity
+    }
+
+    func configure(_ options: SceneOptions) {
+        rainMode = options.rain
+        clock = options.clock
+    }
+
+    func reframed(cols: Int, rows: Int, cellAspect: Float) -> IndependentScene? {
+        BoulevardScene(reframing: self, cols: cols, rows: rows, cellAspect: cellAspect)
     }
 
     func mesh(for car: StreetCar) -> Boulevard.CarMesh { world.carMeshes[car.appearance] }

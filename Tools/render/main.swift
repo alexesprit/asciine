@@ -127,10 +127,17 @@ if asText && backend == .gpu {
 guard choice.supportedBackends.contains(backend) else { exit(2) }
 renderer.selectBackend(backend)
 let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
-renderer.layout(pixels: CGSize(width: pw, height: ph), scale: scale, denser: denser)
-let scene = choice.make(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed)
-if let rainMode { (scene as? BoulevardScene)?.rainMode = rainMode }
-if let oceanTime { (scene as? BoulevardScene)?.clock = oceanTime }
+let pixels = CGSize(width: pw, height: ph)
+guard SceneRenderer.supports(pixels: pixels) else {
+    FileHandle.standardError.write(Data("Render target must be at least 16 by 16 pixels.\n".utf8))
+    exit(2)
+}
+renderer.layout(pixels: pixels, scale: scale, denser: denser)
+let options = SceneOptions(
+    rain: rainMode ?? .off, clock: oceanTime ?? .fixed(0),
+    trafficEnabled: ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1")
+let scene = choice.make(
+    cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
 renderer.hud.showStatus = hud
 FileHandle.standardError.write(
     "grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(using: .utf8)!)

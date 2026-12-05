@@ -8,8 +8,8 @@ final class ReefScene {
     let rows: Int
     private(set) var cam = Camera()
     init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64) {
-        self.cols = max(cols, 8)
-        self.rows = max(rows, 4)
+        self.cols = cols
+        self.rows = rows
 
         // Fit the view: a landscape screen shows more water to the sides,
         // a portrait one more water above.

@@ -394,8 +394,7 @@ public final class AsciineView: ScreenSaverView {
             sceneChoice = choice
             discardScene()
         }
-        (scene as? BoulevardScene)?.rainMode = Settings.oceanRain
-        (scene as? BoulevardScene)?.clock = BoulevardClock(argument: Settings.oceanTime) ?? .local
+        (scene as? IndependentScene)?.configure(sceneOptions)
         renderer?.selectBackend(Settings.backend)
     }
 
@@ -666,6 +665,12 @@ public final class AsciineView: ScreenSaverView {
         return (layout, display)
     }
 
+    private var sceneOptions: SceneOptions {
+        SceneOptions(
+            rain: Settings.oceanRain, clock: BoulevardClock(argument: Settings.oceanTime) ?? .local,
+            trafficEnabled: ProcessInfo.processInfo.environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1")
+    }
+
     private func drawFrame(timing: inout FrameTiming?) -> Bool {
         let measurePerformance = timing != nil
         let profileStages = showPerformance && !isThumbnail
@@ -679,11 +684,11 @@ public final class AsciineView: ScreenSaverView {
         let virtual = virtualLayout?.displays.first { $0.id == virtualID }
         let pixels = virtual?.pixels ?? canvas.convertToBacking(canvas.bounds).size
         let w = Int(pixels.width.rounded()), h = Int(pixels.height.rounded())
-        guard w >= 16, h >= 16 else { return false }
+        let size = CGSize(width: w, height: h)
+        guard SceneRenderer.supports(pixels: size) else { return false }
         if targets.count != 2 || targets[0].width != w || targets[0].height != h {
             guard makeTargets(device, width: w, height: h) else { return false }
         }
-        let size = CGSize(width: w, height: h)
         let scale = virtual?.scale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
 
         #if ASCIINE_ENERGY_BENCHMARK
@@ -716,10 +721,11 @@ public final class AsciineView: ScreenSaverView {
             session = nil
             projectedDisplay = nil
             projectedLayout = nil
-            if let street = scene as? BoulevardScene, street.time <= 6 * 3600 {
-                scene = BoulevardScene(
-                    reframing: street, cols: renderer.cols, rows: renderer.rows,
-                    cellAspect: renderer.cellAspect)
+            if let previous = scene as? IndependentScene, previous.time <= 6 * 3600,
+                let reframed = previous.reframed(
+                    cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
+            {
+                scene = reframed
             } else {
                 #if ASCIINE_ENERGY_BENCHMARK
                 let seed = benchmarkReef.map { UInt64($0.seed) } ?? UInt64.random(in: 1...UInt64.max >> 1)
@@ -728,10 +734,8 @@ public final class AsciineView: ScreenSaverView {
                 #endif
                 scene = sceneChoice.make(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed)
+                    seed: seed, options: sceneOptions)
             }
-            (scene as? BoulevardScene)?.rainMode = Settings.oceanRain
-            (scene as? BoulevardScene)?.clock = BoulevardClock(argument: Settings.oceanTime) ?? .local
         }
         guard let scene = scene else { return false }
 
