@@ -20,12 +20,12 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: fps-snapshot check-fps check-spheres check-ocean-drive
+.PHONY: fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
 
-ci: lint format unused check check-benchmark check-visual check-spheres check-ocean-drive
+ci: lint format unused check check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
 
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
@@ -161,6 +161,9 @@ fps-snapshot check-fps:
 
 check-ocean-drive: build/asciine-render
 	build/asciine-render --scene ocean-drive --compare
+
+check-snapshot-inspect: build/asciine-render
+	python3 Tests/cli/snapshot_inspect.py
 
 check-spheres: build/asciine-render
 	build/asciine-render --scene spheres --compare

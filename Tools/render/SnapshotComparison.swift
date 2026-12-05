@@ -98,29 +98,7 @@ private func compareStage(
 }
 
 func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Bool {
-    func manifest(_ directory: URL) throws -> SnapshotManifest {
-        let data = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
-        let value = try JSONDecoder().decode(SnapshotManifest.self, from: data)
-        let inputs = value.frames.map(\.input)
-        guard value.format == 1, !inputs.isEmpty, Set(inputs.map(\.name)).count == inputs.count,
-            inputs.allSatisfy({ input in
-                [input.width, input.height, input.cols, input.rows].allSatisfy { (1...8192).contains($0) }
-                    && input.name.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
-            }), value.frames.allSatisfy({ $0.camera.count == 16 })
-        else {
-            throw snapshotError("Invalid snapshot manifest at \(directory.path).")
-        }
-        return value
-    }
-
-    func stages(_ directory: URL, _ name: String, expected: Int) throws -> Data {
-        let url = directory.appendingPathComponent(name + ".stages.zlib")
-        let raw = try (Data(contentsOf: url) as NSData).decompressed(using: .zlib)
-        guard raw.count == expected else { throw snapshotError("Unexpected stage data size at \(url.path).") }
-        return raw as Data
-    }
-
-    let ref = try manifest(reference), cand = try manifest(candidate)
+    let ref = try readSnapshotManifest(reference), cand = try readSnapshotManifest(candidate)
     // A release reference can still include the two retired fixtures.
     let referenceFrames =
         cand.frames.allSatisfy { $0.input.preset == "blue" }
@@ -136,8 +114,8 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
             let (width, height) = stage.dimensions(input)
             return total + width * height * stage.bytesPerSample
         }
-        let a = try stages(reference, input.name, expected: size)
-        let b = try stages(candidate, input.name, expected: size)
+        let a = try readSnapshotStages(reference, input.name, expected: size)
+        let b = try readSnapshotStages(candidate, input.name, expected: size)
         let comparisons = try a.withUnsafeBytes { lhs in
             try b.withUnsafeBytes { rhs in
                 var offset = 0

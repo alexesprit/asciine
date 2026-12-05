@@ -36,6 +36,18 @@ Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. T
 
 A single sample beyond its limit fails that stage. The JSON includes sample counts, changed counts, over-limit counts, mean absolute delta and maximum absolute delta. The reference was captured on Apple M5 Pro with macOS 26.6.2 and Apple Swift 6.4. Keep the Metal device, macOS and toolchain pinned for routine checks. GPU rasterization and system font rendering can vary across environments. For a second environment, save and review a separate reference and set `VISUAL_REFERENCE` to its path.
 
+## Inspect an object in a saved frame
+
+To inspect the nearest palm in an Ocean Drive capture, select its backend, tick and numeric owner ID.
+
+```sh
+build/asciine-render snapshot inspect build/ocean-snapshots --backend gpu --tick 90 --owner 30 --out build/palm-inspection
+```
+
+Open `inspection.png` to see the saved composite on the left and the selected owner's visible cells in white on the right. The command prints and saves `summary.txt` with the visible cell count, lighting range and median for shaded cells, mean and most frequent resolved RGB colors, and glyph counts. A fully occluded or absent owner has zero visible cells. Background cells are excluded even when selecting owner 0.
+
+Inspection reads existing format-1 stage data offline. Use `--preset NAME` if a historical capture contains several presets at the same tick. The output directory must be new. Omitting `--out` creates `BACKEND-PRESET-TICK-owner-ID` in the current working directory.
+
 ## Snapshot storage
 
 The local release baseline lives in the Git-ignored `Tests/visual/reference/` directory and survives `make clean`. Its manifest records source revision, host, fixture inputs and camera parameters. Each frame has a visible PNG and a row-major stage file compressed as raw DEFLATE (Apple Compression zlib format). The stage file contains coverage (U8), owner (U8 material and little-endian U16 object ID), eye depth (Float32), lighting (Float32), material parameters (three Float32 values), glyph index (U8), cell RGB, glow RGBA, and final BGRA. Float32 values are little-endian. Empty depth and attributes are stored as zero. Lighting is stored for shaded geometry, and material attributes store the direct RGB value for unshaded geometry.

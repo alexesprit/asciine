@@ -45,7 +45,33 @@ func writeSnapshotJSON<T: Encodable>(_ value: T, to url: URL) throws {
     try encoder.encode(value).write(to: url, options: .atomic)
 }
 
+func readSnapshotManifest(_ directory: URL) throws -> SnapshotManifest {
+    let data = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+    let value = try JSONDecoder().decode(SnapshotManifest.self, from: data)
+    let inputs = value.frames.map(\.input)
+    guard value.format == 1, !inputs.isEmpty, Set(inputs.map(\.name)).count == inputs.count,
+        inputs.allSatisfy({ input in
+            [input.width, input.height, input.cols, input.rows].allSatisfy { (1...8192).contains($0) }
+                && input.name.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+        }), value.frames.allSatisfy({ $0.camera.count == 16 })
+    else {
+        throw snapshotError("Invalid snapshot manifest at \(directory.path).")
+    }
+    return value
+}
+
+func readSnapshotStages(_ directory: URL, _ name: String, expected: Int) throws -> Data {
+    let url = directory.appendingPathComponent(name + ".stages.zlib")
+    let raw = try (Data(contentsOf: url) as NSData).decompressed(using: .zlib)
+    guard raw.count == expected else { throw snapshotError("Unexpected stage data size at \(url.path).") }
+    return raw as Data
+}
+
 func runSnapshots(_ args: [String]) throws -> Int32 {
+    if args.first == "inspect" {
+        try inspectSnapshot(Array(args.dropFirst()))
+        return 0
+    }
     if [3, 5].contains(args.count), args[0] == "capture" {
         guard args.count == 3 || args[3] == "--scene",
             let choice = SceneChoice(rawValue: args.count == 5 ? args[4] : "aquarium")
@@ -76,6 +102,7 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
         Usage
           asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres|ocean-drive]
           asciine-render snapshot compare REFERENCE CANDIDATE NEW_REPORT_DIRECTORY
+          \(snapshotInspectUsage)
         """)
 }
 
