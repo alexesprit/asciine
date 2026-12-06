@@ -104,3 +104,19 @@ struct WeatherTests {
         #expect(fast.wetness > established.wetness && fast.wind == established.wind)
     }
 }
+
+extension WeatherTests {
+    @Test func windIntegratesOneTickAndBirthHistoryRollsOver() {
+        var weather = OceanDriveWeather(seed: 7, mode: .on)
+        let before = weather.displacement
+        weather.advance(to: 1)
+        let expected = SIMD2<Double>(weather.wind) * Double(Float(1) / 60)
+        #expect(abs(weather.displacement.x - before.x - expected.x) < 1e-12)
+        #expect(abs(weather.displacement.y - before.y - expected.y) < 1e-12)
+        weather.advance(to: 149)
+        #expect(weather.births.map(\.tick) == [30, 60, 90, 120])
+        weather.advance(to: 150)
+        #expect(weather.births.map(\.tick) == [60, 90, 120, 150])
+        #expect(weather.births.last?.displacement == weather.displacement)
+    }
+}

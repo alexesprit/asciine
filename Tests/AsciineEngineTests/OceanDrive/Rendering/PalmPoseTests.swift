@@ -28,3 +28,26 @@ struct PalmPoseTests {
         guard positions(scene) == rest else { throw VerificationFailure("Calm wind changed rest geometry.") }
     }
 }
+
+extension PalmPoseTests {
+    @Test func trunkStaysOnItsHingeAndFrondsFollowTheCrown() throws {
+        let scene = OceanDriveScene(cols: 64, rows: 32, cellAspect: 2, seed: 7)
+        scene.advance(6)
+        var posed: [Int: V3] = [:]
+        scene.posePalms { index, surface in posed[index] = surface.position }
+        for palm in scene.geometry.palms {
+            let rest = scene.geometry.vertices
+            let trunk = palm.upperTrunk.lowerBound
+            let bottom = try #require(posed[trunk])
+            #expect(bottom == rest[trunk].position)
+            let crownShift = try #require(posed[trunk + 2]) - rest[trunk + 2].position
+            #expect(crownShift.y == 0)
+            #expect(simd_length(crownShift) > 0.001)
+            for frond in palm.fronds {
+                let leading = try #require(posed[frond.vertices.lowerBound])
+                let trailing = try #require(posed[frond.vertices.lowerBound + 3])
+                #expect(simd_distance((leading + trailing) / 2, palm.crown + crownShift) < 0.00001)
+            }
+        }
+    }
+}

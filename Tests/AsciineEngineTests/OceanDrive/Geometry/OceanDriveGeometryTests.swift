@@ -100,3 +100,28 @@ struct OceanDriveGeometryTests {
         }
     }
 }
+
+extension OceanDriveGeometryTests {
+    @Test(arguments: [false, true]) func streetTrianglesHaveFiniteAttributesAndConsistentWinding(traffic: Bool) throws {
+        let mesh = OceanDriveGeometry(seed: 7, traffic: traffic)
+        try #require(mesh.indices.count.isMultiple(of: 3))
+        try #require(mesh.indices.allSatisfy { mesh.vertices.indices.contains(Int($0)) })
+        for start in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let triangle = mesh.indices[start..<start + 3].map { mesh.vertices[Int($0)] }
+            let a = triangle[0], b = triangle[1], c = triangle[2]
+            let face = simd_cross(b.position - a.position, c.position - a.position)
+            try #require(simd_dot(face, a.normal) > 0, "triangle \(start / 3), tag \(a.tag)")
+            try #require(
+                triangle.allSatisfy {
+                    $0.tag == a.tag
+                        && [simd_length($0.position), simd_length($0.pigment), simd_length($0.normal)]
+                            .allSatisfy(\.isFinite)
+                })
+        }
+        for car in mesh.carMeshes {
+            try #require(mesh.indices.indices.contains(car.indices.lowerBound))
+            try #require(mesh.indices.indices.contains(car.indices.upperBound - 1))
+            #expect(mesh.indices[car.indices].allSatisfy { car.vertices.contains(Int($0)) })
+        }
+    }
+}
