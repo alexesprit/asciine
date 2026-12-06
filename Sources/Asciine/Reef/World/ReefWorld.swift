@@ -15,6 +15,7 @@ final class ReefWorld {
     let palette = Palette()
     let fish = Fish()
     let anemone: Anemone
+    private(set) var clam: ReefClam
     struct Snow { var p: V3; var ph: Float; var sp: Float; var drift: Float }
     struct Bubble { var p: V3; var v: Float; var ph: Float; var size: Float; var delay: Float }
     struct Coral { var segs: [(a: V3, b: V3)]; var tips: [V3]; var ph: Float; var tint: V3 }
@@ -37,6 +38,7 @@ final class ReefWorld {
         bounds = SwimBounds(
             halfW: min(visW * 0.5, 3.8), top: min(topY, 3.6), eye: eye,
             yLo: 0.30, zLo: -0.7, zHi: 1.1, home: rx, homeZ: anemone.rz)
+        clam = ReefClam(hinge: V3(min(visW * 0.265, rx + 0.27), 0.13, 0.48))
 
         for _ in 0..<Int(70 * max(visW, height) / 2.7) {
             snow.append(
@@ -100,6 +102,15 @@ final class ReefWorld {
         time += h
         fish.update(dt: h, t: time, rng: &rng, bounds: bounds)
         anemone.step(dt: h, t: time, fish: fish)
+        if clam.step(h, near: fish.pos + fish.F * (Fish.L * 0.35)) {
+            for i in 0..<3 {
+                let spread = Float(i - 1)
+                bubbles.append(
+                    Bubble(
+                        p: clam.mouth + V3(0.10 * spread, 0, 0), v: 0.42 + 0.05 * spread,
+                        ph: 2 * Float(i), size: 0.25 + 0.10 * Float(i), delay: 0.06 * Float(i)))
+            }
+        }
 
         for i in 0..<snow.count {
             var s = snow[i]

@@ -28,6 +28,29 @@ struct ReefWorldTests {
             batched.cam == individual.cam
         else { throw VerificationFailure("Offline Reef replay changed with step partition") }
     }
+
+    @Test func clamReactsOnceAndReopensAfterTheFishPasses() {
+        let scene = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let world = scene.world
+        world.fish.pos = world.clam.mouth
+        let before = world.bubbles.count
+        scene.advance(1 / 60)
+        #expect(world.bubbles.count == before + 3)
+        var clam = world.clam
+        var extraSnaps = 0
+        for _ in 0..<30 {
+            if clam.step(1 / 60, near: clam.mouth) { extraSnaps += 1 }
+        }
+        #expect(clam.opening == 0)
+        for _ in 0..<360 {
+            if clam.step(1 / 60, near: clam.mouth) { extraSnaps += 1 }
+        }
+        #expect(extraSnaps == 0)
+        #expect(clam.opening == 1)
+        let departed = clam.step(1 / 60, near: clam.mouth + V3(2, 0, 0))
+        let returned = clam.step(1 / 60, near: clam.mouth)
+        #expect(!departed && returned)
+    }
 }
 
 extension ReefWorldTests {

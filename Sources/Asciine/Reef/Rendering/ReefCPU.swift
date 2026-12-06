@@ -44,6 +44,10 @@ final class ReefCPU: SceneCPU {
         world.fish.draw(buf, cam, time: world.time)
         drawCorals(buf)
         drawParticles(buf)
+        ReefClamShape.draw(world.clam) { a, b, color in
+            let start = cam.project(a), end = cam.project(b)
+            buf.measureSubmission { buf.line(start, end, color) }
+        }
     }
 
     /// Where a point of a sea fan is now. It sways with the water and, like

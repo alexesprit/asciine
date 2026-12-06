@@ -42,7 +42,16 @@ final class ReefGPU: SceneGPU, GridFrame {
     let resolve: MTLComputePipelineState
     private let geometry: ReefGPUFrameGeometry
     private let statusCount: MTLBuffer
+    private let clamStrokes: MTLBuffer
     private(set) var scenePreparationTime: CFTimeInterval = 0
+
+    // Metal reads this as the Reef detail vertex shader's Detail struct.
+    private struct ClamStroke {
+        // periphery:ignore
+        let a, b, colorAndBias: SIMD4<Float>
+        // periphery:ignore
+        let tag: UInt32 = UInt32(Mat.direct)
+    }
 
     private var uniforms = ReefUniforms()
     var hudCounter: HUDCounter<MTLBuffer>? { (ReefScene.countLabel, statusCount) }
@@ -61,6 +70,9 @@ final class ReefGPU: SceneGPU, GridFrame {
         raster.setRenderPipelineState(detailPipeline)
         raster.setVertexBuffer(draws.details, offset: 0, index: 1)
         raster.drawPrimitives(type: .triangleStrip, indirectBuffer: draws.drawLayout, indirectBufferOffset: 0)
+        raster.setVertexBuffer(clamStrokes, offset: 0, index: 1)
+        raster.drawPrimitives(
+            type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: ReefClamShape.strokeCount)
     }
 
     init(device: MTLDevice, scene: ReefScene, library: MTLLibrary) throws {
@@ -71,16 +83,22 @@ final class ReefGPU: SceneGPU, GridFrame {
             MemoryLayout<ReefUniforms>.offset(of: \.camera) == 16,
             MemoryLayout<ReefUniforms>.offset(of: \.forward) == 144
         else { throw SetupError.incompatibleUniformLayout }
-        guard ReefGPUFrameGeometry.matchesShaderLayout else { throw SetupError.incompatibleGeometryLayout }
+        guard ReefGPUFrameGeometry.matchesShaderLayout, MemoryLayout<ClamStroke>.stride == 64,
+            MemoryLayout<ClamStroke>.offset(of: \.tag) == 48
+        else { throw SetupError.incompatibleGeometryLayout }
 
         pose = try library.computePipeline("reef_pose")
         generate = try library.computePipeline("reef_geometry")
         resolve = try library.computePipeline("reef_resolve")
         guard let geometry = ReefGPUFrameGeometry(device: device),
-            let statusCount = device.makeBuffer(length: 4, options: .storageModePrivate)
+            let statusCount = device.makeBuffer(length: 4, options: .storageModePrivate),
+            let clamStrokes = device.makeBuffer(
+                length: ReefClamShape.strokeCount * MemoryLayout<ClamStroke>.stride,
+                options: [.storageModeShared, .cpuCacheModeWriteCombined])
         else { throw SetupError.allocationFailed }
         self.geometry = geometry
         self.statusCount = statusCount
+        self.clamStrokes = clamStrokes
     }
 
     private enum SetupError: Error {
@@ -104,6 +122,12 @@ final class ReefGPU: SceneGPU, GridFrame {
         let uniformStart = cpuProfile != nil ? threadCPUTime() : 0
         let cam = scene.cam, palette = scene.world.palette
         func vector(_ v: V3, _ w: Float = 0) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, w) }
+        let strokes = clamStrokes.contents().bindMemory(to: ClamStroke.self, capacity: ReefClamShape.strokeCount)
+        var stroke = 0
+        ReefClamShape.draw(scene.world.clam) { a, b, color in
+            strokes[stroke] = ClamStroke(a: vector(a), b: vector(b), colorAndBias: vector(color))
+            stroke += 1
+        }
         uniforms = ReefUniforms(
             width: UInt32(scene.cols), height: UInt32(scene.rows), countStatus: collectStatus ? 1 : 0,
             camera: vector(cam.pos, cam.focal), grid: SIMD4(cam.cx, cam.cy, cam.aspect, scene.world.time),
