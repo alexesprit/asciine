@@ -11,7 +11,7 @@ settings="$home/Library/Application Support/io.github.alexesprit.asciine/setting
 mkdir -p "$(dirname "$settings")"
 smoke() {
     result=0
-    output=$(build/asciine-host "$saver" "$@") || result=$?
+    output=$(build/asciine-host "$saver" --require-backend "$backend" "$@") || result=$?
     printf '%s\n' "$output"
     test "$result" -eq 0
     case "$output" in

@@ -11,6 +11,7 @@ import ScreenSaver
 var path = "build/Asciine.saver"
 var frames = 0
 var fpsBackend: String?
+var requiredBackend: String?
 var layoutPath: String?
 var preview = false
 var options = false
@@ -22,6 +23,8 @@ while !args.isEmpty {
     switch a {
     case "--fps-trial":
         fpsBackend = args.isEmpty ? "" : args.removeFirst()
+    case "--require-backend":
+        requiredBackend = args.isEmpty ? "" : args.removeFirst()
     case "--frames": frames = Int(args.isEmpty ? "" : args.removeFirst()) ?? 0
     case "--preview":
         preview = true
@@ -122,13 +125,23 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     let shown = views.map { ($0.value(forKey: "framesDrawn") as? Int) ?? -1 }.min() ?? -1
     let waited = Date().timeIntervalSince(began)
     if shown >= frames || waited > 10 {
+        let agrees =
+            requiredBackend.map { expected in
+                views.allSatisfy { saver in
+                    saver.responds(to: NSSelectorFromString("renderedBackend"))
+                        && saver.value(forKey: "renderedBackend") as? String == expected
+                }
+            } ?? true
         views.forEach { $0.stopAnimation() }
+        if !agrees {
+            FileHandle.standardError.write(Data("Packaged view did not render the required backend.\n".utf8))
+        }
         let sheet = view.hasConfigureSheet && view.configureSheet != nil
         print(
             String(
                 format: "%d frames reached the layer in %.1f s; configure sheet: %@", shown, waited,
                 sheet ? "yes" : "no"))
-        exit(shown >= frames ? 0 : 1)
+        exit(shown >= frames && agrees ? 0 : 1)
     }
 }
 RunLoop.main.add(timer, forMode: .common)

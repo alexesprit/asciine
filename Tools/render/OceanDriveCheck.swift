@@ -45,7 +45,6 @@ func checkOceanDrive(device: MTLDevice) throws {
     }
 }
 
-/// Every trip must enter and leave behind the eye or the road crest.
 private func compareStreet(
     _ scene: OceanDriveScene, renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue
 )

@@ -10,7 +10,7 @@ ASCIINE_SRC  := Sources/Asciine
 SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
 CORE      := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
 SOURCES   := $(CORE) $(wildcard $(ASCIINE_SRC)/Host/*.swift)
-RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift Tests/AsciineMetalTests/Support/*.swift)
+RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift Tests/AsciineMetalTests/RenderToolSupport/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
 CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
@@ -33,7 +33,7 @@ ci: lint format unused test-all check-reef check-visual check-spheres check-ocea
 test:
 	$(SWIFT_TEST)
 
-test-all:
+test-all: shaders
 	$(MAKE) test
 	$(MAKE) test-metal
 	$(MAKE) test-host

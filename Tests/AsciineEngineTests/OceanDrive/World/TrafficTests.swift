@@ -19,9 +19,8 @@ struct TrafficTests {
     private func checkClearance(_ cars: [StreetCar], settings: TrafficSettings) throws {
         for lane in settings.lanes.indices {
             var leader: StreetCar?
-            var count = 0
-            for car in cars where car.lane == lane {
-                count += 1
+            let ordered = cars.filter { $0.lane == lane }.sorted { $0.distance > $1.distance }
+            for car in ordered {
                 if let leader {
                     let gap = leader.distance - leader.length - car.distance
                     let required = settings.clearance + settings.headway * car.speed
@@ -34,7 +33,7 @@ struct TrafficTests {
                 }
                 leader = car
             }
-            guard count <= settings.laneCapacity else { throw Failure("Lane population exceeded capacity.") }
+            guard ordered.count <= settings.laneCapacity else { throw Failure("Lane population exceeded capacity.") }
         }
     }
 
@@ -161,6 +160,7 @@ struct TrafficTests {
             let old = flow.cars
             flow.advance(to: tick)
             try checkClearance(flow.cars, settings: settings)
+            var newIDs = Set<UInt64>()
             for car in flow.cars {
                 let lane = settings.lanes[car.lane]
                 let x = lane.longitudinal(at: car.distance)
@@ -173,11 +173,11 @@ struct TrafficTests {
                         abs(dx) <= settings.desiredSpeeds.upperBound / Float(OceanDriveTraffic.hz) + 0.0001
                     else { throw Failure("Trip reversed, jumped or switched lanes.") }
                 } else {
-                    guard latestID.map({ $0 < car.id }) ?? true, x == lane.entry, car.distance == 0,
-                        settings.desiredSpeeds.contains(car.desiredSpeed),
+                    guard newIDs.insert(car.id).inserted, latestID.map({ $0 < car.id }) ?? true,
+                        x == lane.entry, car.distance == 0, settings.desiredSpeeds.contains(car.desiredSpeed),
+                        settings.vehicleLengths.indices.contains(car.appearance),
                         car.length == settings.vehicleLengths[car.appearance]
                     else { throw Failure("Reused ID, invalid appearance or misplaced arrival.") }
-                    latestID = car.id
                     arrivals += 1
                     speeds.insert(car.desiredSpeed)
                     styles.insert(car.appearance)
@@ -187,6 +187,7 @@ struct TrafficTests {
                     }
                 }
             }
+            if let newest = newIDs.max() { latestID = newest }
             for car in old where !flow.cars.contains(where: { $0.id == car.id }) {
                 let remaining = settings.lanes[car.lane].length - (car.distance - car.length)
                 guard remaining >= 0, remaining <= car.desiredSpeed / Float(OceanDriveTraffic.hz) + 0.0001 else {

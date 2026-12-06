@@ -72,15 +72,13 @@ private final class StreetClippingFixture: GridFrame {
         var zeros = SIMD4<Float>.zero
         var tint = SIMD4<Float>(1, 1, 1, 0)
         let faces = [Face(), Face()]
-        var car = Instance()
+        let cars = [Instance()]
         encoder.setRenderPipelineState(raster)
         encoder.setVertexBytes(&matrix, length: MemoryLayout.size(ofValue: matrix), index: 0)
         encoder.setVertexBytes(&zeros, length: 16, index: 2)
         faces.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }
         encoder.setVertexBuffer(unused, offset: 0, index: 4)
-        withUnsafeBytes(of: &car) {
-            encoder.setVertexBytes($0.baseAddress!, length: MemoryLayout<Instance>.stride, index: 5)
-        }
+        cars.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 5) }
         encoder.setVertexBytes(&zeros, length: 16, index: 6)
         encoder.setVertexBytes(&tint, length: 16, index: 7)
         encoder.setVertexBytes(&zeros, length: 16, index: 8)

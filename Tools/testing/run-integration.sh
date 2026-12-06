@@ -33,8 +33,13 @@ case "$suite" in
         bin=$(xcrun swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
         runner="$bin/$suite.xctest/Contents/MacOS"
         test -x "$runner/$suite" || { printf 'Missing SwiftPM test executable in %s\n' "$runner" >&2; exit 1; }
-        ln -sh "$shaders" "$runner/Shaders"
-        staged="$runner/Shaders"
+        destination="$runner/Shaders"
+        if [ -e "$destination" ] || [ -L "$destination" ]; then
+            printf 'Shader staging path is already occupied: %s\n' "$destination" >&2
+            exit 1
+        fi
+        ln -sh "$shaders" "$destination"
+        staged="$destination"
         export ASCIINE_RUN_METAL=1
         ;;
     AsciineHostTests)

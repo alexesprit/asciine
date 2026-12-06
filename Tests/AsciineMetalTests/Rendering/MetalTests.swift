@@ -255,7 +255,8 @@ extension MetalTests {
                 && [still.tags[i] >> 8, windy.tags[i] >> 8].contains { (30...34).contains($0) }
         }
         #expect(!palmChanges.isEmpty)
-        let pavementInterior = still.tags.indices.filter { still.tags[$0] == (1 << 8) | 2 && windy.tags[$0] >> 8 == 1 }
+        // The bottom five rows are beneath the palm crowns throughout this fixture.
+        let pavementInterior = still.tags.indices.suffix(renderer.cols * 5).filter { still.tags[$0] == (1 << 8) | 2 }
         try #require(!pavementInterior.isEmpty)
         #expect(pavementInterior.allSatisfy { windy.tags[$0] == still.tags[$0] })
 
@@ -266,7 +267,7 @@ extension MetalTests {
         #expect(streaks.allSatisfy { rain.tags[$0] == 0 || rain.tags[$0] & 255 == 2 })
     }
 
-    @Test func alternateSceneDensityAndBackendReleasesOldGridAndKeepsWorldRevision() throws {
+    @Test func alternateSceneDensityAndBackendReplacesGridAndKeepsWorldRevision() throws {
         let width = 320, height = 192
         let (renderer, target, queue) = try offscreen(width: width, height: height)
         let front = SpheresIndependentScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)

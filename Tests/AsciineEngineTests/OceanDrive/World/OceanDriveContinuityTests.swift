@@ -5,7 +5,11 @@ import Testing
 
 struct OceanDriveContinuityTests {
     @Test func reframePreservesActiveWeatherTrafficAndFutureClockSamples() throws {
-        var date = Date(timeIntervalSince1970: 43200)
+        let calendar = Calendar.autoupdatingCurrent
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let morning = calendar.startOfDay(for: day)
+        let noon = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day))
+        var date = morning
         let street = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 17, now: { date })
         street.configure(SceneOptions(rain: .on, clock: .local))
         street.advance(8)
@@ -15,7 +19,7 @@ struct OceanDriveContinuityTests {
         #expect(street.weather.hasDrops && street.weather.wetness > 0)
         expectSameState(street, resized)
         let sampledEnvironment = resized.environment
-        date.addTimeInterval(8 * 3600)
+        date = noon
         resized.advance(0)
         #expect(resized.environment == sampledEnvironment)
         for elapsed: Float in [0.125, 1, 5, 28] {

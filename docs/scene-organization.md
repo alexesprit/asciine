@@ -14,7 +14,7 @@ Use `<Scene>CPU` and `<Scene>GPU` for the types returned by the backend factorie
 
 Use `<Scene>World` for a distinct world when the implementation needs one. `ReefWorld` advances an independent aquarium. `SpheresWorld` publishes state to multiple viewports, and the independent Spheres view advances its own clock. Ocean Drive keeps time and coordinates its traffic and weather models in `OceanDriveScene`. Its immutable street mesh is `OceanDriveGeometry`.
 
-Create directories as components acquire those responsibilities. A small scene can keep its camera and backend factories in its entry point and its grid program declaration alongside the Metal sources. Split an entity's simulation from its drawing when they have separate consumers. For example, the headless traffic target compiles `StreetCar`, `TrafficSettings` and `OceanDriveTraffic`. Projection, trip tags and lamp intensity live together in `Rendering/VehiclePose.swift`.
+Create directories as components acquire those responsibilities. A small scene can keep its camera and backend factories in its entry point and its grid program declaration alongside the Metal sources. Split an entity's simulation from its drawing when they have separate consumers. For example, the headless traffic suite exercises `StreetCar`, `TrafficSettings` and `OceanDriveTraffic`. Projection, trip tags and lamp intensity live together in `Rendering/VehiclePose.swift`.
 
 Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
 

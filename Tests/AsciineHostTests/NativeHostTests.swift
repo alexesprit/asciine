@@ -39,13 +39,18 @@ struct NativeHostTests {
         #expect(text.contentsScale == 2)
     }
 
-    @Test func liveWorldStopsAdvancingWhenItsTimerOwnerIsReleased() throws {
+    @Test func releasingLiveWorldInvalidatesItsRunLoopTimer() throws {
         let rect = CGRect(x: 0, y: 0, width: 320, height: 240)
         let display = DisplayRegion(id: "test", frame: rect, pixels: rect.size, scale: 1, rotation: 0)
         let world = SpheresWorld(layout: try DisplayLayout([display]))
         var live: LiveWorld? = LiveWorld(world)
         weak var observed: LiveWorld?
         observed = live
+        // Observe the existing timer by type without exposing a mutable timer handle on LiveWorld.
+        let timers = Mirror(reflecting: try #require(live)).children.compactMap { $0.value as? Timer }
+        try #require(timers.count == 1)
+        let timer = try #require(timers.first)
+        #expect(timer.isValid)
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         while world.tick == 0 && ProcessInfo.processInfo.systemUptime < deadline {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
@@ -53,6 +58,7 @@ struct NativeHostTests {
         try #require(live != nil && world.tick > 0)
         live = nil
         #expect(observed == nil)
+        #expect(!timer.isValid)
         let stopped = world.tick
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
         #expect(world.tick == stopped)

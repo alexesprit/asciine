@@ -7,6 +7,8 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 ```
 
+The local Command Line Tools Swift 6.4 build passed a focused camera run but failed the full package build when it could not load `TestingMacros`. Use full Xcode for the complete suite.
+
 The SwiftPM package targets macOS 14 and uses Swift 5 language mode. The native saver still uses Swift 5 language mode and targets macOS 13 on arm64 and x86_64. Use the default SwiftPM driver and security settings. The build process needs writable access to its SwiftPM and compiler caches. Required integration runs need a process that can access a real Metal device, and host runs also need a logged-in WindowServer session.
 
 | Command | Coverage and requirements |

@@ -52,7 +52,7 @@ The model uses the project’s seeded RNG and has no graphics or host dependenci
 
 Reef and independent Spheres retain their six-hour simulation-time restart to limit loss of precision in their Float clocks. Ocean Drive uses Double elapsed seconds and integer weather and traffic ticks, so it can keep its running street across the six-hour boundary and viewport changes. Stateful live scenes discard elapsed time beyond six ticks per callback. Shared analytical Spheres evaluates its full scheduled tick directly. Capture advances explicitly and civil lighting samples local wall time independently on live resumption.
 
-Run `make check-traffic` for the headless simulation suite. It compiles the traffic model, the seeded math helpers and the test driver, and runs without a Metal device or display. The fixtures can supply explicit initial cars and close a lane to new arrivals. `make check-ocean-drive` separately checks render parity, lamp inputs and the visibility of entry and exit boundaries.
+Run `make check-traffic` for the headless simulation suite. It uses the SwiftPM engine target and runs without a Metal device or display. The fixtures can supply explicit initial cars and close a lane to new arrivals. `swift test --filter OceanDriveGeometryTests` checks graded lamp anchors and entry and exit visibility. `make check-ocean-drive` checks render parity and brake-light behavior.
 
 Use `ASCIINE_OCEAN_NO_TRAFFIC=1` when capturing a Phase 1 comparison. The seed still reproduces the same architecture and palms. At Normal density, nearer vehicles show separate wheels and lamps while distant vehicles resolve to a few cells. A moving camera would also require refreshing the CPU projection cache and checking the far depth bound. Fine roof and window details read best at Denser density.
 
@@ -89,7 +89,7 @@ The curtain uses four half-second birth samples. Each generation offsets its til
 
 The CPU visits candidate tiles. Metal reconstructs the same candidates inside the existing grid resolve using at most 64 bytes of birth samples per draw. Tile dimensions scale with grid height. Road markings and other geometry mask the curtain. Rain and pavement grain use view-local grid origins, so separately framed views can have seams. A future shared world can publish the same weather sample to multiple adapters.
 
-Run `make check-weather` for headless mode, persistence, replay, trajectory and resource-bound checks. `make check-ocean-drive` also checks resize continuity and compares rain glyphs and colors across CPU and Metal.
+Run `make check-weather` for headless mode, persistence, replay, trajectory and resource-bound checks. `swift test --filter OceanDriveContinuityTests` checks state preservation through resize. `make check-ocean-drive` compares rain glyphs and colors across CPU and Metal.
 
 ## Scene and backend responsibilities
 

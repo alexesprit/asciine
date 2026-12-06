@@ -67,6 +67,7 @@ public final class AsciineView: ScreenSaverView {
     private var dormant = false
     /// Successful layer updates (the test host reads this).
     @objc public private(set) dynamic var framesDrawn = 0
+    @objc var renderedBackend: String? { renderer?.backend.rawValue }
 
     // Views and render callbacks are confined to the AppKit main thread.
     private struct ProcessPerformance {
