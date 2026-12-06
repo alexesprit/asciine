@@ -14,7 +14,8 @@ struct OceanDriveGeometryTests {
         "Vehicles/SportsCar", "Vegetation/Palm",
         "Buildings/Hotel1", "Buildings/Hotel2", "Buildings/Hotel3", "Buildings/Hotel4",
         "Buildings/DecoTower", "Buildings/CornerCafe",
-        "Street/Road", "Street/Sidewalk", "Street/LaneMarkings", "Street/Promenade", "Buildings/Skyline",
+        "Street/Road", "Street/Sidewalk", "Street/LaneMarkings", "Street/Promenade", "Street/StreetLamp",
+        "Buildings/Skyline",
     ])
     func oceanDriveMeshIsPackaged(name: String) throws {
         let kind: OceanDriveTriangleAsset.Kind =
@@ -46,6 +47,34 @@ struct OceanDriveGeometryTests {
         #expect(slots[5].module.path == "Buildings/Hotel4" && slots[5].owner == 13)
         #expect(slots.allSatisfy { $0.owner < OceanDriveGeometry.firstCarOwner })
         #expect(Set(slots.map(\.owner)).count == slots.count)
+    }
+
+    @Test func palmRowsAndStreetLampsFollowCheckerboardLayout() throws {
+        let geometry = OceanDriveGeometry(seed: 7, traffic: false)
+        let stations: [Float] = [-21.5, -12.5, -3.5, 5.5, 14.5, 23.5, 32.5, 41.5, 50.5, 59.5]
+        for z: Float in [1.90, 13] {
+            let row = geometry.palms.filter { $0.crown.z == z }
+            #expect(row.count == stations.count)
+            for (palm, x) in zip(row, stations) {
+                #expect(abs(palm.crown.x - x - 0.48) < 0.001)
+            }
+        }
+
+        let asset = try OceanDriveGeometry.checkedAsset(OceanDriveStreetLamp.assetPath)
+        #expect(asset.mesh.triangles.count == 90)
+        let fixtures = geometry.streetLampMeshes
+        let lamps = fixtures.map(\.lamp)
+        #expect(lamps.filter { $0.base.z == 2 }.map(\.base.x) == [-8, 10, 28, 46])
+        #expect(lamps.filter { $0.base.z == 9.50 }.map(\.base.x) == [-17, 1, 19, 37, 55])
+        #expect(lamps.allSatisfy { $0.base.y == 0.18 && $0.yaw == ($0.base.z == 9.50 ? 180 : 0) })
+        for (index, fixture) in fixtures.enumerated() {
+            let triangles = geometry.mesh.triangles[fixture.triangles]
+            #expect(triangles.count == asset.mesh.triangles.count)
+            #expect(triangles.map(\.material) == asset.mesh.triangles.map(\.material))
+            #expect(triangles.map(\.lamp) == asset.mesh.triangles.map(\.lamp))
+            #expect(triangles.allSatisfy { $0.owner == 72 + UInt32(index) })
+            #expect(geometry.mesh.vertices[fixture.vertices].count == asset.mesh.vertices.count)
+        }
     }
 
     @Test func repeatedHotelSpillFollowsItsPlacement() throws {

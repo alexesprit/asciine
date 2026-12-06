@@ -37,8 +37,13 @@ struct OceanDriveSurface {
                 light = environment.neon
             }
         case .canopyLamp:
-            emissive = true
-            light = environment.streetLamps
+            if OceanDriveGeometry.isStreetLampOwner(sourceTag >> 8) && !environment.roadLampsOn {
+                resolvedTag = (resolvedTag & ~255) | UInt32(OceanDriveGeometry.Finish.glass.rawValue)
+                color *= OceanDriveStreetLamp.lensReflectance
+            } else {
+                emissive = true
+                light = environment.streetLamps
+            }
         case .window:
             if roomLit == false {
                 resolvedTag = (resolvedTag & ~255) | UInt32(OceanDriveGeometry.Finish.glass.rawValue)

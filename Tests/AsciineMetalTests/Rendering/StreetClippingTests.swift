@@ -93,7 +93,7 @@ extension MetalTests {
         }
 
         let trace = try scene.makeTraceInput(device: device)
-        let instance = try #require(trace.instances().first)
+        let instance = try #require(trace.instances().first { $0.id == car.id })
         let lenses = trace.meshes[instance.mesh].faces.map { trace.materials[Int($0.material + instance.materialBase)] }
         #expect(lenses.map(\.pigment) == [cool, pigment])
         #expect(lenses.map { $0.emission?.instanceGain } == [.primary, nil])

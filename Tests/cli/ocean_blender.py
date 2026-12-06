@@ -37,6 +37,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("blender")
     args = parser.parse_args()
+    scene = SCENES["ocean-drive"]
+    coupe = json.loads((scene.runtime / "Vehicles/Coupe.json").read_text())
+    palm = json.loads((scene.runtime / "Vegetation/Palm.json").read_text())
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         subprocess.run(
@@ -46,7 +49,8 @@ def main():
             check=True,
         )
         fixtures = (("Triangle", 1), ("ConcaveFlat", 3), ("Mixed", 6), ("Reordered", 6), ("Bevel", None),
-                    ("DecorativeVehicle", 241), ("AddedFrondTriangle", 115))
+                    ("DecorativeVehicle", len(coupe["triangles"]) + 1),
+                    ("AddedFrondTriangle", len(palm["triangles"]) + 1))
         for name, total in fixtures:
             path = root / f"{name}.json"
             mesh = json.loads(path.read_text())
@@ -69,7 +73,6 @@ def main():
                 assert all(mesh["vertices"][i]["deformationPart"] == 1 for i in mesh["triangles"][-1]["indices"])
             with tempfile.TemporaryDirectory(dir=root) as output:
                 assert_rendered(path, Path(output))
-        scene = SCENES["ocean-drive"]
         for asset in map(scene.output_for, scene.discover()):
             with tempfile.TemporaryDirectory(dir=root) as output:
                 assert_rendered(asset, Path(output))

@@ -31,6 +31,11 @@ struct PathTracingTests {
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.spotCount) == 112)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.toneCompression) == 116)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.exportedSpotlightCount) == 120)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.lightBins) == 124)
+        #expect(MemoryLayout<TraceAreaLight>.stride == 64)
+        #expect(MemoryLayout<TraceAreaLight>.offset(of: \.area) == 48)
+        #expect(MemoryLayout<TraceAreaLight>.offset(of: \.cumulative) == 60)
+        #expect(MemoryLayout<TraceFace>.offset(of: \.areaLightIndex) == 8)
         #expect(MemoryLayout<TraceSpotLight>.stride == 48)
     }
 }

@@ -136,11 +136,51 @@ func checkPathTrace() throws {
                 return error(boundary.rgb($0), expected * 0.631) < 0.0001
             }, "Spatial filtering preserves the instance/material boundary")
 
+    let rightPatch = instances[1]
+    let appearanceInstances = [
+        instances[0],
+        TraceInstance(
+            mesh: 1, tag: rightPatch.tag, materialBase: rightPatch.materialBase, translation: rightPatch.translation,
+            linear: rightPatch.linear, normal: rightPatch.normal, id: rightPatch.id),
+    ]
+    var reviseAppearance = false
+    let appearance = TraceAppearanceSource(initialRevision: 0) { revision in
+        guard reviseAppearance && revision == 0 else { return nil }
+        return TraceAppearance(revision: 1, faces: [TraceFace(material: 1), TraceFace()])
+    }
+    let appearanceInput = TraceScene(
+        meshes: [mesh, mesh], materials: materials, appearance: appearance,
+        instances: { appearanceInstances }, lighting: { light })
+    let boundedAppearance = try renderer.makePathTracer(
+        input: appearanceInput, settings: PathTracingSettings(denoise: .off, diagnostics: true, temporal: .bounded))
+    let progressiveAppearance = try renderer.makePathTracer(
+        input: appearanceInput, settings: PathTracingSettings(denoise: .off, accumulate: true, diagnostics: true))
+    for _ in 0..<2 {
+        _ = try draw(camera, using: boundedAppearance)
+        _ = try draw(camera, using: progressiveAppearance)
+    }
+    reviseAppearance = true
+    let revised = try draw(camera, using: boundedAppearance)
+    let diagnostics = try readTraceDiagnostics(boundedAppearance, device: device)
+    let progressiveRevised = try draw(camera, using: progressiveAppearance)
+    try traceCheck(
+        covered.allSatisfy { cell in
+            let changed = boundary.tag(cell) == 0x102
+            let age = diagnostics[9].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cell * 16, as: Float.self) }
+            let event = diagnostics[10].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cell * 4, as: UInt32.self) }
+            return revised.tag(cell) == boundary.tag(cell)
+                && event == (changed ? (5 | 2 << 8) : 0) && age == (changed ? 1 : 3)
+                && error(revised.rgb(cell), otherPigment * 0.631) < 0.0001
+        }, "An appearance revision rejects history only on changed primary surfaces")
+    try traceCheck(
+        covered.allSatisfy { error(progressiveRevised.rgb($0), otherPigment * 0.631) < 0.0001 },
+        "An appearance revision restarts progressive accumulation")
+
     input = TraceScene(
         meshes: [TraceMesh(vertices: vertices, indices: [0, 1, 99], faces: [TraceFace()])],
         materials: materials, instances: { instances }, lighting: { light })
     do {
-        _ = try TraceAcceleration(device: device, queue: queue, scene: input)
+        _ = try TraceAcceleration(device: device, queue: queue, scene: input, areaSampling: .stratified)
         throw offscreenFailure("Invalid mesh unexpectedly reached Metal.")
     } catch let error as NSError
         where error.localizedDescription == "Invalid path tracing geometry, instances or materials."
@@ -457,30 +497,43 @@ private func checkLiveOceanWindows(device: MTLDevice) throws {
         triangles: [
             .init(indices: SIMD3(0, 1, 2), material: .init(finish: .window, pigment: glass), owner: 10, windowKey: key)
         ])
+    var geometry = OceanDriveGeometry(mesh: mesh)
+    geometry.appendStreetLamps()
     let scene = OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7,
         lens: OceanDriveLens(eye: .zero, direction: V3(0, 0, -1)), trafficEnabled: false,
-        geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(evening))
+        geometry: geometry, clock: .fixed(evening))
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let input = try scene.makeTraceInput(device: device)
+    let lampEmitters = input.meshes.dropFirst().filter(\.samplesEmission)
+        .flatMap(\.faces).count { input.materials[Int($0.material)].emission != nil }
+    try traceCheck(lampEmitters > 0, "The window fixture includes street-lamp emitters")
     let tracer = try renderer.makePathTracer(
         input: input, settings: PathTracingSettings(denoise: .off, diagnostics: true))
     let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
-    func check(_ finish: OceanDriveGeometry.Finish, lights: Int) throws {
+    func check(_ finish: OceanDriveGeometry.Finish, lampsOn: Bool = true) throws {
         try waitForRaytrace(renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: pass, present: nil))
         let hit = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
         try traceCheck(hit.tag(center) == 10 << 8 | UInt32(finish.rawValue), "Live Ocean Drive window finish")
-        try traceCheck(tracer.areaLightCount == lights, "Live Ocean Drive window light sampling")
+        let expectedEmitters = (lampsOn ? lampEmitters : 0) + (finish == .window ? 1 : 0)
+        try traceCheck(tracer.areaLightCount == expectedEmitters, "Live Ocean Drive window and street-lamp sampling")
         try traceCheck(
-            tracer.acceleration.refits == 0 && tracer.acceleration.rebuilds == 0, "Window update preserves BVH")
+            tracer.acceleration.refits == 0 && tracer.acceleration.rebuilds == 0, "Lighting update preserves BVH")
     }
-    try check(.window, lights: 1)
+    try check(.window)
     scene.clock = .fixed(13_500)
-    try check(.glass, lights: 0)
+    try check(.glass)
     scene.clock = .fixed(evening)
-    try check(.window, lights: 1)
+    try check(.window)
     scene.advance(120)
-    try check(.glass, lights: 0)
+    try check(.glass)
+
+    scene.clock = .cycle
+    for (seconds, lampsOn) in [(Float(30), false), (60, true)] {
+        scene.advance(seconds)
+        let lit = scene.windowFrame.isLit(scene.windowIndex(for: key))
+        try check(lit ? .window : .glass, lampsOn: lampsOn)
+    }
 }
 
 private func checkProductionSpheres(device: MTLDevice, queue: MTLCommandQueue) throws {
@@ -609,7 +662,7 @@ private func traceFixturePass(_ size: CGSize, device: MTLDevice) throws -> MTLRe
 
 private func checkAreaLight(device: MTLDevice) throws {
     let settings = PathTracingSettings(
-        denoise: .off, sampling: RaytraceSampling(samples: 64), accumulate: true, diagnostics: true)
+        denoise: .off, sampling: RaytraceSampling(samples: 64, bounces: 1), accumulate: true, diagnostics: true)
     let size = CGSize(width: 165, height: 110)
     let grid = GridMetrics(pixels: size, cellWidth: 5)
     let pass = try traceFixturePass(size, device: device)
@@ -618,11 +671,17 @@ private func checkAreaLight(device: MTLDevice) throws {
         pos: V3(0, 1, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
         focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2)
     let corners = [V3(-0.6, 2, -0.6), V3(0.6, 2, -0.6), V3(-0.6, 2, 0.6)]
-    let points = [V3(-2, 0, -2), V3(-2, 0, 4), V3(4, 0, -2)] + corners
+    let smaller = [V3(0.65, 2, -0.6), V3(1.25, 2, -0.6), V3(0.65, 2, 0.6)]
+    let smallest = [V3(-1.3, 2, -0.45), V3(-0.7, 2, -0.45), V3(-1.3, 2, 0.35)]
+    let points = [V3(-2, 0, -2), V3(-2, 0, 4), V3(4, 0, -2)] + corners + smaller + smallest
     let vertices = points.enumerated().map { TraceVertex(position: $1, normal: V3(0, $0 < 3 ? 1 : -1, 0)) }
     let mesh = TraceMesh(
-        vertices: vertices, indices: [0, 1, 2, 3, 4, 5],
-        faces: [TraceFace(tag: 0x102), TraceFace(tag: 0x202, material: 1, sampledEmitter: 1)])
+        vertices: vertices, indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        faces: [
+            TraceFace(tag: 0x102), TraceFace(tag: 0x202, material: 1),
+            TraceFace(tag: 0x302, material: 2),
+            TraceFace(tag: 0x402, material: 3),
+        ], samplesEmission: true)
     let instance = TraceInstance(
         mesh: 0, tag: 0, materialBase: 0, translation: .zero,
         linear: matrix_identity_float3x3, normal: matrix_identity_float3x3)
@@ -634,15 +693,17 @@ private func checkAreaLight(device: MTLDevice) throws {
         materials: [
             TraceMaterial(pigment: V3(repeating: 1)),
             TraceMaterial(pigment: V3(repeating: 1), emission: TraceEmission(channel: 4)),
+            TraceMaterial(pigment: V3(0, 1, 0), emission: TraceEmission(channel: 2)),
+            TraceMaterial(pigment: V3(0.25, 0.25, 1), emission: TraceEmission(channel: 3)),
         ],
-        areaLights: [TraceAreaLight(a: corners[0], b: corners[1], c: corners[2], cumulativeArea: 0.72, material: 1)],
         exportsSpotlightIrradiance: true, instances: { [instance] }, lighting: { light })
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(input: input, settings: settings)
     let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
-    func draw(_ active: PathTracer? = nil) throws {
+    func draw(_ active: PathTracer? = nil, samples: UInt32? = nil) throws {
         try waitForRaytrace(
-            renderer.drawTrace(active ?? tracer, camera: camera, style: scene.style, pass: pass, present: nil))
+            renderer.drawTrace(
+                active ?? tracer, camera: camera, style: scene.style, pass: pass, present: nil, samples: samples))
     }
     for _ in 0..<8 { try draw() }
     let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
@@ -654,8 +715,54 @@ private func checkAreaLight(device: MTLDevice) throws {
         result.tag(center) == 0x102 && (minResult...maxResult).contains(value),
         "Sampled area-light energy matches the diffuse geometric bounds")
 
+    func integral(_ triangle: [V3], glossy: Bool = false) -> Float {
+        let a = triangle[0], b = triangle[1], c = triangle[2]
+        let area = 0.5 * simd_length(simd_cross(b - a, c - a))
+        let height: Float = glossy ? 1.998 : 2
+        let exponent: Float = 2 / (0.38 * 0.38) - 2
+        var sum: Float = 0
+        for u in 0..<96 {
+            for v in 0..<96 {
+                let radius = sqrt((Float(u) + 0.5) / 96)
+                let target = simd_mix(a, simd_mix(b, c, V3(repeating: (Float(v) + 0.5) / 96)), V3(repeating: radius))
+                let d2 = target.x * target.x + height * height + target.z * target.z
+                let cosOut = height / sqrt(d2)
+                let scatter =
+                    glossy ? (0.965 / .pi + 0.035 * (exponent + 1) * pow(cosOut, exponent) / (2 * .pi)) : (1 / .pi)
+                sum += scatter * cosOut * cosOut / d2
+            }
+        }
+        return sum * area / (96 * 96)
+    }
+    light.emissionScale = SIMD4(0, 10, 4, 1)
+    let expected =
+        V3(repeating: integral(corners)) + V3(0, 10 * integral(smaller), 0) + V3(1, 1, 4) * integral(smallest)
+    let reordered = TraceScene(
+        meshes: [
+            TraceMesh(
+                vertices: vertices, indices: [0, 1, 2, 9, 10, 11, 6, 7, 8, 3, 4, 5],
+                faces: [mesh.faces[0], mesh.faces[3], mesh.faces[2], mesh.faces[1]], samplesEmission: true)
+        ],
+        materials: input.materials, instances: input.instances, lighting: input.lighting)
+    var pooledSettings = settings
+    pooledSettings.areaSampling = .area
+    let areaTracer = try renderer.makePathTracer(input: reordered, settings: pooledSettings)
+    let reorderedTracer = try renderer.makePathTracer(input: reordered, settings: settings)
+    for (path, samples, batches): (PathTracer, UInt32, Int) in [
+        (tracer, 4, 1024), (areaTracer, 64, 512), (reorderedTracer, 1, 4096),
+    ] {
+        path.resetHistory()
+        for _ in 0..<batches { try draw(path, samples: samples) }
+        let measured = try TraceFixtureReadback(readTraceDiagnostics(path, device: device)).rgb(center)
+        try traceCheck(
+            simd_length(measured - expected) < 0.007,
+            "Area-light energy agrees with quadrature at batch size \(samples) (\(measured) vs \(expected))")
+    }
+    light.emissionScale = SIMD4(0, 0, 0, 1)
+
     // Replay the same two sample batches with compression enabled only for the last resolve.
     light.emissionScale.w = 10
+    tracer.resetHistory()
     try draw()
     try draw()
     let linear = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
@@ -759,6 +866,31 @@ private func checkAreaLight(device: MTLDevice) throws {
     try traceCheck(
         temporalShadow.event == (8 | 2 << 8) && temporalShadow.radiance.x < 0.001 && temporalShadow.radiance.z > 0.3,
         "A moving shadow rejects old RGB lighting on the first changed frame")
+
+    light.spotLights = []
+    light.emissionScale.w = 1
+    light.gloss = TraceGloss(coverage: 1, roughness: 0.38, dryRoughness: 0.38)
+    var glossyMaterials = input.materials
+    glossyMaterials[0].reflection = .variableGloss
+    let glossyInput = TraceScene(
+        meshes: [mesh], materials: glossyMaterials, instances: input.instances, lighting: input.lighting)
+    let glossyTracer = try renderer.makePathTracer(input: glossyInput, settings: settings)
+    for _ in 0..<128 { try draw(glossyTracer) }
+    let glossy = try TraceFixtureReadback(readTraceDiagnostics(glossyTracer, device: device)).rgb(center)
+    let expectedGlossy = integral(corners, glossy: true)
+    try traceCheck(
+        simd_length(glossy - V3(repeating: expectedGlossy)) < 0.004,
+        "MIS energy agrees with independent glossy quadrature (\(glossy) vs \(expectedGlossy))")
+
+    glossyMaterials[0].reflection = .mirror(1)
+    let mirrorInput = TraceScene(
+        meshes: [mesh], materials: glossyMaterials, instances: input.instances, lighting: input.lighting)
+    let mirror = try renderer.makePathTracer(input: mirrorInput, settings: settings)
+    var mirrorCamera = camera
+    mirrorCamera.pos.x = -0.2
+    try waitForRaytrace(renderer.drawTrace(mirror, camera: mirrorCamera, style: scene.style, pass: pass, present: nil))
+    let reflected = try TraceFixtureReadback(readTraceDiagnostics(mirror, device: device)).rgb(center)
+    try traceCheck(reflected == V3(repeating: 1), "MIS retains the full emission of a delta mirror hit")
 }
 
 private func checkTracedBrakes(device: MTLDevice) throws {

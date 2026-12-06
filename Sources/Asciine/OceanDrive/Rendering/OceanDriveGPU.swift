@@ -45,9 +45,14 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             let headlight = triangle.lamp?.isHeadlight == true
             let pigment = triangle.material.color()
             let facadeSpill = scene.geometry.facadeSpills[triangle.owner]
-            let paintOrRoom =
-                primitive < streetEnd
-                ? Float(scene.windowIndex(for: triangle.windowKey)) : triangle.material.paintFactor
+            let paintOrRoom: Float
+            if primitive >= streetEnd {
+                paintOrRoom = triangle.material.paintFactor
+            } else if triangle.lamp == .canopy && OceanDriveGeometry.isStreetLampOwner(triangle.owner) {
+                paintOrRoom = -1
+            } else {
+                paintOrRoom = Float(scene.windowIndex(for: triangle.windowKey))
+            }
             let surface = triangle.surface.map { source.surfaces[$0] }
             let i = triangle.indices
             let midpoint =
@@ -154,7 +159,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         let env = scene.environment
         var light = SIMD4(env.direction, env.ambient)
         var tint = SIMD4(env.tint, env.windows)
-        var emission = SIMD4(env.neon, env.vehicleLamps, env.streetLamps, 0)
+        let unlitLensReflectance = env.roadLampsOn ? 0 : OceanDriveStreetLamp.lensReflectance
+        var emission = SIMD4(env.neon, env.vehicleLamps, env.streetLamps, unlitLensReflectance)
         encoder.setVertexBytes(&light, length: MemoryLayout.size(ofValue: light), index: 6)
         encoder.setVertexBytes(&tint, length: MemoryLayout.size(ofValue: tint), index: 7)
         encoder.setVertexBytes(&emission, length: MemoryLayout.size(ofValue: emission), index: 8)
@@ -222,6 +228,6 @@ private struct RasterVertex {
     let tag: UInt32
     let part: Int32
     let twoSided, headlight: UInt16
-    /// Vehicle paint tint multiplier when `car.owner != 0`; window state index on street geometry.
+    /// Vehicle paint multiplier, street window state index, or -1 for a curb lamp lens.
     let paintOrRoom: Float
 }

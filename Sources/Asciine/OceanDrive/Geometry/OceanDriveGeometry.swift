@@ -14,6 +14,10 @@ struct OceanDriveGeometry {
         let radius: Float
         var paint = V3.zero
     }
+    struct StreetLampMesh {
+        let lamp: OceanDriveStreetLamp
+        let vertices, triangles: Range<Int>
+    }
     struct FacadeSpill {
         let anchor: SIMD2<Float>
         let pigment: V3
@@ -32,12 +36,16 @@ struct OceanDriveGeometry {
 
     static func roadHeight(at x: Float) -> Float { -max(0, x - crest) * downhillGrade }
 
-    static let firstCarOwner: UInt32 = 64
+    static let palmStations = (0..<10).map { -21.5 + Float($0) * 9 }
+    static let firstStreetLampOwner: UInt32 = 72
+    // The rain overlay and diagnostics use this boundary to distinguish vehicles from scenery.
+    static let firstCarOwner: UInt32 = 96
     private(set) var mesh = OceanDriveIndexedMesh()
     private(set) var palms: [PalmRig] = []
     private(set) var verticesByPalmPart: [[Int]] = []
     private(set) var assetSources: [String: URL] = [:]
     private(set) var carMeshes: [CarMesh] = []
+    private(set) var streetLampMeshes: [StreetLampMesh] = []
     private(set) var facadeSpills: [UInt32: FacadeSpill] = [:]
     private var owner: UInt32 = 1
     private var palmPartCount = 0
@@ -64,12 +72,24 @@ struct OceanDriveGeometry {
     private static let skylineTowerCount = 8
     private static let centralTowerOwners = Array(UInt32(50)...57)
     private static let palmAsset = bundledAsset(palmPath)
+    private static let streetLampAsset = bundledAsset(OceanDriveStreetLamp.assetPath)
     private static let streetPaths =
-        [roadPath, sidewalkPath, laneMarkingsPath, promenadePath, skylinePath, palmPath]
+        [
+            roadPath, sidewalkPath, laneMarkingsPath, promenadePath, skylinePath, palmPath,
+            OceanDriveStreetLamp.assetPath,
+        ]
         + hotelPaths + modularBuildingPaths
 
     var streetTriangles: Range<Int> {
         0..<(carMeshes.lazy.map(\.triangles.lowerBound).min() ?? mesh.triangles.count)
+    }
+
+    var streetTrianglesBeforeLamps: Range<Int> {
+        0..<(streetLampMeshes.first?.triangles.lowerBound ?? streetTriangles.upperBound)
+    }
+
+    static func isStreetLampOwner(_ owner: UInt32) -> Bool {
+        (firstStreetLampOwner..<(firstStreetLampOwner + UInt32(palmStations.count - 1))).contains(owner)
     }
 
     func missingBundledAssets(traffic: Bool) -> [String] {
@@ -87,6 +107,7 @@ struct OceanDriveGeometry {
     }
 
     struct StreetModule {
+        // periphery:ignore - The modular layout test checks the intended asset path.
         let path: String
         let restX: Float
         let fallbackFloors: Int
@@ -164,15 +185,19 @@ struct OceanDriveGeometry {
                     tube: slot.module.fallbackTube, windowBaseIndex: &nextWindowIndex)
             }
         }
-        let palmPositions: [(x: Float, z: Float)] = [
-            (-3, 1.90), (5, 1.90), (17, 1.90), (26, 1.90), (11, 13.0),
-            (35, 1.90), (-21, 1.90), (-11, 1.90), (42, 1.90), (51, 1.90), (60, 1.90),
-            (20, 13.0), (29, 13.0),
-        ]
-        for (i, pos) in palmPositions.enumerated() {
-            owner = UInt32(30 + i)
-            palm(x: pos.x, z: pos.z, height: random.range(6.2, 7.8), phase: random.range(0, TAU))
+        let palmOwners = Array(UInt32(30)...42) + Array(64...70)
+        let palmRows: [(z: Float, ground: Float)] = [(1.90, 0.18), (13, 0.12)]
+        var palmRandom = random
+        for (station, x) in Self.palmStations.enumerated() {
+            for (index, row) in palmRows.enumerated() {
+                owner = palmOwners[station * palmRows.count + index]
+                palm(
+                    x: x, z: row.z, ground: row.ground,
+                    height: palmRandom.range(6.2, 7.8), phase: palmRandom.range(0, TAU))
+            }
         }
+        // Keep the skyline seed stream where the original thirteen palms left it.
+        for _ in 0..<26 { _ = random.next() }
         if let mesh = Self.skyline {
             // Keep central tower IDs and place the other copies in unused scenery slots.
             let placements: [(x: Float, owners: [UInt32])] = [
@@ -192,11 +217,30 @@ struct OceanDriveGeometry {
                 box(V3(x, 0, -11), V3(x + 3.3, height, -8), rgb(70, 73, 112))
             }
         }
+        appendStreetLamps()
         if traffic {
             owner = Self.firstCarOwner
             carMeshes = buildCarMeshes()
         }
         bindPalmVertices()
+    }
+
+    mutating func appendStreetLamps() {
+        precondition(streetLampMeshes.isEmpty && carMeshes.isEmpty)
+        guard let asset = Self.streetLampAsset else { return }
+        for (index, gap) in zip(Self.palmStations, Self.palmStations.dropFirst()).enumerated() {
+            let parkSide = index.isMultiple(of: 2)
+            let lamp = OceanDriveStreetLamp(
+                base: V3((gap.0 + gap.1) / 2, 0.18, parkSide ? 9.50 : 2.00),
+                intensity: 100, yaw: parkSide ? 180 : 0)
+            let vertex = mesh.vertices.count, triangle = mesh.triangles.count
+            mesh.append(lamp.placedMesh(asset.mesh), owner: Self.firstStreetLampOwner + UInt32(index))
+            streetLampMeshes.append(
+                .init(
+                    lamp: lamp, vertices: vertex..<mesh.vertices.count,
+                    triangles: triangle..<mesh.triangles.count))
+        }
+        record(asset)
     }
 
     private mutating func bindPalmVertices() {
@@ -238,6 +282,13 @@ struct OceanDriveGeometry {
             })
         {
             throw OceanDriveTriangleAsset.Invalid(url: asset.url, reason: "Skyline triangles must identify a tower 0–7")
+        }
+        if name == OceanDriveStreetLamp.assetPath {
+            let lenses = asset.mesh.triangles.filter { $0.material.finish == .canopyLamp }
+            guard !lenses.isEmpty, lenses.allSatisfy({ $0.lamp == .canopy }) else {
+                throw OceanDriveTriangleAsset.Invalid(
+                    url: asset.url, reason: "StreetLamp requires grouped canopy lenses")
+            }
         }
         return asset
     }
@@ -369,6 +420,8 @@ struct OceanDriveGeometry {
                 owner = UInt32(4 + index)
                 appendStreetMesh(promenade, offset: V3(x, 0, 0))
             }
+            owner = 27
+            appendStreetMesh(promenade, offset: V3(-24, 0, 0))
         }
     }
 
@@ -467,11 +520,11 @@ struct OceanDriveGeometry {
         box(point(0, 1.78, 1.05), point(9.4, 1.92, 1.09), tube, .canopyLamp, lamp: .canopy)
     }
 
-    private mutating func palm(x: Float, z: Float, height: Float, phase: Float) {
+    private mutating func palm(x: Float, z: Float, ground: Float, height: Float, phase: Float) {
+        let authoredBase: Float = 0.18
         if let asset = Self.palmAsset, let rig = asset.palm {
-            let base: Float = 0.18
-            let scale = (height - base) / (7 - base)
-            func trunk(_ p: V3) -> V3 { V3(x + p.x, base + (p.y - base) * scale, p.z + z) }
+            let scale = (height - authoredBase) / (7 - authoredBase)
+            func trunk(_ p: V3) -> V3 { V3(x + p.x, ground + (p.y - authoredBase) * scale, p.z + z) }
             let crown = trunk(rig.crown), hinge = trunk(rig.hinge)
             let sine = sin(phase), cosine = cos(phase)
             func turn(_ v: V3) -> V3 {
@@ -502,7 +555,10 @@ struct OceanDriveGeometry {
             palmPartCount += 1 + fronds.count
             record(asset)
         } else {
-            let rig = PalmMesh.append(x: x, z: z, height: height, phase: phase, firstPart: palmPartCount) {
+            let rig = PalmMesh.append(
+                x: x, z: z, ground: ground, height: height + ground - authoredBase, phase: phase,
+                firstPart: palmPartCount
+            ) {
                 quad($0, $1, $2, $3, $4, $5, deformationPart: $6)
             }
             palms.append(rig)

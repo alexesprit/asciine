@@ -302,13 +302,13 @@ extension MetalTests {
             scene.windIntensity = 0
             return scene
         }
-        func sample(_ scene: OceanDriveScene) throws -> (tags: [UInt32], cells: [UInt8]) {
+        func sample(_ scene: OceanDriveScene) throws -> (tags: [UInt32], cells: [UInt8], depth: [UInt32]) {
             renderer.selectBackend(.gpu)
             try complete(drawOffscreen(renderer, scene, into: target))
             let raster = try #require(renderer.rasterTextures)
             let grid = try #require(renderer.gridTextures)
-            let layers = try readOffscreen([raster.tags, grid.cells], queue: queue)
-            return (words(layers[0]), layers[1])
+            let layers = try readOffscreen([raster.tags, grid.cells, raster.depth], queue: queue)
+            return (words(layers[0]), layers[1], words(layers[2]))
         }
         let dry = street(rain: .off)
         let still = try sample(dry)
@@ -316,13 +316,22 @@ extension MetalTests {
         let windy = try sample(dry)
         let palmChanges = still.tags.indices.filter { i in
             still.tags[i] != windy.tags[i]
-                && [still.tags[i] >> 8, windy.tags[i] >> 8].contains { (30...34).contains($0) }
+                && [still.tags[i], windy.tags[i]].contains {
+                    UInt8(truncatingIfNeeded: $0) == OceanDriveGeometry.Finish.frond.rawValue
+                }
         }
         #expect(!palmChanges.isEmpty)
-        // The bottom five rows are beneath the palm crowns throughout this fixture.
-        let pavementInterior = still.tags.indices.suffix(renderer.cols * 5).filter { still.tags[$0] == (1 << 8) | 2 }
-        try #require(!pavementInterior.isEmpty)
-        #expect(pavementInterior.allSatisfy { windy.tags[$0] == still.tags[$0] })
+        let roadTag = UInt32(1 << 8) | UInt32(OceanDriveGeometry.Finish.paving.rawValue)
+        let pavement = still.tags.indices.filter { still.tags[$0] == roadTag }
+        // A foreground palm can cover the road as it bends. Check the depth wherever the road remains visible.
+        let visiblePavement = pavement.filter { windy.tags[$0] == roadTag }
+        try #require(!visiblePavement.isEmpty)
+        #expect(visiblePavement.allSatisfy { windy.depth[$0] == still.depth[$0] })
+        #expect(
+            pavement.allSatisfy {
+                let finish = OceanDriveGeometry.Finish(rawValue: UInt8(truncatingIfNeeded: windy.tags[$0]))
+                return windy.tags[$0] == roadTag || finish == .frond || finish == .bark
+            })
 
         let wet = street(rain: .on)
         let rain = try sample(wet)

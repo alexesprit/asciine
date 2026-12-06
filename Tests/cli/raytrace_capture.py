@@ -26,6 +26,79 @@ def words(folder, name):
     return list(struct.iter_unpack("<I", (folder / name).read_bytes()))
 
 
+def check_street_lamp(root):
+    common = ("--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-close",
+              "--ocean-time", "00:00", "--time", "8.6", "--wetness", "0",
+              "--denoise", "off", "--samples", "64", "--accumulate", "256")
+    off = capture(root, "lamp-off", *common)
+    explicit_off = capture(root, "lamp-explicit-off", *common, "--street-lamp", "off")
+    for name in ("tags.u32", "raw-attributes.f32", "cells.rgba8"):
+        assert (off / name).read_bytes() == (explicit_off / name).read_bytes(), name
+    zero = capture(root, "lamp-zero", *common, "--street-lamp", "area", "--street-lamp-intensity", "0")
+    lit = capture(root, "lamp-lit", *common, "--street-lamp", "area")
+    tags = words(zero, "tags.u32")
+    assert tags == words(lit, "tags.u32"), "Lamp intensity changed primary intersections"
+    assert not any(tag >> 8 == 60 for tag, in words(off, "tags.u32"))
+    dark_pixels, lit_pixels = [
+        list(struct.iter_unpack("<4f", (folder / "raw-attributes.f32").read_bytes()))
+        for folder in (zero, lit)
+    ]
+    for surface, threshold in ((0x102, 0.02), (0x3c0b, 10)):
+        assert any(
+            tag == surface and after[0] * after[3] - before[0] * before[3] > threshold
+            for (tag,), before, after in zip(tags, dark_pixels, lit_pixels)
+        ), f"Missing lamp radiance on surface {surface:#x}"
+    invalid = subprocess.run(
+        ["build/asciine-render", "raytrace", "--scene", "ocean-drive", "--mode", "raster",
+         "--street-lamp", "area"], capture_output=True, text=True,
+    )
+    assert invalid.returncode and "full Ocean Drive scene in RT4" in invalid.stderr
+
+
+def check_production_lighting(root):
+    common = ("--scene", "ocean-drive", "--mode", "rt4", "--production-lighting",
+              "--ocean-time", "00:00", "--seed", "7", "--samples", "4")
+    fixed = (*common, "--time", "7.25")
+    baseline = capture(root, "production-lighting", *fixed)
+    another_sample_seed = capture(root, "production-lighting-seed", *fixed, "--sample-seed", "17")
+    tags = words(baseline, "tags.u32")
+    park_lamps = set(range(72, 81, 2))
+    hotel_lamps = set(range(73, 81, 2))
+    owners = {tag >> 8 for tag, in tags}
+    assert park_lamps & owners and hotel_lamps & owners, "Both curb rows must be visible"
+    assert tags == words(another_sample_seed, "tags.u32"), "The sample seed must preserve the scene"
+    assert (baseline / "raw-attributes.f32").read_bytes() != (another_sample_seed / "raw-attributes.f32").read_bytes()
+
+    series = capture(root, "production-lighting-rain", *common, "--time", "1.17", "--rain-mode", "on",
+                     "--temporal", "bounded", "--sequence", "2")
+    rain = Path(f"{series}-0001")
+    tags = words(rain, "tags.u32")
+    glyphs = (rain / "cells.rgba8").read_bytes()[3::4]
+    assert (0, Outcome.ACCEPTED) in Capture(rain).events(), "Street-lit rain fixture did not reuse history"
+    owners = {tag >> 8 for tag, in tags}
+    assert park_lamps & owners and hotel_lamps & owners, "Both curb rows must remain visible in rain"
+    assert any(owner >= 96 for owner in owners), "The rain fixture must include traffic"
+    assert any(tag & 255 == 2 and glyph == ord("'") - 32 for (tag,), glyph in zip(tags, glyphs)), (
+        "Headlight splashes must remain visible with production area sampling"
+    )
+
+
+def check_progressive_sequence(root):
+    common = ("--mode", "rt4", "--samples", "4", "--sequence", "3", "--denoise", "off")
+    capture(root, "static", *common)
+    capture(root, "static-history", *common, "--progressive")
+    capture(root, "camera", *common, "--motion-stress", "camera", freeze=False)
+    capture(root, "camera-history", *common, "--motion-stress", "camera", "--progressive", freeze=False)
+
+    def raw(name, index):
+        return (root / f"{name}-{index:04}" / "raw-attributes.f32").read_bytes()
+
+    assert raw("static", 0) == raw("static-history", 0)
+    assert raw("static", 1) != raw("static-history", 1), "A fixed scene should retain its history"
+    for index in range(3):
+        assert raw("camera", index) == raw("camera-history", index), "Camera motion must invalidate radiance history"
+
+
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -103,7 +176,7 @@ def main():
         deform_capture = Capture(deform_frame)
         palm_events = [event for event, (tag,) in zip(
             deform_capture.events(), deform_capture.plane("tags.u32"), strict=True
-        ) if 30 <= tag >> 8 <= 34]
+        ) if tag & 255 == 9]
         assert (0, Outcome.ACCEPTED) in palm_events, "No animated palm cell reused the previous pose"
 
         common = ("--scene", "ocean-drive", "--require-assets", "--ocean-time", "12:00", "--time", "7.25")
@@ -146,13 +219,16 @@ def main():
         assert all(math.isfinite(value) and value >= 0
                    for rgba in struct.iter_unpack("<4f", (wet_overlay / "raw-attributes.f32").read_bytes())
                    for value in rgba), "Finite nonnegative raw radiance"
-    # This configuration changes BLAS geometry even though no vehicle transforms change.
+        check_street_lamp(root)
+        check_production_lighting(root)
+        check_progressive_sequence(root)
+    # Palms refit alongside the street and nine static curb lamps, with traffic disabled.
     soak = subprocess.check_output(
         ["build/asciine-render", "raytrace", "--scene", "ocean-drive", "--require-assets", "--mode", "rt2",
          "--size", "320x200", "--time", "28", "--rain-mode", "on", "--soak", "16"],
         env={**os.environ, "ASCIINE_OCEAN_NO_TRAFFIC": "1"}, text=True,
     )
-    assert "frame=16 instances=2 refits=16 rebuilds=0 mesh_refits=16" in soak, soak
+    assert "frame=16 instances=11 refits=16 rebuilds=0 mesh_refits=16" in soak, soak
     print("Deterministic Spheres and Ocean Drive CLI captures passed.")
 
 

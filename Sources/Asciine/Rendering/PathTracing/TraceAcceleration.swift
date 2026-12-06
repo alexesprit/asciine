@@ -54,8 +54,10 @@ final class TraceAcceleration {
     private var lastPose: SIMD4<Float>?
     private(set) var deformRefits = 0
     private let vertices, indices, geometry, materials: MTLBuffer
-    private var faces, areaLights: MTLBuffer
-    private(set) var areaLightCount: Int
+    private var faces: MTLBuffer
+    private(set) var areaLights: TraceAreaLights
+    private let areaSampling: PathTracingSettings.AreaSampling
+    private let emitterInstances: [Int: TraceInstance]
     private let primitives: [MTLAccelerationStructure]
     private let instances: MTLInstanceAccelerationStructureDescriptor
     private let transforms: MTLBuffer
@@ -63,7 +65,7 @@ final class TraceAcceleration {
     let structure: MTLAccelerationStructure
     let buildGPU, buildWall: Double
     private let fixedBytes: Int
-    var persistentBytes: Int { fixedBytes + faces.length + areaLights.length }
+    var persistentBytes: Int { fixedBytes + faces.length + areaLights.buffer.length }
     let buildScratchBytes: Int
     let triangleCount: Int
     var instanceCount: Int { current.count }
@@ -75,7 +77,11 @@ final class TraceAcceleration {
     private let offsets: [SIMD3<UInt32>]
     private var current: [TraceInstance]
 
-    init(device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene, keepPreviousVertices: Bool = false) throws {
+    init(
+        device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene,
+        areaSampling: PathTracingSettings.AreaSampling = .stratified,
+        keepPreviousVertices: Bool = false
+    ) throws {
         let start = CACurrentMediaTime()
         precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
         precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 96)
@@ -102,10 +108,22 @@ final class TraceAcceleration {
         let indices = try upload(scene.meshes.flatMap(\.indices))
         self.vertices = vertices
         self.indices = indices
-        faces = try upload(scene.meshes.flatMap(\.faces))
+        var emitterInstances: [Int: TraceInstance] = [:]
+        for instance in initial where scene.meshes[instance.mesh].samplesEmission {
+            guard instance.mesh != scene.deformation?.mesh, instance.linear.determinant > 0,
+                emitterInstances.updateValue(instance, forKey: instance.mesh) == nil
+            else { throw PathTracingError("Area emitters require a single static instance per registered mesh.") }
+        }
+        guard emitterInstances.count == scene.meshes.filter(\.samplesEmission).count
+        else { throw PathTracingError("Missing static area emitter instance.") }
+        self.emitterInstances = emitterInstances
+        self.areaSampling = areaSampling
+        var faceRecords = scene.meshes.flatMap(\.faces)
+        areaLights = try TraceAreaLights(
+            device: device, meshes: scene.meshes, materials: scene.materials, registered: emitterInstances,
+            sampling: areaSampling, faces: &faceRecords)
+        faces = try upload(faceRecords)
         materials = try upload(scene.materials.map(TraceMaterialUniforms.init))
-        areaLights = try Self.uploadLights(scene.areaLights, device: device)
-        areaLightCount = scene.areaLights.count
         var cursor = SIMD3<UInt32>.zero
         let offsets = scene.meshes.map { mesh in
             defer {
@@ -245,15 +263,10 @@ final class TraceAcceleration {
         return buffer
     }
 
-    private static func uploadLights(_ lights: [TraceAreaLight], device: MTLDevice) throws -> MTLBuffer {
-        try upload(
-            lights.isEmpty ? [TraceAreaLight(a: .zero, b: .zero, c: .zero, cumulativeArea: 0, material: 0)] : lights,
-            device: device)
-    }
-
-    func updateAppearance(_ appearance: TraceAppearance, instances next: [TraceInstance], device: MTLDevice) throws {
-        guard appearance.faces.count == triangleCount,
-            appearance.areaLights.allSatisfy({ $0.material < materialCount })
+    func updateAppearance(
+        _ appearance: TraceAppearance, instances next: [TraceInstance], scene: TraceScene, device: MTLDevice
+    ) throws {
+        guard appearance.faces.count == triangleCount
         else { throw PathTracingError("Invalid path tracing appearance update.") }
         var limits: [UInt32] = []
         var needsTag: [Bool] = []
@@ -268,11 +281,13 @@ final class TraceAcceleration {
             Self.valid(next, capacity: capacity, materialCount: materialCount, limits: limits, needsTag: needsTag)
         else { throw PathTracingError("Invalid path tracing appearance materials.") }
         // Older commands retain the buffers they encoded. Publish the replacement pair together.
-        let nextFaces = try Self.upload(appearance.faces, device: device)
-        let nextLights = try Self.uploadLights(appearance.areaLights, device: device)
+        var faceRecords = appearance.faces
+        let nextLights = try TraceAreaLights(
+            device: device, meshes: scene.meshes, materials: scene.materials, registered: emitterInstances,
+            sampling: areaSampling, faces: &faceRecords)
+        let nextFaces = try Self.upload(faceRecords, device: device)
         faces = nextFaces
         areaLights = nextLights
-        areaLightCount = appearance.areaLights.count
         meshMaterialLimits = limits
         needsInstanceTag = needsTag
     }
@@ -330,6 +345,12 @@ final class TraceAcceleration {
                 next, capacity: capacity, materialCount: materialCount, limits: meshMaterialLimits,
                 needsTag: needsInstanceTag)
         else { throw PathTracingError("Invalid path tracing instance update.") }
+        if !emitterInstances.isEmpty {
+            let registered = next.filter { emitterInstances[$0.mesh] != nil }
+            guard registered.count == emitterInstances.count,
+                registered.allSatisfy({ emitterInstances[$0.mesh] == $0 })
+            else { throw PathTracingError("Registered area emitter instances must remain static.") }
+        }
         let sameMembership = next.count == current.count && zip(next, current).allSatisfy { $0.sameMember(as: $1) }
         let moved =
             !sameMembership
@@ -378,7 +399,7 @@ final class TraceAcceleration {
     }
 
     func bindLights(_ encoder: MTLComputeCommandEncoder) {
-        encoder.setBuffer(areaLights, offset: 0, index: 10)
+        encoder.setBuffer(areaLights.buffer, offset: 0, index: 10)
     }
 
     func bindGeometry(_ encoder: MTLComputeCommandEncoder, index: Int) {

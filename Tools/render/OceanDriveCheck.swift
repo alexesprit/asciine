@@ -96,13 +96,11 @@ private func compareStreet(
     where !buf.mat.contains(finish.rawValue) {
         throw snapshotError("Missing street finish \(finish).")
     }
-    for id in UInt16(30)...34 {
-        let crown = buf.mat.indices.filter {
-            buf.oid[$0] == id && buf.mat[$0] == OceanDriveGeometry.Finish.frond.rawValue
-        }
-        guard crown.count >= 8, crown.contains(where: { buf.lum[$0] > 0.5 }) else {
-            throw snapshotError("Missing or unlit palm crown at time \(scene.time).")
-        }
+    let fronds = buf.mat.indices.filter { buf.mat[$0] == OceanDriveGeometry.Finish.frond.rawValue }
+    let crowns = Dictionary(grouping: fronds, by: { buf.oid[$0] })
+    let litCrowns = crowns.values.filter { $0.count >= 8 && $0.contains { buf.lum[$0] > 0.5 } }
+    guard litCrowns.count >= 5 else {
+        throw snapshotError("Expected five lit palm crowns at time \(scene.time), found \(litCrowns.count).")
     }
     guard buf.oid.contains(13), buf.oid.contains(10),
         zip(buf.oid.dropFirst(buf.count / 2), buf.mat.dropFirst(buf.count / 2)).contains(where: {
@@ -113,7 +111,8 @@ private func compareStreet(
     // Paint is 14 mm above the road and must win depth there on both adapters.
     for finish in [OceanDriveGeometry.Finish.paving, .paint] {
         var samples = 0
-        for i in (buf.count / 2)..<buf.count where buf.mat[i] == finish.rawValue {
+        let owner: UInt16 = finish == .paint ? 3 : 1
+        for i in (buf.count / 2)..<buf.count where buf.mat[i] == finish.rawValue && buf.oid[i] == owner {
             let row = Float(i / scene.cols) + 0.5
             let col = Float(i % scene.cols) + 0.5
             let ray =

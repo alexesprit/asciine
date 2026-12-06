@@ -21,6 +21,8 @@ Reprojection maps a rigid hit and its geometric normal into the previous
 instance pose. It selects a single nearby history cell that agrees on
 instance identity, material, depth, and normal within the previous viewport's
 screen support. Changing an instance's mesh or stable ID breaks correspondence.
+Face appearance updates retain bounded history on cells whose surface still
+matches. Progressive accumulation restarts when face appearance changes.
 
 For deformation, the scene adapter supplies the mesh pose and keeps topology
 and vertex indexing fixed for the life of the trace scene. The tracer
@@ -81,6 +83,9 @@ options. Use `--fresh-only` with bounded history to apply only fresh radiance
 while maintaining history with the same sample stream. Reference captures
 use `--reference-spp` with `--trace-seed` and `--denoise off`. For Ocean
 Drive, `--no-wind` holds the palms at rest while the rest of the scene advances.
+Use `raytrace --benchmark` for performance measurements of a single configuration
+or `Tools/raytrace/benchmark.sh` for the fixed raster and path tracing suite.
+Keep capture and measurement outputs under `build/`.
 
 ### Read the scores
 
@@ -137,7 +142,7 @@ Run the host check on a supported Mac with an awake display.
 For bitwise temporal-off parity, build a reference `asciine-render` in a
 separate checkout and keep its shaders and assets beside it. Use a reference
 that defaults to fresh sampling for `raytrace`, exports compatible
-diagnostic planes, and has matching Ocean Drive assets. The comparison
+diagnostic planes, and has matching Ocean Drive assets and fixture geometry. The comparison
 checks both unfiltered and adaptive resolve on the same machine.
 
 ```sh

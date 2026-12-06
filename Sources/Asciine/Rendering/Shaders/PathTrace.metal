@@ -11,6 +11,10 @@ constant bool freshOnly [[function_constant(8)]];
 constant bool temporalDiagnostics [[function_constant(9)]];
 constant uint deformingVertexBase [[function_constant(10)]];
 constant bool hasDeformationHistory = deformingVertexBase != 0xffffffffu;
+constant bool stratifyLights [[function_constant(11)]];
+constant bool multipleImportance [[function_constant(12)]];
+constant float secondaryRange = 64.0f;
+
 
 struct Sampling {
     uint samples, bounces, seed, firstSample, history;
@@ -36,7 +40,7 @@ struct Hit {
     float3 normal;
     float3 geometricNormal;
     float diffuse;
-    bool sampledEmitter;
+    uint areaLightIndex;
 };
 
 struct DeformingHit { uint primitive; float u, v; };
@@ -57,15 +61,20 @@ struct Lighting {
     uint spotCount;
     float toneCompression;
     uint exportedSpotlightCount;
+    uint lightBins;
 };
 
 static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 128, "Match the Swift trace uniforms");
+static_assert(__builtin_offsetof(Lighting, lightBins) == 124, "Match the Swift light CDF size");
 static_assert(__builtin_offsetof(Lighting, exportedSpotlightCount) == 120, "Match the Swift spotlight export count");
 
 struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
-struct AreaLight { float3 a, b, c; float cumulativeArea; uint material; };
+struct AreaLight { float3 a, b, c; float area; uint material; float gain; uint cumulative; };
+static_assert(sizeof(AreaLight) == 64 && __builtin_offsetof(AreaLight, cumulative) == 60,
+              "Match the Swift area light");
+constant uint randomLightPick = 0xffffffffu;
 
-struct Face { uint tag, material, sampledEmitter; };
+struct Face { uint tag, material, areaLightIndex; };
 struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; };
 static_assert(sizeof(Geometry) == 96, "Match the Swift trace geometry");
 struct Meshes {
@@ -107,7 +116,7 @@ static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, 
         }
         diffuse = abs(dot(normal, light));
     }
-    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.sampledEmitter != 0};
+    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.areaLightIndex};
 }
 
 static ray secondaryRay(float3 point, float3 normal, float3 direction) {
@@ -115,7 +124,7 @@ static ray secondaryRay(float3 point, float3 normal, float3 direction) {
     r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * 0.002f;
     r.direction = direction;
     r.min_distance = 0.0f;
-    r.max_distance = 64.0f;
+    r.max_distance = secondaryRange;
     return r;
 }
 
@@ -186,8 +195,12 @@ static float3 diffusePigment(Material m, constant Lighting &lighting) {
     return m.variableGloss ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
 }
 
-static float3 glossyDirection(float3 axis, float roughness, thread uint &state) {
-    float exponent = 2.0f / (roughness * roughness) - 2.0f;
+static float glossExponent(constant Lighting &lighting) {
+    float roughness = mix(lighting.dryRoughness, lighting.glossRoughness, lighting.glossCoverage);
+    return 2.0f / (roughness * roughness) - 2.0f;
+}
+
+static float3 glossyDirection(float3 axis, float exponent, thread uint &state) {
     float z = pow(random(state), 1.0f / (exponent + 1.0f));
     float radius = sqrt(max(0.0f, 1.0f - z * z));
     float theta = 2.0f * M_PI_F * random(state);
@@ -248,60 +261,132 @@ static float3 emission(Material material, constant Lighting &lighting, float2 in
     return material.instanceEmission ? emitted * instanceGains[material.instanceEmission - 1] : emitted;
 }
 
+static uint lightMass(const device AreaLight *lights, uint index) {
+    return lights[index].cumulative - (index ? lights[index - 1].cumulative : 0u);
+}
+
+static float emitterCosine(AreaLight light, Material emitter, float3 toward) {
+    float cosine = dot(normalize(cross(light.b - light.a, light.c - light.a)), -toward);
+    return emitter.twoSided ? abs(cosine) : cosine;
+}
+
+static float lightPDF(AreaLight light, uint mass, float distanceSquared, float lightCos, uint bins) {
+    return (float(mass) / float(bins)) * (distanceSquared / (light.area * lightCos));
+}
+
+// Both terms include the probability of choosing their lobe. An ideal mirror has no finite density.
+static float2 bsdfPDF(Material material, Hit hit, ray r, float3 toward, constant Lighting &lighting) {
+    float cosine = max(0.0f, dot(hit.normal, toward));
+    float reflection = reflectionProbability(material, hit, r, lighting);
+    float diffuse = (1.0f - reflection) * cosine / M_PI_F;
+    float glossy = 0.0f;
+    if (material.variableGloss && reflection > 0.0f && cosine > 0.0f) {
+        float alignment = dot(mirrorDirection(hit, r.direction), toward);
+        if (alignment > 0.0f) {
+            float exponent = glossExponent(lighting);
+            glossy = reflection * (exponent + 1.0f) * pow(alignment, exponent) / (2.0f * M_PI_F);
+        }
+    }
+    return float2(diffuse, glossy);
+}
+
+static float glossWeight(Hit hit, ray r, float3 toward) {
+    float cosIn = saturate(dot(-r.direction, hit.normal));
+    float cosOut = saturate(dot(toward, hit.normal));
+    return cosOut / max(0.000001f, max(cosIn, cosOut));
+}
+
 static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
-                          constant Lighting &lighting, thread uint &state, thread uint &shadowCount) {
-    if (!lighting.lightCount) return float3(0.0f);
-    float totalArea = meshes.lights[lighting.lightCount - 1].cumulativeArea;
-    float pick = random(state) * totalArea;
+                          constant Lighting &lighting, uint primaryPick, bool continues, thread uint &state,
+                          thread uint &shadowCount) {
+    if (!lighting.lightBins) return float3(0.0f);
+    uint pick = uint(random(state) * float(lighting.lightBins));
+    if (primaryPick != randomLightPick) pick = primaryPick;
     uint lo = 0, hi = lighting.lightCount - 1;
     while (lo < hi) {
         uint mid = (lo + hi) / 2;
-        if (pick < meshes.lights[mid].cumulativeArea) hi = mid;
+        if (pick < meshes.lights[mid].cumulative) hi = mid;
         else lo = mid + 1;
     }
     AreaLight light = meshes.lights[lo];
     float u = sqrt(random(state)), v = random(state);
     float3 target = mix(light.a, mix(light.b, light.c, v), u);
     float3 point = r.origin + r.direction * hit.distance;
-    float3 offset = target - point;
+    // Sample about the same offset origin as the BSDF ray so both PDFs use the same measure.
+    float3 origin = multipleImportance ? point + 0.002f * hit.geometricNormal : point;
+    float3 offset = target - origin;
     float distanceSquared = dot(offset, offset);
     if (distanceSquared < 0.000004f) return float3(0.0f);
     float3 direction = offset * rsqrt(distanceSquared);
     float surfaceCos = dot(hit.normal, direction);
-    float lightCos = dot(normalize(cross(light.b - light.a, light.c - light.a)), -direction);
+    Material emitter = meshes.materials[light.material];
+    float lightCos = emitterCosine(light, emitter, direction);
     if (surfaceCos <= 0.0f || lightCos <= 0.0f || dot(hit.geometricNormal, direction) <= 0.0f) return float3(0.0f);
     if (!visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount)) return float3(0.0f);
     Material material = meshes.materials[hit.material];
-    return emission(meshes.materials[light.material], lighting) * diffusePigment(material, lighting)
-        * (totalArea * surfaceCos * lightCos * (1.0f - reflectionProbability(material, hit, r, lighting)) / (M_PI_F * distanceSquared));
+    uint mass = lightMass(meshes.lights, lo);
+    float3 emitted = emission(emitter, lighting, float2(light.gain));
+    float3 pigment = diffusePigment(material, lighting);
+    if (multipleImportance) {
+        float pdf = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
+        if (continues && distanceSquared <= secondaryRange * secondaryRange) {
+            float2 bsdf = bsdfPDF(material, hit, r, direction, lighting);
+            float3 scatter = pigment * bsdf.x + bsdf.y * glossWeight(hit, r, direction);
+            return emitted * scatter / (pdf + bsdf.x + bsdf.y);
+        }
+        return emitted * pigment
+            * ((1.0f - reflectionProbability(material, hit, r, lighting)) * surfaceCos / (M_PI_F * pdf));
+    }
+    float inverseAreaPDF = light.area * float(lighting.lightBins) / float(mass);
+    return emitted * pigment
+        * (inverseAreaPDF * surfaceCos * lightCos * (1.0f - reflectionProbability(material, hit, r, lighting))
+           / (M_PI_F * distanceSquared));
+}
+
+static float emitterHitWeight(Hit hit, Hit previous, ray incoming, ray bounce, bool specular,
+                              constant Lighting &lighting, Meshes meshes) {
+    if (!lighting.lightBins || !hit.areaLightIndex) return 1.0f;
+    uint index = hit.areaLightIndex - 1;
+    uint mass = lightMass(meshes.lights, index);
+    if (!mass) return 1.0f;
+    if (!multipleImportance) return specular ? 1.0f : 0.0f;
+    Material receiver = meshes.materials[previous.material];
+    if (specular && !receiver.variableGloss) return 1.0f;
+    AreaLight light = meshes.lights[index];
+    float lightCos = emitterCosine(light, meshes.materials[light.material], bounce.direction);
+    float distanceSquared = hit.distance * hit.distance;
+    if (lightCos <= 0.0f || distanceSquared < 0.000004f) return 1.0f;
+    float lightDensity = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
+    float2 bsdf = bsdfPDF(receiver, previous, incoming, bounce.direction, lighting);
+    return (bsdf.x + bsdf.y) / (lightDensity + bsdf.x + bsdf.y);
 }
 
 static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
-                       constant Lighting &lighting, uint depth, thread uint &state,
+                       constant Lighting &lighting, uint primaryPick, uint depth, thread uint &state,
                        thread uint &pathCount, thread uint &shadowCount) {
     float3 total = float3(0.0f), throughput = float3(1.0f);
     for (uint bounce = 0; bounce < depth; ++bounce) {
-        total += throughput * sampleLight(hit, r, scene, meshes, lighting, state, shadowCount);
+        uint pick = bounce == 0 ? primaryPick : randomLightPick;
+        total += throughput * sampleLight(hit, r, scene, meshes, lighting, pick, true, state, shadowCount);
         float3 direction;
         Material material = meshes.materials[hit.material];
         bool specular = random(state) < reflectionProbability(material, hit, r, lighting);
         if (specular) {
             direction = mirrorDirection(hit, r.direction);
             if (material.variableGloss) {
-                float roughness = mix(lighting.dryRoughness, lighting.glossRoughness, lighting.glossCoverage);
-                direction = glossyDirection(direction, roughness, state);
+                direction = glossyDirection(direction, glossExponent(lighting), state);
                 // A cosine-power BRDF divided by max(cosIn, cosOut) stays reciprocal
                 // and keeps the sampled geometric weight at most one.
                 if (dot(direction, hit.geometricNormal) <= 0.0f) break;
-                float cosIn = saturate(dot(-r.direction, hit.normal));
-                float cosOut = saturate(dot(direction, hit.normal));
-                throughput *= cosOut / max(0.000001f, max(cosIn, cosOut));
+                throughput *= glossWeight(hit, r, direction);
             }
         } else {
             direction = cosineDirection(hit.normal, state);
             if (dot(direction, hit.geometricNormal) <= 0.0f) break;
             throughput *= diffusePigment(material, lighting);
         }
+        ray incoming = r;
+        Hit previous = hit;
         r = secondaryRay(r.origin + r.direction * hit.distance, hit.geometricNormal, direction);
         pathCount++;
         hit = surface(r, scene, meshes, lighting.direction);
@@ -311,14 +396,16 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         }
         if (dot(hit.geometricNormal, r.direction) >= 0.0f) break;
         material = meshes.materials[hit.material];
-        if (lighting.emissionTransport && material.emissionChannel && (specular || !hit.sampledEmitter)) {
-            total += throughput * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
+        if (lighting.emissionTransport && material.emissionChannel) {
+            float weight = emitterHitWeight(hit, previous, incoming, r, specular, lighting, meshes);
+            total += weight * throughput
+                * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
         }
         uint occluder = 0;
         float3 unusedIrradiance = 0.0f;
         total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount, 0, unusedIrradiance);
         if (bounce + 1 == depth)
-            total += throughput * sampleLight(hit, r, scene, meshes, lighting, state, shadowCount);
+            total += throughput * sampleLight(hit, r, scene, meshes, lighting, randomLightPick, false, state, shadowCount);
     }
     return total;
 }
@@ -332,7 +419,7 @@ struct TemporalFrame {
 static_assert(sizeof(TemporalFrame) == 48, "Match the host temporal input stride");
 constant float3 temporalLuma = float3(0.2126f, 0.7152f, 0.0722f);
 
-kernel void path_trace_v2(
+kernel void path_trace_v3(
     instance_acceleration_structure scene [[buffer(0)]],
     const device Vertex *vertices [[buffer(1)]], const device uint *indices [[buffer(2)]],
     const device Face *faces [[buffer(3)]], const device Geometry *instances [[buffer(4)]],
@@ -381,11 +468,16 @@ kernel void path_trace_v2(
         float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows,
                                 lighting.exportedSpotlightCount, exportedIrradiance);
         sun += emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
+        // A shared random rotation gives each point a uniform marginal while spreading the batch across the CDF.
+        uint shift = hash(cell ^ hash(sampling.seed + 0xc2b2ae35u) ^ hash(sampling.firstSample)) >> 8;
         float3 total = float3(0.0f);
         float secondMoment = 0.0f;
         for (uint sample = 0; sample < sampling.samples; ++sample) {
             uint rng = hash(cell ^ hash(sampling.seed) ^ hash(sampling.firstSample + sample));
-            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, sampling.bounces,
+            uint pick = randomLightPick;
+            if (lighting.lightBins && stratifyLights && sampling.samples > 1)
+                pick = (shift + sample * lighting.lightBins / sampling.samples) & (lighting.lightBins - 1u);
+            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, pick, sampling.bounces,
                                           rng, pathCount, pathShadows);
             total += sampleValue;
             if (usesTemporal) {
@@ -668,6 +760,7 @@ kernel void path_temporal_v2(
 constant bool stabilize [[function_constant(2)]];
 constant bool adaptStabilization [[function_constant(3)]];
 constant bool filterIndirect [[function_constant(4)]];
+constant bool suppressIsolated [[function_constant(13)]];
 
 static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
                          constant CameraRay &camera, constant float4x4 &priorView) {
@@ -690,7 +783,7 @@ struct GlyphHistory {
 };
 static_assert(sizeof(GlyphHistory) == 48, "Match the host glyph history stride");
 
-kernel void path_resolve_v2(
+kernel void path_resolve_v3(
     texture2d<float, access::write> cells [[texture(0)]],
     texture2d<float, access::write> glow [[texture(1)]],
     texture2d<float, access::write> attributes [[texture(2), function_constant(filterIndirect)]],
@@ -735,6 +828,10 @@ kernel void path_resolve_v2(
         blocker = uint(effects.read(p).x);
         float3 sum = 2.0f * center.rgb;
         float weightSum = 2.0f;
+        constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+        float3 neighborhood = float3(0.0f);
+        float neighborhoodWeight = 0.0f, brightestNeighbor = 0.0f;
+        uint neighbors = 0;
         for (int y = -1; y <= 1; y++) {
             for (int x = -1; x <= 1; x++) {
                 if (x == 0 && y == 0) continue;
@@ -746,9 +843,26 @@ kernel void path_resolve_v2(
                 if (abs(neighbor.w - surface.w) > 0.18f || dot(surface.xyz, neighbor.xyz) < 0.94f) continue;
                 float3 indirect = scatter.read(tap).rgb;
                 float3 delta = indirect - center.rgb;
-                float weight = (x != 0 && y != 0 ? 0.65f : 1.0f) / (1.0f + 4.0f * dot(delta, delta));
+                float spatial = x != 0 && y != 0 ? 0.65f : 1.0f;
+                float weight = spatial / (1.0f + 4.0f * dot(delta, delta));
+                if (suppressIsolated && !material.emissionChannel) {
+                    brightestNeighbor = max(brightestNeighbor, dot(indirect, luma));
+                    neighborhood += spatial * indirect;
+                    neighborhoodWeight += spatial;
+                    neighbors++;
+                }
                 sum += indirect * weight;
                 weightSum += weight;
+            }
+        }
+
+        if (suppressIsolated && neighbors >= 4) {
+            float centerLuma = dot(center.rgb, luma);
+            float limit = brightestNeighbor + max(0.08f, 1.5f * brightestNeighbor);
+            if (centerLuma > limit) {
+                // Compatible neighbors bound the center without its radiance controlling their weights.
+                sum = 2.0f * (limit / centerLuma) * center.rgb + neighborhood;
+                weightSum = 2.0f + neighborhoodWeight;
             }
         }
 

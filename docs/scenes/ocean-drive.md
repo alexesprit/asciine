@@ -17,14 +17,27 @@ make check-ocean-drive
 
 Palms bend in a light breeze. Repeating a capture with the same seed and simulation time reproduces the same pose. The parity check exercises fixed-seed mesh generation, near clipping, road depth, visible materials and per-cell CPU/GPU agreement.
 
+### Curb lamps
+
+The two palm rows line up across the road at 9 m intervals. Nine curb lamps alternate sides midway between adjacent palms in the indexed street mesh used by CPU rasterization, Metal rasterization, and path tracing. Each row has 18 m between lamps and is offset by 9 m from the opposite row. The lenses face the road. Edit [StreetLamp.blend](../../Sources/Asciine/OceanDrive/Assets/Sources/Street/StreetLamp.blend) and use the asset export workflow below to update the fixture.
+
+The curb lamps turn on at 18:00 and off at 06:00 on the Ocean Drive clock. During daylight the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--ocean-time` to `12:00` to check the daytime appearance.
+
+```sh
+build/asciine-render raytrace --scene ocean-drive --mode rt4 --production-lighting \
+  --window --ocean-time 00:00 --samples 4
+```
+
+The `raytrace` command uses the scene's curb fixtures by default. `--production-lighting` also selects the production night sky fill and rain overlay for RT4 captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
+
 ## Edit Ocean Drive models in Blender
 
-Open a `.blend` file in [Ocean Drive's asset sources](../Sources/Asciine/OceanDrive/Assets/Sources). Edit the mesh and save the source. The exporter reads triangles, quads, n-gons, evaluated modifiers and split normals. Use Blender 5.3.0 for byte-identical exports.
+Open a `.blend` file in [Ocean Drive's asset sources](../../Sources/Asciine/OceanDrive/Assets/Sources). Edit the mesh and save the source. The exporter reads triangles, quads, n-gons, evaluated modifiers and split normals. Use Blender 5.3.0 for byte-identical exports.
 
 Keep the Blender custom properties that identify the asset and its materials.
 
 - Set `asciine_kind` on the mesh object to `street`, `vehicle` or `palm`. Vehicles also need `asciine_front`, `asciine_rear` and `asciine_wheelbase`.
-- Set `asciine_finish` on each material. Constant Principled BSDF Base Color supplies the pigment unless `asciine_body_paint` selects the vehicle paint. Use `asciine_role` for scene-specific material roles and `asciine_lamp` for lamp groups. The [exporter](../Tools/blender/ocean_drive/exporter.py) lists the lamp group names.
+- Set `asciine_finish` on each material. Constant Principled BSDF Base Color supplies the pigment unless `asciine_body_paint` selects the vehicle paint. Use `asciine_role` for scene-specific material roles and `asciine_lamp` for lamp groups. The [exporter](../../Tools/blender/ocean_drive/exporter.py) lists the lamp group names.
 - In `Skyline.blend`, give each tower body a `tower-N` role, with tower IDs from 0 to 7. Give each window a `window-N` role and set its `asciine_window_tower` to the parent tower ID. The window number identifies a room within that tower.
 - Set `asciine_hinge`, `asciine_crown` and `asciine_upper_trunk` on the palm object. Assign `asciine_part` to moving-part materials. Frond materials also need `asciine_frond_axis` in Blender local coordinates and `asciine_frond_phase` in radians.
 - Set `asciine_flat_samples` on the mesh object to use polygon-wide lighting samples on flat faces. Smooth faces and custom normals retain their evaluated corner normals.

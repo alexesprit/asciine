@@ -63,7 +63,7 @@ struct LampReflections {
             }
         }
 
-        street = lamps(geometry.streetTriangles, vehicle: false)
+        street = lamps(geometry.streetTrianglesBeforeLamps, vehicle: false)
         cars = geometry.carMeshes.map { lamps($0.triangles, vehicle: true) }
     }
 

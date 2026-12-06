@@ -15,12 +15,16 @@ struct RaytraceOptions {
 
         var sphereStep: Float { self == .camera || self == .cut ? 0 : 1 }
 
-        func camera(_ base: Camera, frame: Int) -> Camera? {
+        func camera(_ base: Camera, frame: Int, orbit: Bool) -> Camera? {
             guard self != .fast else { return nil }
             let phase = Float(frame) * (2 * .pi / 78)
+            var camera = base
+            if !orbit {
+                camera.pos += 0.65 * sin(phase) * base.right
+                return camera
+            }
             let yaw = self == .cut ? (frame < 12 ? -0.6 : 0.6) : 0.46 * sin(phase)
             let target = V3(0, 0.8, 0)
-            var camera = base
             camera.pos = V3(base.pos.z * sin(yaw), base.pos.y + 0.30 * sin(2 * phase), base.pos.z * cos(yaw))
             camera.fwd = norm(target - camera.pos)
             camera.right = norm(simd_cross(camera.fwd, V3(0, 1, 0)))
@@ -55,6 +59,14 @@ struct RaytraceOptions {
     var emission = Emission.transport
     var wetness: Float?
     var eyeHeight: Float?
+    var streetLamp = OceanDriveStreetLamp()
+    var lampMode: OceanDriveTraceOptions.LampMode?
+    var productionLighting = false
+    var areaSampling = PathTracingSettings.AreaSampling.stratified
+    var multipleImportance = true
+    var suppressIsolated = true
+    var streetLampClose = false
+    var nightSkyFill: Float?
     var cpuPalms = false
     var wind = true
     var visibleRain = false
@@ -96,6 +108,7 @@ struct RaytraceOptions {
         var transportSampling = sampling
         transportSampling.seed = traceSeed ?? sampling.seed
         return PathTracingSettings(
+            areaSampling: areaSampling, multipleImportance: multipleImportance, suppressIsolated: suppressIsolated,
             pass: mode.pass, denoise: denoise, sampling: transportSampling,
             accumulate: progressive || accumulate != nil || referenceSamples != nil,
             diagnostics: diagnostics != nil, reflectionHistory: reflectionHistory, temporal: temporal,
@@ -105,7 +118,10 @@ struct RaytraceOptions {
     var oceanTraceOptions: OceanDriveTraceOptions {
         OceanDriveTraceOptions(
             emission: emission, roadGlyph: roadGlyph, pass: mode.pass, wetness: wetness, roughness: roughness,
-            cpuPalms: cpuPalms, wind: wind, frozen: frozen, visibleRain: visibleRain)
+            cpuPalms: cpuPalms, wind: wind, frozen: frozen && !productionLighting,
+            visibleRain: visibleRain || productionLighting,
+            lampDiagnostic: lampMode.map { .init(mode: $0, lamp: streetLamp) },
+            nightSkyFill: nightSkyFill ?? (productionLighting ? OceanDriveTraceOptions.productionNightSkyFill : 0))
     }
 
     var pixels: CGSize { CGSize(width: width, height: height) }
@@ -116,6 +132,7 @@ struct RaytraceOptions {
         var oceanOptions = false
         var denser = false
         var cellScaleArgument: String?
+        var lampOptions = false
         while let option = args.popFirst() {
             switch option {
             case "--cpu-palms": cpuPalms = true; oceanOptions = true
@@ -123,6 +140,8 @@ struct RaytraceOptions {
             case "--reflection-history": reflectionHistory = true; oceanOptions = true
             case "--fresh-only": freshOnly = true
             case "--visible-rain": visibleRain = true; oceanOptions = true
+            case "--production-lighting": productionLighting = true
+            case "--street-lamp-close": streetLampClose = true; lampOptions = true
             case "--denser": denser = true
             case "--freeze": frozen = true
             case "--progressive": progressive = true
@@ -141,6 +160,32 @@ struct RaytraceOptions {
                 case "--cell-scale":
                     guard cellScaleArgument == nil else { throw offscreenFailure("Repeated option --cell-scale.") }
                     cellScaleArgument = value
+                case "--firefly-filter":
+                    guard value == "on" || value == "off" else {
+                        throw offscreenFailure("Expected --firefly-filter on|off.")
+                    }
+                    suppressIsolated = value == "on"
+                    hasSamplingOptions = true
+                case "--mis":
+                    guard value == "on" || value == "off" else { throw offscreenFailure("Expected --mis on|off.") }
+                    multipleImportance = value == "on"
+                    hasSamplingOptions = true
+                case "--area-sampling":
+                    guard let mode = PathTracingSettings.AreaSampling(rawValue: value)
+                    else { throw offscreenFailure("Expected --area-sampling area|power|stratified.") }
+                    areaSampling = mode
+                    hasSamplingOptions = true
+                case "--street-lamp":
+                    guard let lampMode = OceanDriveTraceOptions.LampMode(rawValue: value)
+                    else {
+                        throw offscreenFailure("Expected --street-lamp off|dark|bsdf|area.")
+                    }
+                    self.lampMode = lampMode
+                    lampOptions = true
+                case "--street-lamp-base", "--street-lamp-height", "--street-lamp-intensity", "--street-lamp-color",
+                    "--street-lamp-size", "--street-lamp-orientation":
+                    try adjustStreetLamp(option, value: value)
+                    lampOptions = true
                 case "--asset":
                     asset = value
                 case "--scene":
@@ -166,6 +211,11 @@ struct RaytraceOptions {
                     }
                     roadGlyph = style
                     oceanOptions = true
+                case "--night-sky-fill":
+                    guard let fill = Float(value), (0...1).contains(fill) else {
+                        throw offscreenFailure("Expected --night-sky-fill in 0...1.")
+                    }
+                    nightSkyFill = fill
                 case "--eye-height":
                     guard let height = Float(value), (0.25...20).contains(height) else {
                         throw offscreenFailure("Expected --eye-height in 0.25...20 metres.")
@@ -229,7 +279,8 @@ struct RaytraceOptions {
                     self.time = time
                 case "--out": output = value
                 case "--diagnostics": diagnostics = value
-                case "--samples", "--bounces", "--seed", "--trace-seed", "--accumulate", "--reference-spp",
+                case "--samples", "--bounces", "--seed", "--trace-seed", "--sample-seed", "--accumulate",
+                    "--reference-spp",
                     "--sequence",
                     "--benchmark-frames":
                     let max: UInt32
@@ -241,7 +292,8 @@ struct RaytraceOptions {
                     case "--benchmark-frames": max = 10_000
                     default: max = .max
                     }
-                    let minimum: UInt32 = option == "--seed" || option == "--trace-seed" ? 0 : 1
+                    let minimum: UInt32 =
+                        option == "--seed" || option == "--trace-seed" || option == "--sample-seed" ? 0 : 1
                     guard let number = UInt32(value), (minimum...max).contains(number)
                     else { throw offscreenFailure("Invalid value for \(option): \(value).") }
                     switch option {
@@ -253,7 +305,7 @@ struct RaytraceOptions {
                         hasSamplingOptions = true
                     case "--seed":
                         sampling.seed = number
-                    case "--trace-seed":
+                    case "--trace-seed", "--sample-seed":
                         traceSeed = number
                         hasSamplingOptions = true
                     case "--accumulate": accumulate = number
@@ -289,6 +341,20 @@ struct RaytraceOptions {
         guard !oceanOptions || scene == .oceanDrive else {
             throw offscreenFailure("Ocean time and rain require --scene ocean-drive.")
         }
+        guard !lampOptions || (scene == .oceanDrive && mode == .rt4 && asset == nil) else {
+            throw offscreenFailure("Street lamp controls require the full Ocean Drive scene in RT4.")
+        }
+        if lampOptions, lampMode == nil { lampMode = .off }
+        guard !productionLighting || (scene == .oceanDrive && mode == .rt4 && asset == nil && !lampOptions) else {
+            throw offscreenFailure(
+                "--production-lighting requires the full Ocean Drive scene in RT4 without lamp overrides.")
+        }
+        guard nightSkyFill == nil || (scene == .oceanDrive && mode == .rt4) else {
+            throw offscreenFailure("--night-sky-fill requires Ocean Drive in RT4.")
+        }
+        guard !streetLampClose || eyeHeight == nil else {
+            throw offscreenFailure("--street-lamp-close sets its own eye height.")
+        }
         guard asset == nil || (scene == .oceanDrive && eyeHeight == nil) else {
             throw offscreenFailure("--asset requires Ocean Drive and uses its own camera framing.")
         }
@@ -320,8 +386,16 @@ struct RaytraceOptions {
             }
         }
         if motionStress != nil {
-            guard scene == .spheres, mode == .rt4, (sequence > 1 || benchmark), !frozen, !window, soak == nil else {
-                throw offscreenFailure("--motion-stress requires an advancing Spheres RT4 sequence or benchmark.")
+            let supportsSequence =
+                sequence > 1
+                && (scene == .spheres
+                    || (scene == .oceanDrive && (motionStress == .camera || motionStress == .combined)))
+            guard supportsSequence || (scene == .spheres && benchmark), mode == .rt4,
+                !frozen, !window, soak == nil
+            else {
+                throw offscreenFailure(
+                    "--motion-stress requires an advancing Ocean Drive or Spheres RT4 sequence, or a Spheres RT4 benchmark."
+                )
             }
         }
         if soak != nil {
@@ -330,8 +404,8 @@ struct RaytraceOptions {
             else { throw offscreenFailure("--soak requires an advancing offscreen Ocean Drive RT run.") }
         }
         if progressive {
-            guard frozen, window || benchmark else {
-                throw offscreenFailure("--progressive requires --freeze and --window or --benchmark.")
+            guard sequence > 1 || (frozen && (window || benchmark)) else {
+                throw offscreenFailure("--progressive requires a sequence or a frozen window or benchmark.")
             }
         }
         if sequence > 1 || accumulate != nil {
@@ -372,6 +446,33 @@ struct RaytraceOptions {
             throw offscreenFailure("--sequence-step requires an advancing sequence without --motion-stress.")
         }
     }
+
+    private mutating func adjustStreetLamp(_ option: String, value: String) throws {
+        let ranges: [ClosedRange<Float>]
+        switch option {
+        case "--street-lamp-base": ranges = [-24...68, -10...10, -12...18]
+        case "--street-lamp-height": ranges = [1...12]
+        case "--street-lamp-intensity": ranges = [0...1000]
+        case "--street-lamp-color": ranges = Array(repeating: 0...1, count: 3)
+        case "--street-lamp-size": ranges = [0.05...3, 0.05...3]
+        default: ranges = [-60...60, -180...180]
+        }
+        let parts = value.split(separator: ",", omittingEmptySubsequences: false)
+        let values = parts.compactMap { Float($0) }
+        guard parts.count == ranges.count, values.count == ranges.count,
+            zip(values, ranges).allSatisfy({ $1.contains($0) })
+        else { throw offscreenFailure("Invalid value for \(option): \(value). Expected \(ranges).") }
+        switch option {
+        case "--street-lamp-base": streetLamp.base = V3(values[0], values[1], values[2])
+        case "--street-lamp-height": streetLamp.height = values[0]
+        case "--street-lamp-intensity": streetLamp.intensity = values[0]
+        case "--street-lamp-color": streetLamp.color = V3(values[0], values[1], values[2])
+        case "--street-lamp-size": streetLamp.size = SIMD2(values[0], values[1])
+        default:
+            streetLamp.tilt = values[0]
+            streetLamp.yaw = values[1]
+        }
+    }
 }
 
 final class RaytraceExperiment {
@@ -404,9 +505,15 @@ final class RaytraceExperiment {
                 lens: inspected.lens, ground: options.rain != .off || (options.wetness ?? 0) > 0)
             ocean.configure(sceneOptions)
             scene = ocean
-        } else if let height = options.eyeHeight {
+        } else if options.streetLampClose || options.eyeHeight != nil {
             var lens = OceanDriveLens()
-            lens.eye.y = height
+            if options.streetLampClose {
+                let lamp = options.streetLamp
+                let eye = lamp.base + V3(-2.6, 2.1, 6.4)
+                let target = lamp.base + V3(0, lamp.height * 0.48, 0.8)
+                lens = OceanDriveLens(eye: eye, direction: target - eye, focalHeight: 0.9)
+            }
+            lens.eye.y = options.eyeHeight ?? lens.eye.y
             let ocean = OceanDriveScene(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
                 lens: lens, trafficEnabled: sceneOptions.trafficEnabled, clock: sceneOptions.clock)
@@ -456,12 +563,14 @@ final class RaytraceExperiment {
     func prepareFrame(_ options: RaytraceOptions, index frame: Int) -> Camera {
         if options.rainAt == frame, let ocean = scene as? OceanDriveScene { ocean.rainMode = .on }
         if frame > 0 && !options.frozen {
-            scene.advance(options.sequenceStep ?? options.motionStress?.sphereStep ?? 1 / 60)
+            let step = options.scene == .spheres ? options.motionStress?.sphereStep : nil
+            let interval = options.motionStress == .camera ? 0 : (options.sequenceStep ?? step ?? 1 / 60)
+            if interval > 0 { scene.advance(interval) }
         }
         if options.dayAt == frame, let ocean = scene as? OceanDriveScene {
             ocean.clock = .fixed(12 * 60 * 60)
         }
-        return options.motionStress?.camera(scene.cam, frame: frame) ?? scene.cam
+        return options.motionStress?.camera(scene.cam, frame: frame, orbit: options.scene == .spheres) ?? scene.cam
     }
 
     func selectGlyphStyle(_ style: GlyphStyle) throws {
@@ -539,14 +648,18 @@ func runRaytrace(_ arguments: [String]) throws {
               [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
-              RT4: [--samples N] [--bounces N]
-              RT4 denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history]
+              RT4: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
+              RT4 denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history] [--firefly-filter on|off]
               RT4 sequence: [--motion-stress fast|camera|combined|cut]
-              RT4 accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive]
+              RT4 accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
               RT4 reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
               RT4 temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
               Ocean Drive transitions: [--day-at FRAME] [--rain-at FRAME] [--sequence-step SECONDS]
+              Ocean Drive RT4: [--production-lighting] [--night-sky-fill 0...1]
+              [--street-lamp off|dark|bsdf|area] [--street-lamp-close]
+              [--street-lamp-base X,Y,Z] [--street-lamp-height METRES] [--street-lamp-intensity N]
+              [--street-lamp-color R,G,B] [--street-lamp-size WIDTH,LENGTH] [--street-lamp-orientation TILT,YAW]
             """)
         return
     }
@@ -599,6 +712,8 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
     if options.mode == .rt4 {
         print(
             "samples/cell=\(options.sampling.samples) bounces=\(options.sampling.bounces) seed=\(options.sampling.seed)"
+                + " area_sampling=\(options.areaSampling.rawValue)"
+                + " mis=\(options.multipleImportance) firefly_filter=\(options.suppressIsolated)"
                 + " progressive=\(options.pathSettings.accumulate) denoise=\(options.denoise.rawValue)"
         )
         if let traceSeed = options.traceSeed { print("trace_seed=\(traceSeed)") }
@@ -607,6 +722,7 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
             print("temporal=\(options.temporal.rawValue) fresh_only=\(options.freshOnly)")
         }
     }
+
 }
 
 private func raytraceTarget(_ options: RaytraceOptions, device: MTLDevice) throws -> MTLTexture {

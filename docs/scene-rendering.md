@@ -106,7 +106,13 @@ Standalone `--technique path-tracing` renders follow the saver preset.
 See the [temporal accumulation guide](temporal-accumulation.md) for history
 behavior, diagnostic captures, benchmarks, and verification.
 
+### Static area lights
+
+The scene supplies placed geometry, material semantics, and lighting schedules. Its path tracing adapter converts those materials, applies the schedule to emission, and marks meshes for explicit light sampling with `TraceMesh.samplesEmission`. Each marked mesh requires one static instance with a positive-determinant transform. The shared tracer validates the instance and builds the area-light distribution from the emissive faces, weighted by emitting area and luminance in the default mode.
+
+An appearance update can change which faces emit and refresh the light distribution without rebuilding geometry. Emissive faces on unregistered meshes can still contribute when a path hits them. Run `make check-raytrace` to verify the area-light fixtures.
+
 ## Scene references
 
-- [Ocean Drive](ocean-drive.md) covers a headless traffic and weather model shared by the CPU and Metal adapters, plus Blender asset authoring and Asset Preview.
+- [Ocean Drive](scenes/ocean-drive.md) covers a headless traffic and weather model shared by the CPU and Metal adapters, plus Blender asset authoring and Asset Preview.
 - [Testing](testing.md#visual-and-throughput-verification) lists parity, snapshot, and host checks for the supported scenes.

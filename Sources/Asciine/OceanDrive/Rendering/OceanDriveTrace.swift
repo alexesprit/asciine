@@ -4,6 +4,14 @@ import simd
 struct OceanDriveTraceOptions {
     enum Emission: String { case off, visible, transport }
     enum RoadGlyph: String { case fixed, radiance, highlight }
+    enum LampMode: String { case off, dark, bsdf, area }
+
+    struct LampDiagnostic {
+        var mode = LampMode.off
+        var lamp = OceanDriveStreetLamp()
+    }
+
+    static let productionNightSkyFill: Float = 0.28
 
     var emission: Emission = .transport
     var roadGlyph: RoadGlyph = .highlight
@@ -14,13 +22,17 @@ struct OceanDriveTraceOptions {
     var wind = true
     var frozen = false
     var visibleRain = true
+    var lampDiagnostic: LampDiagnostic?
+    var nightSkyFill: Float = 0
 }
 
 extension OceanDriveScene: PathTracingScene {
     var pathTracing: PathTracingScene? { self }
 
     func makeTraceInput(device: MTLDevice) throws -> TraceScene {
-        try makeTraceInput(device: device, options: OceanDriveTraceOptions())
+        try makeTraceInput(
+            device: device, options: OceanDriveTraceOptions(nightSkyFill: OceanDriveTraceOptions.productionNightSkyFill)
+        )
     }
 
     func makeTraceInput(device: MTLDevice, options: OceanDriveTraceOptions) throws -> TraceScene {
@@ -126,14 +138,15 @@ extension OceanDriveScene: PathTracingScene {
         }
 
         var stationary: [Int] = [], moving: [Int] = []
-        for i in geometry.streetTriangles {
+        for i in geometry.streetTrianglesBeforeLamps {
             if source.hasDeformation(source.triangles[i]) {
                 moving.append(i)
             } else {
                 stationary.append(i)
             }
         }
-        let street = mesh(stationary, animateWindows: true)
+        var street = mesh(stationary, animateWindows: true)
+        street.samplesEmission = emission == .transport
         let palms = mesh(moving, deforming: !options.cpuPalms && options.wind)
         let deformation: TraceDeformation?
         if palmParts.isEmpty {
@@ -150,41 +163,43 @@ extension OceanDriveScene: PathTracingScene {
                 pose: { SIMD4(scene.time, scene.windIntensity, scene.weather.wind.x, scene.weather.wind.y) },
                 pipeline: try library.computePipeline("pose_trace_palms"), parameters: parameters)
         }
-        let windowFaceIndices = Set(windowFaces.map(\.face))
-        var emitters: [(face: Int, a: V3, b: V3, c: V3, area: Float)] = []
-        for (i, face) in street.faces.enumerated()
-        where emission == .transport
-            && (windowFaceIndices.contains(i) || materials[Int(face.material)].emission != nil)
-        {
-            let a = street.vertices[Int(street.indices[i * 3])].position
-            let b = street.vertices[Int(street.indices[i * 3 + 1])].position
-            let c = street.vertices[Int(street.indices[i * 3 + 2])].position
-            let area = 0.5 * simd_length(simd_cross(b - a, c - a))
-            if area > 0 { emitters.append((i, a, b, c, area)) }
-        }
-        func streetAppearance(_ frame: OceanDriveWindows.Frame) -> (faces: [TraceFace], lights: [TraceAreaLight]) {
-            var faces = street.faces
-            for window in windowFaces where frame.isLit(window.room) {
-                faces[window.face] = window.lit
+        var scenery = [street, palms].filter { !$0.faces.isEmpty }
+        let streetMeshCount = scenery.count
+        var lampGains: [Float] = []
+        var unlitLensMaterials: [UInt32: UInt32] = [:]
+        if let diagnostic = options.lampDiagnostic {
+            if diagnostic.mode != .off {
+                let asset = try OceanDriveGeometry.checkedAsset(OceanDriveStreetLamp.assetPath)
+                var fixture = OceanDriveIndexedMesh()
+                fixture.append(diagnostic.lamp.placedMesh(asset.mesh), owner: 60)
+                scenery.append(
+                    traceStreetLamp(
+                        vertices: fixture.vertices[...], triangles: fixture.triangles[...], lamp: diagnostic.lamp,
+                        mode: diagnostic.mode, emission: emission, materials: &materials))
+                lampGains.append(streetLampTraceGain(diagnostic.lamp))
             }
-            var area: Float = 0
-            var lights: [TraceAreaLight] = []
-            for emitter in emitters {
-                let face = emitter.face
-                let material = faces[face].material
-                guard materials[Int(material)].emission != nil else { continue }
-                faces[face].sampledEmitter = 1
-                area += emitter.area
-                lights.append(
-                    TraceAreaLight(a: emitter.a, b: emitter.b, c: emitter.c, cumulativeArea: area, material: material))
+        } else {
+            for fixture in geometry.streetLampMeshes {
+                let firstMaterial = materials.count
+                let lamp = traceStreetLamp(
+                    vertices: source.vertices[fixture.vertices], triangles: source.triangles[fixture.triangles],
+                    lamp: fixture.lamp, mode: .area, emission: emission, materials: &materials)
+                for index in firstMaterial..<materials.count where materials[index].emission != nil {
+                    var lens = materials[index]
+                    lens.emission = nil
+                    lens.glyph = .ramp
+                    unlitLensMaterials[UInt32(index)] = UInt32(materials.count)
+                    materials.append(lens)
+                }
+                scenery.append(lamp)
+                lampGains.append(streetLampTraceGain(fixture.lamp))
             }
-            return (faces, lights)
         }
-        let scenery = [street, palms].filter { !$0.faces.isEmpty }
         let sceneryInstances = scenery.indices.map {
             TraceInstance(
                 mesh: $0, tag: 0, materialBase: 0, translation: .zero,
-                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64.max - UInt64($0))
+                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64.max - UInt64($0),
+                emissionGains: SIMD2($0 >= streetMeshCount ? lampGains[$0 - streetMeshCount] : 1, 1))
         }
         let appearances =
             options.frozen
@@ -210,32 +225,71 @@ extension OceanDriveScene: PathTracingScene {
         }
         let capacity = scenery.count + scene.traffic.settings.lanes.count * scene.traffic.settings.laneCapacity
         let initialFrame = scene.windowFrame
-        let initialAppearance = streetAppearance(initialFrame)
-        if !street.faces.isEmpty { meshes[0].faces = initialAppearance.faces }
+        func lampsAreOn() -> Bool { unlitLensMaterials.isEmpty || scene.environment.roadLampsOn }
+        func appearanceKey(_ frame: OceanDriveWindows.Frame, lampsOn: Bool) -> UInt64 {
+            (frame.revision << 1) | (lampsOn ? 1 : 0)
+        }
+        func unlitFaces(_ faces: [TraceFace]) -> [TraceFace] {
+            faces.map { face in
+                guard let material = unlitLensMaterials[face.material] else { return face }
+                var unlit = face
+                unlit.material = material
+                return unlit
+            }
+        }
+        func streetFaces(_ frame: OceanDriveWindows.Frame) -> [TraceFace] {
+            var faces = street.faces
+            for window in windowFaces where frame.isLit(window.room) {
+                faces[window.face] = window.lit
+            }
+            return faces
+        }
+        let initialLampsOn = lampsAreOn()
+        let otherFaces = meshes.dropFirst(street.faces.isEmpty ? 0 : 1).flatMap(\.faces)
+        let daytimeFaces = unlitLensMaterials.isEmpty ? otherFaces : unlitFaces(otherFaces)
+        if !street.faces.isEmpty {
+            meshes[0] = TraceMesh(
+                vertices: street.vertices, indices: street.indices, faces: streetFaces(initialFrame),
+                samplesEmission: street.samplesEmission)
+        }
+        if !initialLampsOn {
+            for i in streetMeshCount..<scenery.count {
+                let lamp = meshes[i]
+                meshes[i] = TraceMesh(
+                    vertices: lamp.vertices, indices: lamp.indices, faces: unlitFaces(lamp.faces),
+                    samplesEmission: lamp.samplesEmission)
+            }
+        }
         let appearanceSource: TraceAppearanceSource?
-        if windowFaces.isEmpty {
+        if windowFaces.isEmpty && unlitLensMaterials.isEmpty {
             appearanceSource = nil
         } else {
-            let otherFaces = meshes.dropFirst().flatMap(\.faces)
-            appearanceSource = TraceAppearanceSource(initialRevision: initialFrame.revision) { revision in
+            let initialRevision = appearanceKey(initialFrame, lampsOn: initialLampsOn)
+            appearanceSource = TraceAppearanceSource(initialRevision: initialRevision) { revision in
                 let frame = scene.windowFrame
-                guard revision != frame.revision else { return nil }
-                let appearance = streetAppearance(frame)
+                let lampsOn = lampsAreOn()
+                let next = appearanceKey(frame, lampsOn: lampsOn)
+                guard revision != next else { return nil }
                 return TraceAppearance(
-                    revision: frame.revision, faces: appearance.faces + otherFaces, areaLights: appearance.lights)
+                    revision: next, faces: streetFaces(frame) + (lampsOn ? otherFaces : daytimeFaces))
             }
         }
         var historyClock = scene.clock
+        var historyLampsOn = initialLampsOn
         return TraceScene(
-            meshes: meshes, materials: materials, areaLights: initialAppearance.lights,
+            meshes: meshes, materials: materials,
             bloomThreshold: OceanDriveScene.bloomThreshold,
             instanceCapacity: options.frozen ? nil : capacity, deformation: deformation,
             overlay: try oceanDriveOverlay(scene, options: options, library: library),
             exportsSpotlightIrradiance: options.visibleRain && options.pass == .transport && emission == .transport,
             compositeStyle: options.pass == .transport ? { scene.traceCompositeStyle } : nil,
             needsHistoryReset: {
-                defer { historyClock = scene.clock }
-                return scene.clock != historyClock
+                let lampsOn = lampsAreOn()
+                defer {
+                    historyClock = scene.clock
+                    historyLampsOn = lampsOn
+                }
+                return scene.clock != historyClock || lampsOn != historyLampsOn
             },
             appearance: appearanceSource,
             instances: {
@@ -257,6 +311,7 @@ extension OceanDriveScene: PathTracingScene {
                 // Use the civil-time palette as a tint for skylight. Its display RGB is too dim to light the street.
                 let skyGain = 1 + 1.15 * tracedDaylight
                 let skyFill = V3(0.12, 0.15, 0.19) * tracedDaylight
+                let nightFill = V3(0.72, 0.84, 1) * (options.nightSkyFill * (1 - tracedDaylight))
                 let nightStrength: Float = options.pass == .transport ? 0.48 : 0.12
                 let sunStrength = lerp(nightStrength, 0.75, daylight) + 0.47 * tracedDaylight
                 let sunGain: Float = options.pass == .transport ? env.daylightGain : 1
@@ -266,8 +321,8 @@ extension OceanDriveScene: PathTracingScene {
                     ? scene.vehicleSpotLights() : (lights: [], headlightCount: 0)
                 return TraceLighting(
                     direction: norm(env.direction),
-                    skyLow: env.skyBottom * skyGain + skyFill,
-                    skyHigh: env.skyTop * skyGain + skyFill,
+                    skyLow: env.skyBottom * skyGain + skyFill + nightFill * 0.65,
+                    skyHigh: env.skyTop * skyGain + skyFill + nightFill,
                     directional: sunGain * (env.tint * sunStrength),
                     emissionScale: emission == .off
                         ? .zero : SIMD4(env.neon, windows, env.streetLamps, env.vehicleLamps),
@@ -326,4 +381,47 @@ private struct MaterialKey: Hashable {
     let finish: UInt8
     let car: Bool
     let headlight: Bool
+}
+
+private func streetLampTraceGain(_ lamp: OceanDriveStreetLamp) -> Float {
+    // Keep total emission at the original panel's reference level when the authored lens shrinks.
+    let reference = OceanDriveStreetLamp.referenceSize, authored = OceanDriveStreetLamp.authoredSize
+    let referenceArea = reference.x * reference.y
+    let authoredArea = authored.x * authored.y
+    return lamp.intensity * referenceArea / (authoredArea * OceanDriveStreetLamp.lensReflectance)
+}
+
+private func traceStreetLamp(
+    vertices: ArraySlice<OceanDriveIndexedMesh.Vertex>, triangles: ArraySlice<OceanDriveIndexedMesh.Triangle>,
+    lamp: OceanDriveStreetLamp, mode: OceanDriveTraceOptions.LampMode, emission: OceanDriveTraceOptions.Emission,
+    materials: inout [TraceMaterial]
+) -> TraceMesh {
+    var indices: [UInt32] = []
+    var faces: [TraceFace] = []
+    var bodyMaterials: [V3: UInt32] = [:]
+    var lensMaterials: [V3: UInt32] = [:]
+    let light =
+        mode == .dark || emission == .off
+        ? nil : TraceEmission(channel: 3, instanceGain: .primary)
+    let base = UInt32(vertices.startIndex)
+    for triangle in triangles {
+        let isLens = triangle.lamp == .canopy
+        let pigment =
+            isLens
+            ? (lamp.color ?? triangle.material.color()) * OceanDriveStreetLamp.lensReflectance
+            : triangle.material.color()
+        let existing = isLens ? lensMaterials[pigment] : bodyMaterials[pigment]
+        let slot = existing ?? UInt32(materials.count)
+        if existing == nil {
+            materials.append(
+                TraceMaterial(pigment: pigment, emission: isLens ? light : nil, glyph: isLens ? .fixed(64) : .ramp))
+            if isLens { lensMaterials[pigment] = slot } else { bodyMaterials[pigment] = slot }
+        }
+        let finish = isLens ? OceanDriveGeometry.Finish.canopyLamp : triangle.material.finish
+        faces.append(TraceFace(tag: triangle.owner << 8 | UInt32(finish.rawValue), material: slot))
+        indices.append(contentsOf: [triangle.indices.x - base, triangle.indices.y - base, triangle.indices.z - base])
+    }
+    return TraceMesh(
+        vertices: vertices.map { TraceVertex(position: $0.position, normal: $0.normal) },
+        indices: indices, faces: faces, samplesEmission: mode == .area && emission == .transport)
 }

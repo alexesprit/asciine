@@ -9,6 +9,7 @@ struct OceanDriveEnvironment: Equatable {
     let ambient: Float
     let tint: V3
     let neon, windows, streetLamps, vehicleLamps: Float
+    let roadLampsOn: Bool
     let windowOccupancy: Float
     let skyTop, skyBottom: V3
     let backingOpacity: Float
@@ -29,6 +30,8 @@ struct OceanDriveEnvironment: Equatable {
         streetLamps = lerp(1, 0.32, daylight)
         vehicleLamps = lerp(1, 0.48, daylight)
         let wrapped = (seconds.truncatingRemainder(dividingBy: 86400) + 86400).truncatingRemainder(dividingBy: 86400)
+        // Dusk-to-dawn operation follows this scene's 06:00 and 18:00 horizon crossings.
+        roadLampsOn = wrapped < 6 * 3600 || wrapped >= 18 * 3600
         let hour = Float(wrapped / 3600)
         let dist = min(abs(hour - 3.75), 24 - abs(hour - 3.75))
         let sleepDip = exp(-(dist * dist) / (2.2 * 2.2))

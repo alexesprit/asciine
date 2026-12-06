@@ -6,7 +6,7 @@
 #include "OceanDriveRain.h"
 #include "OceanDriveRoadLighting.h"
 
-// paintOrRoom holds a vehicle paint tint multiplier when car.owner != 0, or a street window state index.
+// paintOrRoom holds a vehicle paint multiplier, street window state index, or -1 for a curb lamp lens.
 struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintOrRoom; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
 struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
@@ -34,6 +34,11 @@ vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float
         n = car.pose.rotation * v.normal;
     }
     uint finish = v.tag & 255u;
+    if (finish == OCEAN_CANOPY_LAMP && v.paintOrRoom < 0 && emission.w > 0) {
+        finish = OCEAN_GLASS;
+        v.tag = (v.tag & ~255u) | finish;
+        v.attributes.rgb *= emission.w;
+    }
     if (finish == OCEAN_NEON) {
         v.attributes.w *= car.owner ? emission.y : emission.x;
     } else if (finish == OCEAN_CANOPY_LAMP) {

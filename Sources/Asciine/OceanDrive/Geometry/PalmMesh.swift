@@ -5,8 +5,8 @@ enum PalmMesh {
     private struct Rest {
         let base, hinge, crown: V3
 
-        init(x: Float, height: Float, z: Float) {
-            base = V3(x, 0.18, z)
+        init(x: Float, height: Float, z: Float, ground: Float) {
+            base = V3(x, ground, z)
             crown = V3(x + 0.48, height, z)
             hinge = lerp(base, crown, 0.49)
         }
@@ -40,10 +40,10 @@ enum PalmMesh {
     private static let bark = rgb(153, 115, 96), leaf = rgb(84, 166, 131)
 
     static func append(
-        x: Float, z: Float, height: Float, phase: Float, firstPart: Int,
+        x: Float, z: Float, ground: Float, height: Float, phase: Float, firstPart: Int,
         quad: (V3, V3, V3, V3, V3, OceanDriveGeometry.Finish, Int?) -> Void
     ) -> PalmRig {
-        let rest = Rest(x: x, height: height, z: z)
+        let rest = Rest(x: x, height: height, z: z, ground: ground)
         func draw(_ faces: [[V3]], finish: OceanDriveGeometry.Finish, part: Int? = nil) {
             let pigment = finish == .bark ? bark : leaf
             for points in faces {

@@ -78,8 +78,13 @@ struct TraceFrameUniforms {
     // periphery:ignore - Read by the Metal resolve kernel.
     let toneCompression: Float
     let exportedSpotlightCount: UInt32
+    // periphery:ignore - Read by path_trace.
+    let lightBins: UInt32
 
-    init(_ lighting: TraceLighting, lightCount: Int, bloomThreshold: Float, exportsSpotlightIrradiance: Bool = false) {
+    init(
+        _ lighting: TraceLighting, lightCount: Int, lightBins: UInt32,
+        bloomThreshold: Float, exportsSpotlightIrradiance: Bool = false
+    ) {
         direction = lighting.direction
         skyLow = lighting.skyLow
         skyHigh = lighting.skyHigh
@@ -98,5 +103,6 @@ struct TraceFrameUniforms {
         exportedSpotlightCount =
             exportsSpotlightIrradiance
             ? UInt32(max(0, min(lighting.exportedSpotlightCount, lighting.spotLights.count))) : 0
+        self.lightBins = lightBins
     }
 }

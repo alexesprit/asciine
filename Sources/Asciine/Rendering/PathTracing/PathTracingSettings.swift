@@ -16,6 +16,13 @@ struct PathTracingSettings {
         case off, bounded
     }
 
+    enum AreaSampling: String {
+        case area, power, stratified
+    }
+
+    var areaSampling: AreaSampling = .stratified
+    var multipleImportance = true
+    var suppressIsolated = true
     var pass: Pass = .transport
     var denoise: Denoise = .adaptive
     var sampling = RaytraceSampling(samples: 4)

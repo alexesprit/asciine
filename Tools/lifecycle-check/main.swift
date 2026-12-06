@@ -80,10 +80,21 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
                 guard preview.renderer?.metrics.cellW == expectedPitch else { return }
                 if pathTracing && preview.renderedTechnique != RenderTechnique.pathTracing.rawValue { return }
                 timer.invalidate()
-                parent.endSheet(window)
-                window.orderOut(nil)
+                guard let host = preview.window else { fail("Options preview lost its window") }
+                if host === window {
+                    parent.endSheet(window)
+                    window.orderOut(nil)
+                } else {
+                    // The fallback panel owns the controls after a sheet fails to appear.
+                    guard
+                        let done = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
+                            .flatMap(\.arrangedSubviews).compactMap({ $0 as? NSButton })
+                            .first(where: { $0.title == "Done" })
+                    else { fail("Options fallback panel is missing its Done button") }
+                    done.performClick(nil)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    guard !preview.isAnimating, preview.renderer?.pathTracer == nil
+                    guard !host.isVisible, !preview.isAnimating, preview.renderer?.pathTracer == nil
                     else { fail("Hidden Options kept its animation or trace history alive") }
                     parent.close()
                     NSApp.stop(nil)

@@ -74,7 +74,7 @@ def main():
             result = render(coupe_path, mode, output, "--rain-mode", "on")
             assert result.returncode == 0, result.stderr
             tags = {word[0] for word in struct.iter_unpack("<I", (output / "tags.u32").read_bytes())}
-            assert 0x102 in tags and any(tag >> 8 >= 64 for tag in tags), (mode, tags)
+            assert 0x102 in tags and any(tag >> 8 >= 96 for tag in tags), (mode, tags)
     print("Strict asset loading and real CPU, Metal raster and Metal trace rendering passed.")
 
 

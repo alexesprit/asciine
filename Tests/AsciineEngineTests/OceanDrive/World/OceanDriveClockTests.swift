@@ -6,6 +6,15 @@ import Testing
 
 struct OceanDriveClockTests {
 
+    @Test func curbLampsFollowDuskAndDawn() {
+        #expect(OceanDriveEnvironment.midnight.roadLampsOn)
+        #expect(OceanDriveEnvironment(seconds: 6 * 3600 - 1).roadLampsOn)
+        #expect(!OceanDriveEnvironment(seconds: 6 * 3600).roadLampsOn)
+        #expect(!OceanDriveEnvironment(seconds: 18 * 3600 - 1).roadLampsOn)
+        #expect(OceanDriveEnvironment(seconds: 18 * 3600).roadLampsOn)
+        #expect(OceanDriveEnvironment(seconds: 24 * 3600).roadLampsOn)
+    }
+
     @Test func civilTimeAndEnvironmentTrackTheClock() throws {
         let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
         let instant = Date(timeIntervalSince1970: 0)

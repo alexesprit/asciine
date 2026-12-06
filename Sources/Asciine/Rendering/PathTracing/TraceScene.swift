@@ -8,14 +8,15 @@ struct TraceVertex {
 struct TraceFace {
     var tag: UInt32 = 0
     var material: UInt32 = 0
-    // periphery:ignore - Read by path_trace to partition explicitly sampled emission.
-    var sampledEmitter: UInt32 = 0
+    // periphery:ignore - Read by path_trace to find the matching area-light PDF.
+    var areaLightIndex: UInt32 = 0
 }
 
 struct TraceMesh {
     let vertices: [TraceVertex]
     let indices: [UInt32]
-    var faces: [TraceFace]
+    let faces: [TraceFace]
+    var samplesEmission = false
 }
 
 enum TraceReflection {
@@ -54,20 +55,6 @@ struct TraceInstance: Equatable {
     var emissionGains = SIMD2<Float>(repeating: 1)
 
     func sameMember(as other: Self) -> Bool { mesh == other.mesh && id == other.id && tag == other.tag }
-}
-
-// World-space area distribution. Triangle order defines the cumulative area.
-struct TraceAreaLight {
-    // periphery:ignore - Read from the Metal path tracing buffers.
-    let a: V3
-    // periphery:ignore - Read from the Metal path tracing buffers.
-    let b: V3
-    // periphery:ignore - Read from the Metal path tracing buffers.
-    let c: V3
-    // periphery:ignore - Read from the Metal path tracing buffers.
-    let cumulativeArea: Float
-    // periphery:ignore - Read from the Metal path tracing buffers.
-    let material: UInt32
 }
 
 struct TraceGloss: Equatable {
@@ -116,7 +103,6 @@ struct TraceOverlay {
 struct TraceAppearance {
     let revision: UInt64
     let faces: [TraceFace]
-    let areaLights: [TraceAreaLight]
 }
 
 struct TraceAppearanceSource {
@@ -127,7 +113,6 @@ struct TraceAppearanceSource {
 struct TraceScene {
     let meshes: [TraceMesh]
     let materials: [TraceMaterial]
-    var areaLights: [TraceAreaLight] = []
     var bloomThreshold: Float = 0
     var instanceCapacity: Int?
     var deformation: TraceDeformation?

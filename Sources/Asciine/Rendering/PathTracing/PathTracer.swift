@@ -155,7 +155,7 @@ final class PathTracer {
     private var lastProjection: CameraRay?
     private var lastTransportLighting: TraceLighting?
     private var appearanceRevision: UInt64?
-    var areaLightCount: Int { acceleration.areaLightCount }
+    var areaLightCount: Int { acceleration.areaLights.count }
     private(set) var updateCPU = 0.0
 
     init(
@@ -169,6 +169,7 @@ final class PathTracer {
         overlay = input.overlay
         sampling = settings.sampling
         stage = settings.pass.rawValue
+        let areaSampling = settings.areaSampling
         adaptiveGlyphs = settings.denoise == .adaptive
         let usesTemporal = settings.temporal == .bounded
         precondition(MemoryLayout<RaytraceSampling>.stride == 20)
@@ -197,30 +198,37 @@ final class PathTracer {
         let constants = MTLFunctionConstantValues()
         var mode = stage
         var progressive = accumulation != nil
+        var stratifyLights = areaSampling == .stratified
+        constants.setConstantValue(&stratifyLights, type: .bool, index: 11)
         constants.setConstantValue(&mode, type: .uint, index: 0)
         constants.setConstantValue(&progressive, type: .bool, index: 1)
+        var multipleImportance = settings.multipleImportance
+        constants.setConstantValue(&multipleImportance, type: .bool, index: 12)
         var reflectionHistory = settings.reflectionHistory
         constants.setConstantValue(&reflectionHistory, type: .bool, index: 6)
         var temporalInput = usesTemporal
         var freshOnly = settings.freshOnly
         var temporalDiagnostics = usesTemporal && settings.diagnostics
         acceleration = try TraceAcceleration(
-            device: device, queue: queue, scene: input, keepPreviousVertices: usesTemporal)
+            device: device, queue: queue, scene: input, areaSampling: areaSampling,
+            keepPreviousVertices: usesTemporal)
         var deformingVertexBase = acceleration.temporalVertexBase
         constants.setConstantValue(&temporalInput, type: .bool, index: 7)
         constants.setConstantValue(&freshOnly, type: .bool, index: 8)
         constants.setConstantValue(&temporalDiagnostics, type: .bool, index: 9)
         constants.setConstantValue(&deformingVertexBase, type: .uint, index: 10)
         trace = try device.makeComputePipelineState(
-            function: library.makeFunction(name: "path_trace_v2", constantValues: constants))
+            function: library.makeFunction(name: "path_trace_v3", constantValues: constants))
         var stabilize = settings.denoise == .stable || adaptiveGlyphs
         var adapt = adaptiveGlyphs
         var filter = settings.denoise != .off
         constants.setConstantValue(&stabilize, type: .bool, index: 2)
         constants.setConstantValue(&adapt, type: .bool, index: 3)
         constants.setConstantValue(&filter, type: .bool, index: 4)
+        var suppressIsolated = settings.suppressIsolated
+        constants.setConstantValue(&suppressIsolated, type: .bool, index: 13)
         resolve = try device.makeComputePipelineState(
-            function: library.makeFunction(name: "path_resolve_v2", constantValues: constants))
+            function: library.makeFunction(name: "path_resolve_v3", constantValues: constants))
         blur = try library.computePipeline("grid_blur")
         func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -290,9 +298,10 @@ final class PathTracer {
         }
         let instances = input.instances()
         if let revision = appearanceRevision, let appearance = input.appearance?.updateSince(revision) {
-            try acceleration.updateAppearance(appearance, instances: instances, device: command.device)
+            try acceleration.updateAppearance(appearance, instances: instances, scene: input, device: command.device)
             appearanceRevision = appearance.revision
-            resetHistory()
+            // Bounded history checks the updated surface identity before reusing a cell.
+            if temporal == nil { resetHistory() }
         }
         var frameProjection = CameraRay(camera, grid: metrics)
         let moved = try acceleration.update(instances, command: command, timings: counter)
@@ -328,7 +337,9 @@ final class PathTracer {
         lastTransportLighting = transportLighting
         lastProjection = frameProjection
         var uniforms = TraceFrameUniforms(
-            lighting, lightCount: areaLightCount, bloomThreshold: input.bloomThreshold,
+            lighting, lightCount: areaLightCount,
+            lightBins: stage == 4 ? acceleration.areaLights.prepare(lighting) : 0,
+            bloomThreshold: input.bloomThreshold,
             exportsSpotlightIrradiance: spotlightIrradiance != nil)
         // Metal copies up to 4 KiB of inline data. Larger scenes need a dedicated buffer.
         let spotBuffer = try lighting.spotLights.withUnsafeBytes { bytes -> MTLBuffer? in
@@ -383,7 +394,7 @@ final class PathTracer {
             if stage == 4 {
                 var frame = sampling
                 frame.samples = samples ?? frame.samples
-                frame.firstSample = accumulation == nil ? sampleIndex : frame.history
+                frame.firstSample = sampleIndex
                 encoder.setBytes(&frame, length: MemoryLayout<RaytraceSampling>.stride, index: 8)
                 if let accumulation { encoder.setBuffer(accumulation, offset: 0, index: 9) }
                 if let temporal { encoder.setBuffer(temporal.frames, offset: 0, index: 12) }
