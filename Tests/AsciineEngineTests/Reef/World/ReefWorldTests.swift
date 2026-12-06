@@ -6,6 +6,19 @@ import Testing
 
 struct ReefWorldTests {
 
+    @Test func liveFishStartsVaryBySeedAndScatterOnce() {
+        let live = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let replay = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let other = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 9)
+        let fixedStart = live.world.fish.pos
+        for scene in [live, replay, other] { scene.advanceLive(elapsed: 0) }
+        let spawn = live.world.fish.pos
+        #expect(spawn != fixedStart && spawn != other.world.fish.pos)
+        #expect(spawn == replay.world.fish.pos && live.world.fish.yaw == replay.world.fish.yaw)
+        live.advanceLive(elapsed: 0)
+        #expect(spawn == live.world.fish.pos)
+    }
+
     @Test func offlineReefMatchesIndividualSteps() throws {
         let batched = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
         let individual = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)

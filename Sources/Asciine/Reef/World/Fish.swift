@@ -71,6 +71,27 @@ final class Fish {
     private var legEffort: Float = 0.6
     private var legTime: Float = 0
 
+    func scatter(in bounds: SwimBounds, rng: inout RNG) {
+        let z = rng.range(bounds.zLo, bounds.zHi)
+        let width = bounds.fit(V3(bounds.halfW, 0, z)).x
+        pos = bounds.level(V3(rng.range(-width, width), bounds.ceiling(z), z), rng.range(0.2, 0.8))
+        leg = .cruise
+        legCount = 1
+        sinceApproach = rng.int(4)
+        pickTarget(&rng, bounds)
+        let direction = target - pos
+        yaw = atan2(direction.z, direction.x)
+        pitch = 0
+        roll = 0
+        yawRate = 0
+        bend = 0
+        phase = rng.range(0, TAU)
+        F = V3(cos(yaw), 0, sin(yaw))
+        U = V3(0, 1, 0)
+        S = simd_cross(F, U)
+        vel = F * speed
+    }
+
     private func pickTarget(_ rng: inout RNG, _ b: SwimBounds) {
         legCount += 1
         sinceApproach += 1

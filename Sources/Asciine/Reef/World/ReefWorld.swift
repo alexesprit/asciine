@@ -84,6 +84,10 @@ final class ReefWorld {
 
     // MARK: simulation
 
+    func scatterFish() {
+        fish.scatter(in: bounds, rng: &rng)
+    }
+
     func advance(_ dt: Float) {
         pendingTicks += Double(max(dt, 0)) * 60
         while pendingTicks >= 1 {

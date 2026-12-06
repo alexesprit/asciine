@@ -9,6 +9,7 @@ final class ReefScene {
     let cols: Int
     let rows: Int
     private(set) var cam = Camera()
+    private var startedLive = false
     init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64) {
         self.cols = cols
         self.rows = rows
@@ -67,6 +68,13 @@ extension ReefScene: IndependentScene, CPUScene, GPUScene {
     func advance(_ dt: Float) {
         world.advance(dt)
         updateCamera()
+    }
+    func advanceLive(elapsed: Double) {
+        if !startedLive {
+            startedLive = true
+            world.scatterFish()
+        }
+        advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
     }
     func makeCPU() -> SceneCPU { ReefCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
