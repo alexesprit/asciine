@@ -319,8 +319,8 @@ final class RaytraceExperiment {
             lens.eye.y = height
             let ocean = OceanDriveScene(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
-                lens: lens, trafficEnabled: sceneOptions.trafficEnabled)
-            ocean.configure(sceneOptions)
+                lens: lens, trafficEnabled: sceneOptions.trafficEnabled, clock: sceneOptions.clock)
+            ocean.rainMode = sceneOptions.rain
             scene = ocean
         } else {
             scene = options.scene.make(

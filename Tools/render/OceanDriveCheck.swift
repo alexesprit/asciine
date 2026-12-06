@@ -12,9 +12,16 @@ func checkOceanDrive(device: MTLDevice) throws {
     else { throw snapshotError("Ocean Drive parity setup failed.") }
     renderer.layout(pixels: size, scale: 1)
     try checkBrakeLights(renderer: renderer, target: target, queue: queue)
+    func streetWithVisibleTraffic() -> OceanDriveScene {
+        // The sampled frames exercise vehicle materials and lamps at every lighting setting.
+        let traffic = OceanDriveTraffic(
+            seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 30 * OceanDriveTraffic.hz)
+        return OceanDriveScene(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, traffic: traffic)
+    }
     for denser in [false, true] {
         renderer.layout(pixels: size, scale: 1, denser: denser)
-        let moving = OceanDriveScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        let moving = streetWithVisibleTraffic()
         let missing = moving.geometry.missingBundledAssets(traffic: true)
         guard missing.isEmpty else { throw snapshotError("Required assets failed: \(missing.joined(separator: ", "))") }
         for dt: Float in [0, 1.5, 2.5, 4] {
@@ -36,7 +43,7 @@ func checkOceanDrive(device: MTLDevice) throws {
         episodes.rainMode = .dynamic
         for seconds: Float in [5, 15, 28, 35, 55, 75, 80] {
             episodes.advance(seconds - episodes.time)
-            try compareStreet(episodes, renderer: renderer, target: target, queue: queue)
+            try compareStreet(episodes, renderer: renderer, target: target, queue: queue, requireVisibleVehicle: false)
         }
         moving.rainMode = .off
         moving.clock = .fixed(0)
@@ -49,7 +56,8 @@ func checkOceanDrive(device: MTLDevice) throws {
 }
 
 private func compareStreet(
-    _ scene: OceanDriveScene, renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue
+    _ scene: OceanDriveScene, renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue,
+    requireVisibleVehicle: Bool = true
 )
     throws
 {
@@ -62,13 +70,15 @@ private func compareStreet(
     if scene.clock == .fixed(12 * 3600) { try checkMiddayBacking(target, queue: queue) }
     let buf = output.buf
     let vehicles = buf.oid.indices.filter { buf.oid[$0] >= OceanDriveGeometry.firstCarOwner }
-    guard vehicles.count > 20,
-        vehicles.contains(where: { buf.mat[$0] == OceanDriveGeometry.Finish.glass.rawValue }),
-        vehicles.contains(where: {
-            buf.mat[$0] == OceanDriveGeometry.Finish.neon.rawValue
-                && buf.color[$0].max() > 0.9 * scene.environment.vehicleLamps
-        })
-    else { throw snapshotError("Missing visible car body, windows or lamps.") }
+    if requireVisibleVehicle {
+        guard vehicles.count > 20,
+            vehicles.contains(where: { buf.mat[$0] == OceanDriveGeometry.Finish.glass.rawValue }),
+            vehicles.contains(where: {
+                buf.mat[$0] == OceanDriveGeometry.Finish.neon.rawValue
+                    && buf.color[$0].max() > 0.9 * scene.environment.vehicleLamps
+            })
+        else { throw snapshotError("Missing visible car body, windows or lamps.") }
+    }
     // Lane paint sits just above the road. The front edge of the canopy
     // occludes the shop glass, with distant hotels beyond the first palm.
     for finish in [OceanDriveGeometry.Finish.paving, .paint, .glass, .window, .neon, .bark, .frond]

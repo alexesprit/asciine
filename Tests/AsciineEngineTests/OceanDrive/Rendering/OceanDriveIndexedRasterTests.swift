@@ -38,7 +38,9 @@ struct OceanDriveIndexedRasterTests {
     }
 
     @Test func vehicleBeamsBrightenDryRoadCellsAtNight() {
-        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7)
+        let traffic = OceanDriveTraffic(
+            seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 30 * OceanDriveTraffic.hz)
+        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7, traffic: traffic)
         scene.rainMode = .off
         scene.advance(11)
         let raster = scene.makeCPU()

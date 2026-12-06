@@ -4,6 +4,39 @@ import Testing
 @testable import AsciineEngine
 
 struct OceanDriveContinuityTests {
+    @Test func trafficWarmsUpAndAdmitsTripsAtTheSelectedTimeOfDay() throws {
+        func street(at civilSeconds: Int) throws -> OceanDriveScene {
+            let options = SceneOptions(clock: .fixed(civilSeconds))
+            return try #require(
+                SceneChoice.oceanDrive.make(cols: 48, rows: 24, cellAspect: 2, seed: 7, options: options)
+                    as? OceanDriveScene)
+        }
+        let midnight = try street(at: 0)
+        let morning = try street(at: 8 * 3600)
+        let noon = try street(at: 12 * 3600)
+        let evening = try street(at: 17 * 3600 + 30 * 60)
+        #expect(midnight.traffic.cars.count < noon.traffic.cars.count)
+
+        for scene in [midnight, morning, noon, evening] { scene.advance(240) }
+        let quietTrip = try #require(midnight.traffic.cars.map(\.id).max())
+        let normalTrip = try #require(noon.traffic.cars.map(\.id).max())
+        let morningTrip = try #require(morning.traffic.cars.map(\.id).max())
+        let eveningTrip = try #require(evening.traffic.cars.map(\.id).max())
+        #expect(quietTrip < normalTrip && normalTrip < morningTrip && normalTrip < eveningTrip)
+    }
+
+    @Test func cycleTrafficMatchesAcrossAdvanceSizes() {
+        let batched = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
+        let stepped = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
+        let midnight = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7)
+        #expect(batched.traffic.cars == midnight.traffic.cars)
+        batched.advance(125)
+        for _ in 0..<125 { stepped.advance(1) }
+        midnight.advance(125)
+        expectSameState(batched, stepped)
+        #expect(batched.traffic.cars != midnight.traffic.cars)
+    }
+
     @Test func reframePreservesActiveWeatherTrafficAndFutureClockSamples() throws {
         let calendar = Calendar.autoupdatingCurrent
         let day = Date(timeIntervalSince1970: 1_700_000_000)

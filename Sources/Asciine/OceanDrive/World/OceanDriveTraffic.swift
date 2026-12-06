@@ -1,5 +1,5 @@
 /// No passing: the previous vehicle visited in each lane is its nearest leader.
-/// Distances and speeds use metres and seconds. Only advance(to:) changes state.
+/// Distances and speeds use metres and seconds. Only advancing changes state.
 struct OceanDriveTraffic {
     static let hz = 60
     private static let dt = 1 / Float(hz)
@@ -8,14 +8,24 @@ struct OceanDriveTraffic {
     private(set) var tick: Int
     private var nextID: UInt64
     private var random: RNG
-    private var due: [Int]
+    private var arrivalTicksRemaining: [Double]
+
+    static func arrivalRate(at civilSeconds: Double) -> Double {
+        let hour = Float(civilSeconds / 3600)
+        let daytime = smooth(4, 7, hour) * (1 - smooth(19, 22, hour))
+        let morningPeak = 1 - smooth(0, 2, abs(hour - 8))
+        let eveningPeak = 1 - smooth(0, 2, abs(hour - 17.5))
+        return 1.0 / 3 + (2.0 / 3) * Double(daytime) + 0.5 * Double(max(morningPeak, eveningPeak))
+    }
 
     enum InitialStateError: Error {
         case invalidLane, duplicateID, laneOverCapacity
     }
 
-    init(seed: UInt64, settings: TrafficSettings, warmupTicks: Int = 0) {
-        self.init(seed: seed, settings: settings, validated: [], warmupTicks: warmupTicks)
+    init(seed: UInt64, settings: TrafficSettings, warmupTicks: Int = 0, warmupArrivalRate: Double = 1) {
+        self.init(
+            seed: seed, settings: settings, validated: [], warmupTicks: warmupTicks,
+            warmupArrivalRate: warmupArrivalRate)
     }
 
     init(seed: UInt64, settings: TrafficSettings, initial: [StreetCar], warmupTicks: Int = 0) throws {
@@ -27,10 +37,13 @@ struct OceanDriveTraffic {
             counts[car.lane] += 1
             guard counts[car.lane] <= settings.laneCapacity else { throw InitialStateError.laneOverCapacity }
         }
-        self.init(seed: seed, settings: settings, validated: initial, warmupTicks: warmupTicks)
+        self.init(seed: seed, settings: settings, validated: initial, warmupTicks: warmupTicks, warmupArrivalRate: 1)
     }
 
-    private init(seed: UInt64, settings: TrafficSettings, validated initial: [StreetCar], warmupTicks: Int) {
+    private init(
+        seed: UInt64, settings: TrafficSettings, validated initial: [StreetCar], warmupTicks: Int,
+        warmupArrivalRate: Double
+    ) {
         precondition(warmupTicks >= 0 && !settings.vehicleLengths.isEmpty && settings.laneCapacity > 0)
         precondition(settings.headway > 0 && settings.clearance >= 0 && settings.entrySpeed >= 0)
         self.settings = settings
@@ -38,24 +51,25 @@ struct OceanDriveTraffic {
         nextID = initial.map(\.id).max().map { $0 + 1 } ?? 0
         tick = -warmupTicks
         var rng = RNG(seed ^ 0xD5CC_139A_D312_A759)
-        due = settings.lanes.map { lane in
-            guard let interval = lane.arrivalTicks else { return Int.max }
+        arrivalTicksRemaining = settings.lanes.map { lane in
+            guard let interval = lane.arrivalTicks else { return .infinity }
             precondition(interval.lowerBound > 0)
-            return -warmupTicks + interval.lowerBound + rng.int(interval.count)
+            return Double(interval.lowerBound + rng.int(interval.count))
         }
         random = rng
-        advance(to: 0)
+        advance(to: 0) { _ in warmupArrivalRate }
     }
 
-    mutating func advance(to target: Int) {
+    mutating func advance(to target: Int, arrivalRate: (Int) -> Double = { _ in 1 }) {
         while tick < target {
             tick += 1
-            for lane in settings.lanes.indices { step(lane: lane) }
+            let rate = arrivalRate(tick)
+            for lane in settings.lanes.indices { step(lane: lane, arrivalRate: rate) }
             cars.removeAll { $0.distance - $0.length > settings.lanes[$0.lane].length }
         }
     }
 
-    private mutating func step(lane: Int) {
+    private mutating func step(lane: Int, arrivalRate: Double) {
         let dt = Self.dt
         var leader: StreetCar?
         var count = 0
@@ -81,7 +95,9 @@ struct OceanDriveTraffic {
             leader = car
             count += 1
         }
-        guard tick >= due[lane], count < settings.laneCapacity, let interval = settings.lanes[lane].arrivalTicks
+        arrivalTicksRemaining[lane] = max(0, arrivalTicksRemaining[lane] - arrivalRate)
+        guard arrivalTicksRemaining[lane] == 0, count < settings.laneCapacity,
+            let interval = settings.lanes[lane].arrivalTicks
         else { return }
         let entrySpeed = min(settings.entrySpeed, leader?.speed ?? settings.entrySpeed)
         if let leader, leader.distance - leader.length < settings.clearance + settings.headway * entrySpeed { return }
@@ -92,6 +108,6 @@ struct OceanDriveTraffic {
                 id: nextID, lane: lane, appearance: appearance, length: settings.vehicleLengths[appearance],
                 desiredSpeed: desired, speed: min(desired, entrySpeed)))
         nextID += 1
-        due[lane] = tick + interval.lowerBound + random.int(interval.count)
+        arrivalTicksRemaining[lane] = Double(interval.lowerBound + random.int(interval.count))
     }
 }

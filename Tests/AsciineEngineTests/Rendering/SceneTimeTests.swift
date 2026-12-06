@@ -7,19 +7,29 @@ import Testing
 struct SceneTimeTests {
 
     @Test func liveGapCapsOceanButSpheresConsumesElapsedTime() throws {
-        var civil = Date(timeIntervalSince1970: 0)
-        let scene = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, now: { civil })
-        scene.clock = .local
+        let calendar = Calendar.autoupdatingCurrent
+        let midnight = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_700_000_000))
+        let noon = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: midnight))
+        var civil = midnight
+        let scene = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { civil })
+        let night = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { midnight })
+        #expect(scene.traffic.cars == night.traffic.cars)
         let before = scene.environment
-        civil.addTimeInterval(12 * 3600)
+        civil = noon
         scene.advanceLive(elapsed: 12 * 3600)
+        night.advanceLive(elapsed: 12 * 3600)
         guard scene.weather.tick == 6, scene.traffic.tick == 6, scene.environment != before,
             !scene.needsRestart
         else { throw VerificationFailure("A live gap replayed history or kept stale civil lighting") }
         scene.advance(60)
+        night.advance(60)
         guard scene.weather.tick == 3606, scene.traffic.tick == 3606 else {
             throw VerificationFailure("Offline replay lost ticks")
         }
+        #expect(scene.traffic.tick == night.traffic.tick)
+        let noonTrip = try #require(scene.traffic.cars.map(\.id).max())
+        let nightTrip = try #require(night.traffic.cars.map(\.id).max())
+        #expect(noonTrip > nightTrip)
         let spheres = SpheresIndependentScene(cols: 32, rows: 16, cellAspect: 2)
         spheres.advanceLive(elapsed: 7 * 3600)
         guard spheres.time == 7 * 3600, spheres.needsRestart else {

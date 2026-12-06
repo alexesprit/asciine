@@ -26,8 +26,9 @@ extension SceneChoice {
         switch self {
         case .oceanDrive:
             let scene = OceanDriveScene(
-                cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled)
-            scene.configure(options)
+                cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled,
+                clock: options.clock)
+            scene.rainMode = options.rain
             return scene
         case .aquarium: return ReefScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)
         case .spheres: return SpheresIndependentScene(cols: cols, rows: rows, cellAspect: cellAspect)

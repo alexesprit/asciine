@@ -10,6 +10,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     private(set) var traffic: OceanDriveTraffic
     private(set) var weather: OceanDriveWeather
     private let trafficEnabled: Bool
+    private let followsTrafficClock: Bool
     private let seed: UInt64
     var rainMode: RainMode {
         get { weather.mode }
@@ -27,7 +28,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
     let debugDescription = "Ocean Drive"
-    var clock = OceanDriveClock.fixed(0) {
+    var clock: OceanDriveClock {
         didSet { updateEnvironment() }
     }
     private let now: () -> Date
@@ -51,23 +52,29 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: OceanDriveLens = OceanDriveLens(),
         traffic: OceanDriveTraffic? = nil, trafficEnabled: Bool = true, geometry: OceanDriveGeometry? = nil,
-        now: @escaping () -> Date = Date.init
+        clock: OceanDriveClock = .fixed(0), now: @escaping () -> Date = Date.init
     ) {
         self.lens = lens
         self.seed = seed
         weather = OceanDriveWeather(seed: seed)
+        self.clock = clock
         self.now = now
+        let initialCivilSeconds = clock.seconds(at: 0, now: now)
+        civilSeconds = initialCivilSeconds
+        environment = initialCivilSeconds == 0 ? .midnight : OceanDriveEnvironment(seconds: initialCivilSeconds)
         self.cols = cols
         self.rows = rows
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
         let enabled = traffic != nil || trafficEnabled
         self.trafficEnabled = enabled
+        followsTrafficClock = traffic == nil
         self.geometry = geometry ?? OceanDriveGeometry(seed: seed, traffic: enabled)
         self.traffic =
             traffic
             ?? OceanDriveTraffic(
                 seed: seed, settings: OceanDriveGeometry.trafficSettings,
-                warmupTicks: enabled ? 30 * OceanDriveTraffic.hz : 0)
+                warmupTicks: enabled ? 30 * OceanDriveTraffic.hz : 0,
+                warmupArrivalRate: OceanDriveTraffic.arrivalRate(at: initialCivilSeconds))
     }
 
     /// A grid change needs fresh projection caches but retains the running simulation.
@@ -81,6 +88,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         weather = street.weather
         traffic = street.traffic
         trafficEnabled = street.trafficEnabled
+        followsTrafficClock = street.followsTrafficClock
         seconds = street.seconds
         now = street.now
         clock = street.clock
@@ -105,17 +113,36 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     var needsRestart: Bool { false }
 
     func advanceLive(elapsed: Double) {
-        advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
-        if clock == .local && elapsed > LiveStep.maximumSeconds { updateEnvironment() }
+        advance(
+            Float(min(max(elapsed, 0), LiveStep.maximumSeconds)),
+            refreshLocalClock: elapsed > LiveStep.maximumSeconds)
     }
 
     func advance(_ dt: Float) {
+        advance(dt, refreshLocalClock: false)
+    }
+
+    private func advance(_ dt: Float, refreshLocalClock: Bool) {
         guard dt > 0 else { return }
         let previous = seconds
         seconds += Double(dt)
         weather.advance(to: Int((seconds * Double(OceanDriveWeather.hz)).rounded()))
-        if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
-        if trafficEnabled { traffic.advance(to: Int(seconds * Double(OceanDriveTraffic.hz))) }
+        if clock == .cycle || (clock == .local && (refreshLocalClock || Int(previous) != Int(seconds))) {
+            updateEnvironment()
+        }
+        guard trafficEnabled else { return }
+        let hz = Double(OceanDriveTraffic.hz)
+        let target = Int(seconds * hz)
+        if !followsTrafficClock {
+            traffic.advance(to: target)
+        } else if clock == .cycle {
+            traffic.advance(to: target) { tick in
+                OceanDriveTraffic.arrivalRate(at: OceanDriveClock.cycle.seconds(at: Double(tick) / hz))
+            }
+        } else {
+            let rate = OceanDriveTraffic.arrivalRate(at: civilSeconds)
+            traffic.advance(to: target) { _ in rate }
+        }
     }
     func makeCPU() -> CPURasterAdapter { OceanDriveCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
