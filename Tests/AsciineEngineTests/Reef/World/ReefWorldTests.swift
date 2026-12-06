@@ -61,3 +61,24 @@ extension ReefWorldTests {
         #expect(scene.world.fish.pos != start)
     }
 }
+
+extension ReefWorldTests {
+    @Test func drawingReefDoesNotConsumeSimulationStateOrFutureRandomness() {
+        let drawn = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7)
+        let control = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7)
+        drawn.advance(17)
+        control.advance(17)
+        let cpu = drawn.makeCPU()
+        for _ in 0..<3 { _ = cpu.render(measure: false, profile: nil) }
+        let a = drawn.world, b = control.world
+        for dt: Float in [0, 7, 30] {
+            drawn.advance(dt)
+            control.advance(dt)
+            #expect(a.fish.pos == b.fish.pos && a.fish.vel == b.fish.vel && a.fish.phase == b.fish.phase)
+            #expect(a.anemone.arms.map(\.pos) == b.anemone.arms.map(\.pos))
+            #expect(a.snow.map(\.p) == b.snow.map(\.p))
+            #expect(a.bubbles.map(\.p) == b.bubbles.map(\.p) && a.bubbles.map(\.ph) == b.bubbles.map(\.ph))
+        }
+        #expect(drawn.reframed(cols: 40, rows: 80, cellAspect: 2) == nil)
+    }
+}

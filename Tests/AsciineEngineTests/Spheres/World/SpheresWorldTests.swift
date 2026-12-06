@@ -44,3 +44,35 @@ struct SpheresWorldTests {
         return DisplayRegion(id: name, frame: rect, pixels: rect.size, scale: 1, rotation: 0)
     }
 }
+
+extension SpheresWorldTests {
+    @Test func lateJoinedRenderViewsFollowOnePublishedWorldAfterDrawing() throws {
+        let first = region("first", x: 0)
+        let second = region("second", x: 384)
+        let layout = try DisplayLayout([first, second])
+        let world = SpheresWorld(layout: layout)
+        func view(_ display: DisplayRegion) throws -> SpheresScene {
+            let metrics = GridMetrics(pixels: display.pixels, cellWidth: 4)
+            return try #require(world.makeView(display: display, metrics: metrics) as? SpheresScene)
+        }
+        let a = try view(first)
+        world.seek(to: 420)
+        let b = try view(second)
+        #expect(a.cam != b.cam)
+        let cpu = a.makeCPU()
+        for tick in [420, 840, 18_001] {
+            world.seek(to: tick)
+            let before = world.centers
+            _ = cpu.render(measure: false, profile: nil)
+            #expect((0..<3).map(a.center(at:)) == before)
+            #expect((0..<3).map(b.center(at:)) == before)
+            #expect(world.centers == before && world.tick == tick)
+        }
+        let independent = SpheresIndependentScene(cols: 48, rows: 24, cellAspect: 2)
+        independent.advance(6 * 3600)
+        #expect(!independent.needsRestart)
+        #expect(independent.reframed(cols: 24, rows: 48, cellAspect: 2) == nil)
+        independent.advance(1)
+        #expect(independent.needsRestart)
+    }
+}
