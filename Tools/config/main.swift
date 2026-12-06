@@ -4,7 +4,8 @@ import Metal
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+        Legacy alias: --density normal|denser.
         FPS is a positive integer.
     """
 
@@ -22,13 +23,17 @@ private func configure(_ arguments: ArraySlice<String>) throws {
         let parsed = try options(
             flags,
             values: [
-                "--scene", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time", "--technique",
+                "--scene", "--cell-scale", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time",
+                "--technique",
             ]
         )
         var changes: [String: Any] = [:]
+        if let scale = try CellScale.commandLine(parsed["--cell-scale"], density: parsed["--density"]) {
+            changes["cellScale"] = scale.rawValue
+        }
         for (option, value) in parsed {
             switch (option, value) {
-            case ("--density", "normal"), ("--density", "denser"): changes["denser"] = value == "denser"
+            case ("--cell-scale", _), ("--density", _): continue
             case ("--display-mode", "shared"), ("--display-mode", "independent"):
                 changes["spanning"] = value == "shared"
             case ("--ocean-time", _) where OceanDriveClock(argument: value) != nil: changes["oceanTime"] = value

@@ -57,7 +57,7 @@ public final class AsciineView: ScreenSaverView {
     private var benchmarkReefs: [BenchmarkReef]?
     private var benchmarkReef: BenchmarkReef?
     #endif
-    private var denser = false
+    private var cellScale = CellScale.normal
     private var frameLimit = FrameLimit.fps30
     private var unlimitedFramePending = false
     private var sheet: SettingsSheet?
@@ -212,10 +212,10 @@ public final class AsciineView: ScreenSaverView {
         let stamp = Date().timeIntervalSince1970 - (CACurrentMediaTime() - frame.entry)
         // Keep the legacy telemetry fields for silence, minimum swim height, and the Blue workload.
         let fields =
-            "\(ProcessInfo.processInfo.processIdentifier) \(profileID) \(displayID ?? 0) \(Int(size.width)) \(Int(size.height)) \(renderer?.cols ?? 0) \(renderer?.rows ?? 0) \(denser ? 1 : 0) \(frameLimit.rawValue) \(showHUD ? 1 : 0) 0 \(showPerformance ? 1 : 0) 0 \(isThumbnail ? 1 : 0)"
+            "\(ProcessInfo.processInfo.processIdentifier) \(profileID) \(displayID ?? 0) \(Int(size.width)) \(Int(size.height)) \(renderer?.cols ?? 0) \(renderer?.rows ?? 0) \(cellScale == .denser ? 1 : 0) \(frameLimit.rawValue) \(showHUD ? 1 : 0) 0 \(showPerformance ? 1 : 0) 0 \(isThumbnail ? 1 : 0)"
         let reef =
             "\(benchmarkReef?.displayID ?? 0) \(benchmarkReef == nil ? 0 : 1) \(benchmarkReef?.seed ?? 0)"
-        let row = "\(stamp) \(fields) \(sample) \(reef) \(renderer?.backend.telemetryID ?? 0)"
+        let row = "\(stamp) \(fields) \(sample) \(reef) \(renderer?.backend.telemetryID ?? 0) \(cellScale.rawValue)"
         Self.energyLog.notice("ASCIINE_ENERGY \(row, privacy: .public)")
     }
 
@@ -405,7 +405,7 @@ public final class AsciineView: ScreenSaverView {
         energy = EnergySample()
         loadBenchmarkReefs()
         #endif
-        denser = Settings.denser
+        cellScale = Settings.cellScale
         nativeActivation = !isOptionsPreview && isRealScreenSaver
         applySceneSettings()
         super.startAnimation()
@@ -666,7 +666,7 @@ public final class AsciineView: ScreenSaverView {
         return [
             displayLine,
             "Preview \(preview)  Visibility \(visibility)",
-            "\(renderer?.technique.title ?? "Rasterization") · \(renderer?.backend.title ?? "CPU")  \(denser ? "Denser" : "Normal")  Limit \(frameLimit.title)  \(Int(size.width))x\(Int(size.height)) px  \(renderer?.cols ?? 0)x\(renderer?.rows ?? 0) cells",
+            "\(renderer?.technique.title ?? "Rasterization") · \(renderer?.backend.title ?? "CPU")  \(cellScale.percent)  Limit \(frameLimit.title)  \(Int(size.width))x\(Int(size.height)) px  \(renderer?.cols ?? 0)x\(renderer?.rows ?? 0) cells",
         ]
     }
 
@@ -732,7 +732,7 @@ public final class AsciineView: ScreenSaverView {
         #endif
         // a new scene when the grid changes, and now and then on a very long
         // run, before its clock loses precision
-        let resized = renderer.layout(pixels: size, scale: scale, denser: denser)
+        let resized = renderer.layout(pixels: size, scale: scale, cellScale: cellScale)
         if let (layout, display) = spanningTarget(),
             let shared = session ?? joinWorld(layout)
         {
@@ -861,14 +861,14 @@ public final class AsciineView: ScreenSaverView {
 
     func reloadOptions() {
         showHUD = Settings.hud
-        if showPerformance != Settings.showPerformance || denser != Settings.denser
+        if showPerformance != Settings.showPerformance || cellScale != Settings.cellScale
             || renderConfiguration != Settings.renderConfiguration
         {
             showPerformance = Settings.showPerformance
             performance = PerformanceSample()
         }
         applySceneSettings()
-        denser = Settings.denser
+        cellScale = Settings.cellScale
         updateFrameLimit(Settings.frameLimit)
     }
 

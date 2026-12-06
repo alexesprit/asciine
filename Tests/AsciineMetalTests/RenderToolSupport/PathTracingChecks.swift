@@ -215,9 +215,12 @@ private func checkIndexedOceanDrive(device: MTLDevice) throws {
 }
 
 private func checkProductionSpheres(device: MTLDevice, queue: MTLCommandQueue) throws {
-    for (size, denser) in [(CGSize(width: 960, height: 600), false), (CGSize(width: 832, height: 512), true)] {
+    let viewports: [(CGSize, CellScale)] = [
+        (CGSize(width: 960, height: 600), .normal), (CGSize(width: 832, height: 512), .denser),
+    ]
+    for (size, cellScale) in viewports {
         guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm) else { throw GridSetupError() }
-        renderer.layout(pixels: size, scale: 1, denser: denser)
+        renderer.layout(pixels: size, scale: 1, cellScale: cellScale)
         renderer.hud.showStatus = false
         let scene = SpheresIndependentScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
         scene.advance(7.25)

@@ -8,10 +8,10 @@ struct SpanningTests {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("layouts")
 
-    private func metrics(_ display: DisplayRegion, denser: Bool = false) -> GridMetrics {
+    private func metrics(_ display: DisplayRegion, cellScale: CellScale = .normal) -> GridMetrics {
         GridMetrics(
             pixels: display.pixels,
-            cellWidth: GridMetrics.cellWidth(pixels: display.pixels, scale: display.scale, denser: denser))
+            cellWidth: GridMetrics.cellWidth(pixels: display.pixels, scale: display.scale, cellScale: cellScale))
     }
 
     private func requireSpan(_ condition: Bool, _ message: String, source: SourceLocation = #_sourceLocation) throws {
@@ -27,8 +27,8 @@ struct SpanningTests {
             let center = world.centers[0]
             var reference: CGPoint?
             for display in layout.displays {
-                for denser in [false, true] {
-                    let grid = metrics(display, denser: denser)
+                for cellScale in [CellScale.normal, .denser] {
+                    let grid = metrics(display, cellScale: cellScale)
                     let scene = world.makeView(display: display, metrics: grid)
                     let p = scene.cam.project(center)
                     let px = Double(p.x * Float(grid.cellW) + grid.originX)
@@ -84,7 +84,7 @@ struct SpanningTests {
         // At each arrival the blue sphere is fully visible and clear of its neighbors.
         for (display, tick) in zip(layout.displays, [0, 840, 1260]) {
             world.seek(to: tick)
-            let grid = metrics(display, denser: true)
+            let grid = metrics(display, cellScale: .denser)
             let scene = world.makeView(display: display, metrics: grid)
             let cpu = try #require(scene.cpuBackend).makeCPU()
             _ = cpu.render(measure: false, profile: nil)

@@ -65,7 +65,7 @@ struct RaytraceOptions {
     var motionStress: MotionStress?
     var width = 1080, height = 680
     var scale: CGFloat = 1
-    var denser = false
+    var cellScale = CellScale.normal
     var time: Float = 7.25
     var frozen = false
     var progressive = false
@@ -99,6 +99,8 @@ struct RaytraceOptions {
         var args = arguments[...]
         var hasSamplingOptions = false
         var oceanOptions = false
+        var denser = false
+        var cellScaleArgument: String?
         while let option = args.popFirst() {
             switch option {
             case "--cpu-palms": cpuPalms = true; oceanOptions = true
@@ -113,6 +115,9 @@ struct RaytraceOptions {
             default:
                 guard let value = args.popFirst() else { throw offscreenFailure("Missing value for \(option).") }
                 switch option {
+                case "--cell-scale":
+                    guard cellScaleArgument == nil else { throw offscreenFailure("Repeated option --cell-scale.") }
+                    cellScaleArgument = value
                 case "--asset":
                     asset = value
                 case "--scene":
@@ -230,6 +235,7 @@ struct RaytraceOptions {
                 }
             }
         }
+        cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
         guard !(window && benchmark), window || (frames == nil && windowFPS == 60),
             diagnostics == nil || (!window && !benchmark)
         else { throw offscreenFailure("Diagnostics require an offscreen capture. Use --frames with --window.") }
@@ -298,7 +304,8 @@ final class RaytraceExperiment {
     ) throws {
         metrics = GridMetrics(
             pixels: options.pixels,
-            cellWidth: GridMetrics.cellWidth(pixels: options.pixels, scale: options.scale, denser: options.denser))
+            cellWidth: GridMetrics.cellWidth(pixels: options.pixels, scale: options.scale, cellScale: options.cellScale)
+        )
         let sceneOptions = SceneOptions(
             rain: options.rain, clock: options.clock, environment: ProcessInfo.processInfo.environment)
         let aspect = Float(metrics.cellH) / Float(metrics.cellW)
@@ -422,7 +429,8 @@ func runRaytrace(_ arguments: [String]) throws {
     if arguments == ["--help"] {
         print(
             """
-            asciine-render raytrace [--scene spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--denser] [--scale N]
+            asciine-render raytrace [--scene spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--scale N]
+              Legacy alias: --denser (0.5).
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
               [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
@@ -467,7 +475,7 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
     let path = experiment.raytracer == nil ? "\(options.mode.rawValue) raster" : "Metal hardware triangle intersections"
     print("\(device.name) RT=\(device.supportsRaytracing) Apple9+=\(device.supportsFamily(.apple9)) path=\(path)")
     print(
-        "\(options.width)x\(options.height), grid \(metrics.cols)x\(metrics.rows), cell \(metrics.cellW)x\(metrics.cellH) px"
+        "\(options.width)x\(options.height), grid \(metrics.cols)x\(metrics.rows), cell \(metrics.cellW)x\(metrics.cellH) px, scale \(options.cellScale.rawValue)"
     )
     if let acceleration = experiment.raytracer?.acceleration {
         print(

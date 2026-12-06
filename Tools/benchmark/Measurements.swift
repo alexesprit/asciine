@@ -19,7 +19,9 @@ struct Frame {
     var displayShape: [Double] { ["display", "width", "height", "cols", "rows"].map { self[$0] } }
 
     func matches(_ expected: [String: Any], benchmark: Bool) -> Bool {
-        var fields = ["denser": "denser", "fps": "frameLimit", "hud": "hud"]
+        let scale = CellScale(saved: expected["cellScale"], legacyDenser: expected["denser"])
+        guard self["cellScale"] == scale.rawValue else { return false }
+        var fields = ["fps": "frameLimit", "hud": "hud"]
         if benchmark {
             guard hasBackend else { return false }
             fields["performance"] = "showPerformance"
@@ -50,15 +52,28 @@ func parseFrames(_ raw: String) throws -> [Frame] {
         else { return nil }
         let tokens = message.split(whereSeparator: \.isWhitespace).dropFirst()
         var values = tokens.compactMap { Double($0) }
+        let hasCellScale = tokens.count == allFrameFields.count + 1
         guard values.count == tokens.count, values.allSatisfy(\.isFinite),
-            [frameFields.count, allFrameFields.count - 1, allFrameFields.count].contains(values.count)
+            hasCellScale || [frameFields.count, allFrameFields.count - 1, allFrameFields.count].contains(values.count)
         else {
             throw BenchmarkError("Incomplete ASCIINE_ENERGY telemetry.")
         }
-        values += Array(repeating: 0, count: allFrameFields.count - values.count)
-        return Frame(
-            values: Dictionary(uniqueKeysWithValues: zip(allFrameFields, values)),
-            hasBackend: tokens.count == allFrameFields.count)
+        if values.count < allFrameFields.count {
+            values += Array(repeating: 0, count: allFrameFields.count - values.count)
+        }
+        var fields = Dictionary(uniqueKeysWithValues: zip(allFrameFields, values))
+        if hasCellScale {
+            guard let scale = CellScale(rawValue: values[allFrameFields.count]) else {
+                throw BenchmarkError("Invalid cell scale in ASCIINE_ENERGY telemetry.")
+            }
+            fields["cellScale"] = scale.rawValue
+        } else {
+            guard let denser = fields["denser"], denser == 0 || denser == 1 else {
+                throw BenchmarkError("Invalid density in ASCIINE_ENERGY telemetry.")
+            }
+            fields["cellScale"] = denser == 1 ? CellScale.denser.rawValue : CellScale.normal.rawValue
+        }
+        return Frame(values: fields, hasBackend: tokens.count >= allFrameFields.count)
     }
 }
 
@@ -157,6 +172,7 @@ func summarizeFrames(
             "display": display.name, "display_id": display.id,
             "preset": "blue", "seed": UInt32(first["asciine_seed"]),
             "target": "\(display.width)×\(display.height)", "grid": "\(Int(first["cols"]))×\(Int(first["rows"]))",
+            "cellScale": first["cellScale"],
             "seconds": elapsed, "fps": total("updates") / elapsed, "callback_fps": callbacks / elapsed,
             "pid": Int(first["pid"]), "view_id": Int(first["view"]),
             "backend_id": Int(first["backend"]), "updates": total("updates"), "callbacks": callbacks,

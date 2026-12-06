@@ -125,11 +125,11 @@ final class SceneRenderer {
     /// Choose a cell size for a target of the given size in pixels and build
     /// the atlas for it. Returns false if nothing changed.
     @discardableResult
-    func layout(pixels: CGSize, scale: CGFloat, denser: Bool = false) -> Bool {
+    func layout(pixels: CGSize, scale: CGFloat, cellScale: CellScale = .normal) -> Bool {
         guard Self.supports(pixels: pixels) else { return false }
         return layout(
             GridMetrics(
-                pixels: pixels, cellWidth: GridMetrics.cellWidth(pixels: pixels, scale: scale, denser: denser)))
+                pixels: pixels, cellWidth: GridMetrics.cellWidth(pixels: pixels, scale: scale, cellScale: cellScale)))
     }
 
     @discardableResult

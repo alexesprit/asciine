@@ -57,7 +57,7 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
     Settings.scene = pathTracing ? .spheres : .aquarium
     Settings.backend = pathTracing ? .gpu : .cpu
     Settings.technique = .rasterization
-    Settings.denser = false
+    Settings.cellScale = .normal
     let sheet = SettingsSheet()
     let window = sheet.prepare()
     guard let content = window.contentView, let preview = content.subviews.compactMap({ $0 as? AsciineView }).first,
@@ -75,7 +75,7 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
         let deadline = Date(timeIntervalSinceNow: 4)
         var expectedPitch: Int?
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
-            guard Date() < deadline else { fail("Options preview failed to draw or update density") }
+            guard Date() < deadline else { fail("Options preview failed to draw or update character size") }
             if let expectedPitch {
                 guard preview.renderer?.metrics.cellW == expectedPitch else { return }
                 if pathTracing && preview.renderedTechnique != RenderTechnique.pathTracing.rawValue { return }
@@ -96,14 +96,14 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
                 }
             } else if preview.framesDrawn > 0 {
                 guard let before = preview.renderer?.metrics.cellW,
-                    let density = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
+                    let cellSize = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
                         .flatMap(\.arrangedSubviews).compactMap({ $0 as? NSPopUpButton })
-                        .first(where: { $0.itemTitles == ["Normal", "Denser"] }),
-                    let action = density.action
-                else { fail("Missing Options preview renderer or density control") }
-                expectedPitch = (before + 1) / 2
-                density.selectItem(at: 1)
-                NSApp.sendAction(action, to: density.target, from: density)
+                        .first(where: { $0.itemTitles == ["100%", "75%", "50%", "25%"] }),
+                    let action = cellSize.action
+                else { fail("Missing Options preview renderer or character size control") }
+                expectedPitch = Int((Double(before) * 0.75).rounded())
+                cellSize.selectItem(at: 1)
+                NSApp.sendAction(action, to: cellSize.target, from: cellSize)
                 if pathTracing {
                     guard
                         let technique = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
@@ -119,12 +119,12 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
     }
     withExtendedLifetime(sheet) { NSApp.run() }
     NSApp.setActivationPolicy(.prohibited)
-    Settings.denser = false
+    Settings.cellScale = .normal
     Settings.technique = .rasterization
 }
 
 checkOptionsPreview()
-print("Options preview started, applied density live and stopped when hidden.")
+print("Options preview started, applied character size live and stopped when hidden.")
 
 private func checkSharedLifetime() {
     let layout = "Tests/layouts/horizontal.json"
@@ -225,7 +225,7 @@ private func checkNativeHUD() {
     Settings.scene = .aquarium
     Settings.hud = true
     Settings.showPerformance = true
-    Settings.denser = false
+    Settings.cellScale = .normal
     for backend in [RenderBackend.cpu, .gpu] {
         Settings.backend = backend
         guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 520, height: 340), isPreview: false),
@@ -234,8 +234,8 @@ private func checkNativeHUD() {
             let textLayer = panel.sublayers?.first as? CATextLayer
         else { fail("Missing native HUD layers.") }
         var normalCellWidth = 0
-        for denser in [false, true] {
-            Settings.denser = denser
+        for scale in [CellScale.normal, .denser] {
+            Settings.cellScale = scale
             view.startAnimation()
             view.animateOneFrame()
             guard !panel.isHidden, let label = textLayer.string as? NSAttributedString,
@@ -251,7 +251,7 @@ private func checkNativeHUD() {
             guard font.pointSize == 12 else {
                 fail("\(backend.title) HUD font was \(font.pointSize) pt instead of 12 pt.")
             }
-            if denser {
+            if scale == .denser {
                 guard renderer.cellW < normalCellWidth else {
                     fail("\(backend.title) Denser did not reduce the ASCII cell width.")
                 }
@@ -271,7 +271,7 @@ private func checkNativeHUD() {
         }
     }
     Settings.showPerformance = false
-    Settings.denser = false
+    Settings.cellScale = .normal
     Settings.backend = .cpu
 }
 
@@ -283,10 +283,10 @@ private func checkMixedScaleHUD(layout: String, virtualSize: CGSize, previewWidt
     let frame = CGRect(x: 0, y: 0, width: previewWidth, height: virtualSize.height * fit)
     let retinaScreen = NSScreen.screens.first { $0.backingScaleFactor == 2 }
     Settings.showPerformance = true
-    Settings.denser = true
+    Settings.cellScale = .denser
     defer {
         Settings.showPerformance = false
-        Settings.denser = false
+        Settings.cellScale = .normal
         Settings.backend = .cpu
     }
     for backend in [RenderBackend.cpu, .gpu] {
@@ -384,7 +384,7 @@ private func checkPathTracingLifetime() {
     for index in 0..<6 {
         weak var previous: PathTracer?
         previous = renderer.pathTracer
-        Settings.denser = index.isMultiple(of: 2)
+        Settings.cellScale = index.isMultiple(of: 2) ? .denser : .normal
         view.reloadOptions()
         view.setFrameSize(CGSize(width: 320 + 16 * index, height: 210))
         frame(view, expect: .pathTracing)

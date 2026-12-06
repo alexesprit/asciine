@@ -284,7 +284,7 @@ extension MetalTests {
         try complete(drawOffscreen(renderer, front, into: target))
         #expect(renderer.gridTextures?.cells === grid.cells)
 
-        renderer.layout(pixels: size, scale: 1, denser: true)
+        renderer.layout(pixels: size, scale: 1, cellScale: .denser)
         let reef = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
         try complete(drawOffscreen(renderer, reef, into: target))
         let dense = try #require(renderer.gridTextures)

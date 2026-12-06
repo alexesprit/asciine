@@ -3,15 +3,15 @@ import AsciineEngine
 #endif
 import Foundation
 
-func scenarioSettings(_ path: URL, denser: Bool, fps: Int, reefs: [BenchmarkReef], backend: String) throws -> [String:
-    Any]
+func scenarioSettings(_ path: URL, cellScale: CellScale, fps: Int, reefs: [BenchmarkReef], backend: String) throws
+    -> [String: Any]
 {
     let bindings = reefs.map(\.values)
     var settings = try updateSettings(
         path,
         [
             // Older comparison artifacts still read the audio and swim height settings.
-            "denser": denser, "frameLimit": fps, "music": false, "hud": true,
+            "cellScale": cellScale.rawValue, "frameLimit": fps, "music": false, "hud": true,
             "showPerformance": false, "lowest": 0.0, "benchmarkReefs": bindings,
             "scene": SceneChoice.aquarium.rawValue, "backend": backend,
         ], normalizeBackend: false)

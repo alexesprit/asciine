@@ -18,7 +18,7 @@ func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String) throw
         "width": Int(pixels.width), "height": Int(pixels.height), "preset": "blue", "seed": 7,
     ]
     let settings: [String: Any] = [
-        "backend": backend, "denser": true, "hud": true, "showPerformance": false, "frameLimit": 0,
+        "backend": backend, "cellScale": 0.5, "denser": true, "hud": true, "showPerformance": false, "frameLimit": 0,
         "benchmarkReefs": [binding],
     ]
     let directory = support.appendingPathComponent("io.github.alexesprit.asciine")

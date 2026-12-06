@@ -4,6 +4,10 @@ import simd
 @testable import AsciineEngine
 
 final class OceanAssetPreview {
+    typealias ExperimentFactory =
+        (RaytraceOptions, MTLDevice, (asset: OceanDriveTriangleAsset, lens: OceanDriveLens)?) throws ->
+        RaytraceExperiment
+
     private enum Revision: Equatable {
         case missing
         case file(inode: UInt64, size: UInt64, modified: Date)
@@ -23,8 +27,10 @@ final class OceanAssetPreview {
 
     private let url: URL
     private let device: MTLDevice
+    private let makeExperiment: ExperimentFactory
     private var options: RaytraceOptions
     private var requestedOptions: RaytraceOptions?
+    private var lastRequestedCellScale: CellScale
     private var observed, handled: Revision?
     private var nextPoll = 0.0
     private var contents: Data?
@@ -41,16 +47,21 @@ final class OceanAssetPreview {
     var status: String {
         if let problem { return problem }
         guard let asset else { return "Waiting for \(url.lastPathComponent)" }
-        let quality = options.denser ? "Denser" : "Normal"
+        let quality = options.cellScale.title
         let names: [RaytraceOptions.Mode: String] = [.cpu: "CPU", .raster: "Metal raster", .rt4: "Metal path tracing"]
         let mode = names[options.mode] ?? options.mode.rawValue.uppercased()
         return "\(url.lastPathComponent)  •  \(asset.mesh.triangles.count) triangles  •  \(mode)  •  \(quality)"
     }
 
-    init(options: RaytraceOptions, url: URL, device: MTLDevice) {
+    init(
+        options: RaytraceOptions, url: URL, device: MTLDevice,
+        makeExperiment: @escaping ExperimentFactory = RaytraceExperiment.init(options:device:inspection:)
+    ) {
         self.options = options
         self.url = url
         self.device = device
+        self.makeExperiment = makeExperiment
+        lastRequestedCellScale = options.cellScale
     }
 
     func drag(dx: Float, dy: Float) {
@@ -82,7 +93,11 @@ final class OceanAssetPreview {
         case "1": requested.mode = .cpu
         case "2": requested.mode = .raster
         case "3": requested.mode = .rt4
-        case "d": requested.denser.toggle()
+        case "d":
+            let scales = CellScale.allCases
+            let currentIndex = scales.firstIndex(of: lastRequestedCellScale)!
+            lastRequestedCellScale = scales[(currentIndex + 1) % scales.count]
+            requested.cellScale = lastRequestedCellScale
         default: return
         }
         requestedOptions = requested
@@ -161,7 +176,7 @@ final class OceanAssetPreview {
     ) throws -> RaytraceExperiment {
         var settings = options
         if let experiment { settings.time = experiment.scene.time }
-        let candidate = try RaytraceExperiment(options: settings, device: device, inspection: (asset, lens))
+        let candidate = try makeExperiment(settings, device, (asset, lens))
         // Complete the first real frame before discarding the previous adapters or acceleration data.
         try waitForRaytrace(candidate.draw(into: target))
         return candidate
@@ -240,7 +255,7 @@ func runOceanAssetPreview(_ options: RaytraceOptions, url: URL, device: MTLDevic
     status.lineBreakMode = .byTruncatingMiddle
     status.frame = CGRect(x: 10, y: 22, width: width - 20, height: 18)
     let help = NSTextField(
-        labelWithString: "Drag to rotate · Scroll to zoom · R reset · 1 CPU · 2 Metal · 3 Trace · D density")
+        labelWithString: "Drag to rotate · Scroll to zoom · R reset · 1 CPU · 2 Metal · 3 Trace · D character size")
     help.textColor = .secondaryLabelColor
     help.frame = CGRect(x: 10, y: 3, width: width - 20, height: 17)
     content.addSubview(view)
@@ -299,7 +314,14 @@ func checkOceanAssetPreview() throws {
             let options = try RaytraceOptions([
                 "--scene", "ocean-drive", "--asset", url.path, "--mode", mode, "--size", "320x200", "--freeze",
             ])
-            let preview = OceanAssetPreview(options: options, url: url, device: device)
+            weak var preparedExperiment: RaytraceExperiment?
+            let preview = OceanAssetPreview(options: options, url: url, device: device) {
+                settings, device, inspection in
+                guard settings.cellScale != .quarter else { throw offscreenFailure("25% preview setup failed.") }
+                let experiment = try RaytraceExperiment(options: settings, device: device, inspection: inspection)
+                preparedExperiment = experiment
+                return experiment
+            }
             var time = 1.0
             func sample() throws {
                 time += 0.25
@@ -326,12 +348,31 @@ func checkOceanAssetPreview() throws {
             try observeReplacement()
             guard preview.generation == 2, preview.problem == nil,
                 preview.lens?.eye == camera?.eye, preview.lens?.direction == camera?.direction,
-                preview.lens?.focalHeight == camera?.focalHeight, preview.status.contains("Denser"), pixels() != before
+                preview.lens?.focalHeight == camera?.focalHeight, preview.status.contains("75%"), pixels() != before
             else { throw offscreenFailure("Valid replacement did not preserve controls and update the image.") }
 
             try write(1.5)
             try observeReplacement()
             guard preview.generation == 2 else { throw offscreenFailure("Unchanged asset rebuilt after replacement.") }
+
+            preview.key("d")
+            try sample()
+            guard preview.status.contains("50%"), let beforeFailure = preparedExperiment.map(ObjectIdentifier.init)
+            else { throw offscreenFailure("Preview did not switch to 50%.") }
+            preview.key("d")
+            try sample()
+            guard preview.problem == "25% preview setup failed.",
+                preparedExperiment.map(ObjectIdentifier.init) == beforeFailure
+            else {
+                throw offscreenFailure("Failed character size change did not retain the last good preview.")
+            }
+            preview.key("d")
+            try sample()
+            guard preview.problem == nil, preview.status.contains("100%"),
+                let recovered = preparedExperiment.map(ObjectIdentifier.init), recovered != beforeFailure
+            else {
+                throw offscreenFailure("Preview could not cycle past a failed character size.")
+            }
 
             let allocated = device.currentAllocatedSize
             var times: [Double] = []

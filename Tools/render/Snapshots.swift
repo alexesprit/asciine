@@ -112,7 +112,6 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
     else { throw snapshotError("Metal is required for offscreen capture.") }
     let seed: UInt64 = 2_770_075_649
     let width = 960, height = 600, cols = 192, rows = 60
-    let denser = false
     let scale: Float = 1
     let ticksPerSecond = 60
     var frames: [SnapshotFrame] = []
@@ -127,7 +126,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
             let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
         else { throw snapshotError("Could not initialize the \(backend.rawValue) fixture.") }
         renderer.selectBackend(backend)
-        renderer.layout(pixels: CGSize(width: width, height: height), scale: CGFloat(scale), denser: denser)
+        renderer.layout(pixels: CGSize(width: width, height: height), scale: CGFloat(scale))
         guard renderer.cols == cols, renderer.rows == rows else {
             throw snapshotError(
                 "Fixture expected grid \(cols)x\(rows), got \(renderer.cols)x\(renderer.rows).")
@@ -143,7 +142,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
                 seed: seed, tick: tick, ticksPerSecond: ticksPerSecond,
                 width: width, height: height, cols: cols, rows: rows,
                 cellWidth: renderer.cellW, cellHeight: renderer.cellH,
-                scale: scale, lowest: 0, denser: denser)
+                scale: scale, lowest: 0, denser: false)
             let camera = scene.cam, time = scene.time
             let command = try drawOffscreen(renderer, scene, into: target)
             command.waitUntilCompleted()

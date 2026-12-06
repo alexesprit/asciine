@@ -58,13 +58,14 @@ struct GridMetrics {
 }
 
 extension GridMetrics {
-    static func cellWidth(pixels: CGSize, scale: CGFloat, denser: Bool) -> Int {
+    static func cellWidth(pixels: CGSize, scale: CGFloat, cellScale: CellScale) -> Int {
         let s = max(scale, 1)
         let wPt = pixels.width / s, hPt = pixels.height / s
         // at least ~110 columns and ~60 rows, whichever asks for smaller cells
         let cwPt = min(wPt / 110, hPt / 60 / 2)
         let normalWidth = max(Int((cwPt * s).rounded()), 4)
-        return denser ? (normalWidth + 1) / 2 : normalWidth
+        // Scale the integer Normal width so the 50% preset keeps Denser's rounding.
+        return max(Int((Double(normalWidth) * cellScale.rawValue).rounded()), 1)
     }
 
     init(pixels: CGSize, cellWidth: Int) {

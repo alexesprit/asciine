@@ -34,7 +34,7 @@ struct BenchmarkTarget {
 struct Trial {
     let directory: String
     let scenario: String
-    let denser: Bool?
+    let cellScale: CellScale?
     let fps: Int
     let target: BenchmarkTarget
     let repetition: Int
@@ -91,20 +91,24 @@ struct BenchmarkPlan {
         }
         self.targets = targets
 
-        let selected: [(name: String, denser: Bool?, fps: Int)]
+        let selected: [(name: String, cellScale: CellScale?, fps: Int)]
         if mode == .suite {
-            guard arguments["--density"] == nil, arguments["--fps"] == nil else {
-                throw BenchmarkError("Use single or compare mode to select density and FPS.")
+            guard arguments["--cell-scale"] == nil, arguments["--density"] == nil, arguments["--fps"] == nil else {
+                throw BenchmarkError("Use single or compare mode to select cell scale and FPS.")
             }
             selected = scenarios
         } else {
-            let density = arguments["--density"] ?? "normal"
-            guard ["normal", "denser"].contains(density),
-                let limit = FrameLimit(argument: arguments["--fps"] ?? "30")
-            else {
-                throw BenchmarkError("Expected --density normal|denser and --fps a positive integer or unlimited.")
+            let scale = try CellScale.commandLine(arguments["--cell-scale"], density: arguments["--density"]) ?? .normal
+            guard let limit = FrameLimit(argument: arguments["--fps"] ?? "30") else {
+                throw BenchmarkError("Expected a positive integer or unlimited for --fps.")
             }
-            selected = [("\(density)-\(limit.title.lowercased())", density == "denser", limit.rawValue)]
+            let name: String
+            switch scale {
+            case .normal: name = "normal"
+            case .denser: name = "denser"
+            case .threeQuarters, .quarter: name = "scale-\(scale.rawValue)"
+            }
+            selected = [("\(name)-\(limit.title.lowercased())", scale, limit.rawValue)]
         }
         guard order != .abba || (mode == .compare && targets.count == 2 && repetitions.isMultiple(of: 2)) else {
             throw BenchmarkError("ABBA requires two comparison targets and an even number of repetitions per target.")
@@ -123,14 +127,14 @@ struct BenchmarkPlan {
         }
 
         var trials: [Trial] = []
-        func append(_ row: (name: String, denser: Bool?, fps: Int), target: BenchmarkTarget, round: Int) {
+        func append(_ row: (name: String, cellScale: CellScale?, fps: Int), target: BenchmarkTarget, round: Int) {
             let directory =
                 mode == .suite && repetitions == 1
                 ? row.name
                 : String(format: "%04d", trials.count + 1) + "-\(row.name)-\(target.label)"
             trials.append(
                 Trial(
-                    directory: directory, scenario: row.name, denser: row.denser, fps: row.fps,
+                    directory: directory, scenario: row.name, cellScale: row.cellScale, fps: row.fps,
                     target: target, repetition: round + 1))
         }
         if mode == .compare && (order == .forward || order == .reverse) {

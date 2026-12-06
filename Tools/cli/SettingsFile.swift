@@ -50,13 +50,16 @@ func readSettings(_ path: URL) throws -> [String: Any] {
 
 func effectiveSettings(_ values: [String: Any]) -> [String: Any] {
     let frameLimit = (values["frameLimit"] as? Int).flatMap(FrameLimit.init(rawValue:)) ?? .fps30
-    return [
+    let cellScale = CellScale(saved: values["cellScale"], legacyDenser: values["denser"])
+    var settings: [String: Any] = [
         "spanning": values["spanning"] as? Bool ?? false,
         "hud": values["hud"] as? Bool ?? true, "showPerformance": values["showPerformance"] as? Bool ?? false,
-        "denser": values["denser"] as? Bool ?? false, "frameLimit": frameLimit.rawValue,
+        "cellScale": cellScale.rawValue, "frameLimit": frameLimit.rawValue,
         "scene": (SceneChoice(rawValue: values["scene"] as? String ?? "") ?? .aquarium).rawValue,
         "backend": (RenderBackend(rawValue: values["backend"] as? String ?? "") ?? .cpu).rawValue,
     ]
+    settings["denser"] = cellScale.legacyDenser
+    return settings
 }
 
 func atomicSettingsWrite(_ data: Data, to path: URL, permissions: NSNumber?) throws {
@@ -79,6 +82,9 @@ func atomicSettingsWrite(_ data: Data, to path: URL, permissions: NSNumber?) thr
 func updateSettings(_ path: URL, _ changes: [String: Any], normalizeBackend: Bool = true) throws -> [String: Any] {
     var values = try readSettings(path)
     values.merge(changes) { _, requested in requested }
+    if let requestedScale = changes["cellScale"] as? Double, let scale = CellScale(rawValue: requestedScale) {
+        values["denser"] = scale.legacyDenser
+    }
     if normalizeBackend, let raw = values["backend"] as? String, let backend = RenderBackend(rawValue: raw) {
         values["backend"] = backend.rawValue
     }

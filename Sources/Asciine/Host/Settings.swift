@@ -17,7 +17,7 @@ enum Settings {
         var spanning = false
         var hud = true
         var showPerformance = false
-        var denser = false
+        var cellScale = CellScale.normal
         var frameLimit = FrameLimit.fps30
         var scene = SceneChoice.aquarium
         var oceanRain = RainMode.off
@@ -36,7 +36,7 @@ enum Settings {
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
             if let v = source("hud") as? Bool { hud = v }
             if let v = source("showPerformance") as? Bool { showPerformance = v }
-            if let v = source("denser") as? Bool { denser = v }
+            cellScale = CellScale(saved: source("cellScale"), legacyDenser: source("denser"))
             if let v = source("frameLimit") as? Int, let limit = FrameLimit(rawValue: v) { frameLimit = limit }
             if let v = source("backend") as? String, let backend = RenderBackend(rawValue: v) { self.backend = backend }
             if let v = source("technique") as? String, let technique = RenderTechnique(rawValue: v) {
@@ -92,14 +92,15 @@ enum Settings {
 
     private static func save(_ values: Values) {
         guard values != current() else { return }
-        let saved: [String: Any] = [
+        var saved: [String: Any] = [
             "oceanRain": values.oceanRain.rawValue, "oceanTime": values.oceanTime, "scene": values.scene.rawValue,
             "hud": values.hud,
             "showPerformance": values.showPerformance,
-            "spanning": values.spanning, "denser": values.denser,
+            "spanning": values.spanning, "cellScale": values.cellScale.rawValue,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
             "technique": values.technique.rawValue,
         ]
+        saved["denser"] = values.cellScale.legacyDenser
         if let data = try? PropertyListSerialization.data(fromPropertyList: saved, format: .xml, options: 0) {
             try? FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -124,9 +125,9 @@ enum Settings {
         set { var v = current(); v.showPerformance = newValue; save(v) }
     }
 
-    static var denser: Bool {
-        get { current().denser }
-        set { var v = current(); v.denser = newValue; save(v) }
+    static var cellScale: CellScale {
+        get { current().cellScale }
+        set { var v = current(); v.cellScale = newValue; save(v) }
     }
 
     static var sceneOptions: SceneOptions {
@@ -182,7 +183,7 @@ final class SettingsSheet: NSObject {
     private let spanBox = NSButton(checkboxWithTitle: "Span displays", target: nil, action: nil)
     private let hudBox = NSButton(checkboxWithTitle: "Show the status line", target: nil, action: nil)
     private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
-    private let densityPopup = NSPopUpButton()
+    private let cellScalePopup = NSPopUpButton()
     private let frameLimitPopup = NSPopUpButton()
     private let rainPopup = NSPopUpButton()
     private let oceanPopup = NSPopUpButton()
@@ -207,7 +208,7 @@ final class SettingsSheet: NSObject {
 
         let title = NSTextField(labelWithString: "Asciine")
         title.font = .boldSystemFont(ofSize: 14)
-        let densityLabel = NSTextField(labelWithString: "ASCII density")
+        let cellScaleLabel = NSTextField(labelWithString: "Character size")
         let backendLabel = NSTextField(labelWithString: "Rendering backend")
         let techniqueLabel = NSTextField(labelWithString: "Technique")
         let frameLimitLabel = NSTextField(labelWithString: "FPS limit")
@@ -221,10 +222,11 @@ final class SettingsSheet: NSObject {
         hudBox.action = #selector(changed)
         performanceBox.target = self
         performanceBox.action = #selector(changed)
-        densityPopup.addItems(withTitles: ["Normal", "Denser"])
-        densityPopup.setAccessibilityLabel(densityLabel.stringValue)
-        densityPopup.target = self
-        densityPopup.action = #selector(changed)
+        cellScalePopup.addItems(withTitles: CellScale.allCases.map(\.percent))
+        cellScalePopup.toolTip = "Smaller characters show more detail."
+        cellScalePopup.setAccessibilityLabel(cellScaleLabel.stringValue)
+        cellScalePopup.target = self
+        cellScalePopup.action = #selector(changed)
         frameLimitPopup.setAccessibilityLabel(frameLimitLabel.stringValue)
         frameLimitPopup.target = self
         frameLimitPopup.action = #selector(changed)
@@ -257,9 +259,9 @@ final class SettingsSheet: NSObject {
         techniquePopup.action = #selector(techniqueChanged)
         techniqueNote.textColor = .secondaryLabelColor
         techniqueNote.preferredMaxLayoutWidth = 220
-        let densityRow = NSStackView(views: [densityLabel, densityPopup])
-        densityRow.orientation = .horizontal
-        densityRow.spacing = 10
+        let cellScaleRow = NSStackView(views: [cellScaleLabel, cellScalePopup])
+        cellScaleRow.orientation = .horizontal
+        cellScaleRow.spacing = 10
         let frameLimitRow = NSStackView(views: [frameLimitLabel, frameLimitPopup])
         frameLimitRow.orientation = .horizontal
         frameLimitRow.spacing = 10
@@ -271,7 +273,7 @@ final class SettingsSheet: NSObject {
         doneRow.orientation = .horizontal
 
         let stack = NSStackView(views: [
-            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow,
+            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, cellScaleRow, frameLimitRow,
             backendRow, techniqueRow, techniqueNote, doneRow,
         ])
         stack.orientation = .vertical
@@ -317,7 +319,7 @@ final class SettingsSheet: NSObject {
         spanBox.state = Settings.spanning ? .on : .off
         hudBox.state = Settings.hud ? .on : .off
         performanceBox.state = Settings.showPerformance ? .on : .off
-        densityPopup.selectItem(at: Settings.denser ? 1 : 0)
+        cellScalePopup.selectItem(withTitle: Settings.cellScale.percent)
         let limit = Settings.frameLimit
         let limits = FrameLimit.presets.contains(limit) ? FrameLimit.presets : [limit] + FrameLimit.presets
         frameLimitPopup.removeAllItems()
@@ -354,7 +356,7 @@ final class SettingsSheet: NSObject {
         Settings.spanning = spanBox.state == .on
         Settings.hud = hudBox.state == .on
         Settings.showPerformance = performanceBox.state == .on
-        Settings.denser = densityPopup.indexOfSelectedItem == 1
+        Settings.cellScale = CellScale.allCases[cellScalePopup.indexOfSelectedItem]
         if let time = oceanPopup.titleOfSelectedItem { Settings.oceanTime = time }
         Settings.scene = SceneChoice.allCases[scenePopup.indexOfSelectedItem]
         if let title = backendPopup.titleOfSelectedItem,

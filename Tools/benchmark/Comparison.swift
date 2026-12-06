@@ -1,7 +1,18 @@
 #if SWIFT_PACKAGE
 import AsciineEngine
 #endif
+import CoreFoundation
 import Foundation
+
+private func recordedCellScale(_ configuration: [String: Any]) -> CellScale? {
+    if let value = configuration["cellScale"] {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return CellScale(rawValue: number.doubleValue)
+    }
+    guard let denser = configuration["denser"] as? NSNumber, CFGetTypeID(denser) == CFBooleanGetTypeID()
+    else { return nil }
+    return denser.boolValue ? .denser : .normal
+}
 
 func compareRuns(cpu: String, gpu: String) throws {
     func load(_ base: String, _ scenario: String, _ name: String) throws -> [String: Any] {
@@ -35,17 +46,24 @@ func compareRuns(cpu: String, gpu: String) throws {
     ]
     var includesLegacyHybrid = false
     var workloadMismatches: [String] = []
-    for (name, denser, _) in scenarios {
+    for (name, cellScale, _) in scenarios {
         let a = try load(cpu, name, "summary"), b = try load(gpu, name, "summary")
         let cpuW = "CPU Power (W)", gpuW = "GPU Power (W)", combinedW = "Combined Power (W)"
         let rails = [cpuW, gpuW, combinedW].map { pair(power(a, rail: $0), power(b, rail: $0)) }
-        guard denser != nil else {
+        guard let cellScale else {
             scenariosTable.append("| \(name) | — | \(rails.joined(separator: " | ")) | — |")
             continue
         }
 
         var configA = try load(cpu, name, "configuration")
         var configB = try load(gpu, name, "configuration")
+        guard recordedCellScale(configA) == cellScale, recordedCellScale(configB) == cellScale else {
+            throw BenchmarkError("Missing, invalid, or mismatched character size for \(name).")
+        }
+        configA.removeValue(forKey: "cellScale")
+        configA.removeValue(forKey: "denser")
+        configB.removeValue(forKey: "cellScale")
+        configB.removeValue(forKey: "denser")
         let backendA = configA.removeValue(forKey: "backend") as? String ?? "cpu"
         let backendB = configB.removeValue(forKey: "backend") as? String ?? ""
         includesLegacyHybrid = includesLegacyHybrid || backendB == "hybrid"

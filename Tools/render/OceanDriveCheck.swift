@@ -19,8 +19,8 @@ func checkOceanDrive(device: MTLDevice) throws {
         return OceanDriveScene(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, traffic: traffic)
     }
-    for denser in [false, true] {
-        renderer.layout(pixels: size, scale: 1, denser: denser)
+    for cellScale in [CellScale.normal, .denser] {
+        renderer.layout(pixels: size, scale: 1, cellScale: cellScale)
         let moving = streetWithVisibleTraffic()
         let missing = moving.geometry.missingBundledAssets(traffic: true)
         guard missing.isEmpty else { throw snapshotError("Required assets failed: \(missing.joined(separator: ", "))") }

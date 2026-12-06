@@ -17,7 +17,7 @@ make install          # installs into ~/Library/Screen Savers/
 
 To build for both Apple Silicon and Intel, pass `ARCHS="arm64 x86_64"` to Make. Use `ARCHS=x86_64` for an Intel-only build.
 
-Choose **Asciine** in System Settings → Screen Saver. Open Options to see a live preview while choosing the scene, rendering backend, ASCII density, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
+Choose **Asciine** in System Settings → Screen Saver. Open Options to see a live preview while choosing the scene, rendering backend, character size, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
 
 ## Terminal controls
 
@@ -25,11 +25,13 @@ Choose **Asciine** in System Settings → Screen Saver. Open Options to see a li
 Tools/asciine help
 Tools/asciine use
 Tools/asciine config show
-Tools/asciine config set --scene spheres --backend gpu --density denser --fps 60 --hud on
+Tools/asciine config set --scene spheres --backend gpu --cell-scale 0.5 --fps 60 --hud on
 Tools/asciine start
 ```
 
 The selection command updates the macOS wallpaper store and saves a backup beside it. The configuration command prints the settings file path. Asciine stores its own preferences under `Application Support/io.github.alexesprit.asciine/settings.plist` in the host’s Library and starts with Aquarium, CPU rendering and 30 FPS.
+
+`--cell-scale` takes `1` (Normal), `0.75`, `0.5` (Denser), or `0.25`. Smaller characters show more detail. Actual grid dimensions depend on the viewport and pixel rounding. Existing `--density normal` and `--density denser` commands still work.
 
 ## Author Blender assets
 

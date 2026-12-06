@@ -40,6 +40,8 @@ build/asciine-render --scene spheres --compare
 build/asciine-render snapshot capture build/sphere-snapshots local --scene spheres
 ```
 
+For a tighter character grid, add `--cell-scale 0.75`, `0.5`, or `0.25` to a single-view render or a `raytrace` run. The legacy `--denser` flag selects `0.5`. The `--compare` command uses fixed grid fixtures.
+
 Snapshot capture requires a new directory and writes both backends' intermediate stages and composites at three fixed ticks. Use a fixed seed and explicit simulation time to repeat a capture. See the [visual regression guide](visual-regression.md) for fixture settings and tolerances.
 
 ![Spheres on the GPU at simulation tick 435](../Tests/visual/spheres/gpu-spheres-435.png)

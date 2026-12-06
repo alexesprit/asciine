@@ -52,10 +52,10 @@ dismissal for the selected active trials without sampling power.
 ## Run one scenario or compare backends
 
 ```sh
-build/energy/asciine-benchmark run --mode single --backend gpu --density denser --fps unlimited \
+build/energy/asciine-benchmark run --mode single --backend gpu --cell-scale 0.5 --fps unlimited \
   --warmup 30 --duration 90 --cooldown 45 --repetitions 3 --output build/gpu-denser-unlimited
 
-build/energy/asciine-benchmark run --mode compare --backends cpu,gpu --density denser --fps 60 \
+build/energy/asciine-benchmark run --mode compare --backends cpu,gpu --cell-scale 0.5 --fps 60 \
   --warmup 60 --duration 125 --cooldown 45 --cooldown-timeout 240 \
   --repetitions 4 --order abba --output build/cpu-gpu-denser-60
 ```
@@ -63,7 +63,10 @@ build/energy/asciine-benchmark run --mode compare --backends cpu,gpu --density d
 All durations are in seconds. The defaults are 60 seconds of warm-up, 125
 nominal one-second measurement samples, and at least 30 seconds of cooldown.
 The cooldown timeout defaults to the cooldown duration plus 150 seconds.
-Single and compare default to Normal 30 FPS. A repetition is one run of
+Single and compare default to Normal 30 FPS and accept `--cell-scale 1|0.75|0.5|0.25`.
+The legacy `--density normal|denser` maps to `1` and `0.5`. Preserved saver
+bundles that report only the legacy density support those two scales.
+A repetition is one run of
 each selected target in a comparison, or one pass through the matrix in
 suite mode. Single and compare also accept any positive integer for `--fps`,
 or `unlimited`. The saver uses the requested frame interval, and the reports

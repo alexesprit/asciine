@@ -1,6 +1,6 @@
 // Renders frames of the scene off screen: a PNG to look at, or plain text.
 //
-//   asciine-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
+//   asciine-render [--size 1512x982] [--scale 2] [--cell-scale 1|0.75|0.5|0.25] [--times 5,12,30] [--seed 7]
 //               [--out frame.png] [--text] [--no-hud]
 //   asciine-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 
@@ -76,6 +76,7 @@ var technique = RenderTechnique.rasterization
 var rainMode: RainMode?
 var oceanTime: OceanDriveClock?
 var denser = false
+var cellScaleArgument: String?
 var compare = false
 var video: (start: Double, length: Double, fps: Double)?
 
@@ -95,6 +96,12 @@ while !args.isEmpty {
     case "--no-hud": hud = false
     case "--debug": debug = true
     case "--denser": denser = true
+    case "--cell-scale":
+        guard cellScaleArgument == nil else {
+            FileHandle.standardError.write(Data("Repeated option --cell-scale.\n".utf8))
+            exit(2)
+        }
+        cellScaleArgument = value()
     case "--compare": compare = true
     case "--scene":
         guard let selected = SceneChoice(rawValue: value()) else {
@@ -143,6 +150,17 @@ if (rainMode != nil || oceanTime != nil) && (choice != .oceanDrive || compare) {
     exit(2)
 }
 
+let cellScale: CellScale
+do {
+    if compare, cellScaleArgument != nil {
+        throw offscreenFailure("--compare uses fixed grids. Use --cell-scale when capturing a render.")
+    }
+    cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(2)
+}
+
 guard let device = MTLCreateSystemDefaultDevice(),
     let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
 else {
@@ -178,7 +196,7 @@ guard SceneRenderer.supports(pixels: pixels) else {
     FileHandle.standardError.write(Data("Render target must be at least 16 by 16 pixels.\n".utf8))
     exit(2)
 }
-renderer.layout(pixels: pixels, scale: scale, denser: denser)
+renderer.layout(pixels: pixels, scale: scale, cellScale: cellScale)
 let options = SceneOptions(
     rain: rainMode ?? .off, clock: oceanTime ?? .fixed(0),
     environment: ProcessInfo.processInfo.environment)

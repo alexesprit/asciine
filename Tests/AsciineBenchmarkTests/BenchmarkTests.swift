@@ -48,7 +48,7 @@ struct BenchmarkTests {
         let gpu = try BenchmarkPlan([
             "--mode": "single", "--backend": "gpu", "--fps": "Unlimited", "--density": "denser",
         ])
-        #expect(gpu.trials.count == 1 && gpu.trials[0].fps == 0 && gpu.trials[0].denser == true)
+        #expect(gpu.trials.count == 1 && gpu.trials[0].fps == 0 && gpu.trials[0].cellScale == .denser)
         for fps in [1, 24, 30, 40, 45, 50, 60, 120] {
             let plan = try BenchmarkPlan(["--mode": "single", "--density": "denser", "--fps": String(fps)])
             #expect(plan.trials[0].fps == fps && plan.trials[0].scenario == "denser-\(fps)")
@@ -78,13 +78,37 @@ struct BenchmarkTests {
             (try? summarizeFrames([idleFrame], expected: nil, displays: [], start: 1.5, end: 4, minimum: 1)) == nil)
     }
 
+    @Test func resolvesCellScaleAndMatchesLegacyTelemetry() throws {
+        let plan = try BenchmarkPlan(["--mode": "single", "--cell-scale": "0.25"])
+        #expect(plan.trials.first?.cellScale == .quarter)
+        #expect(try CellScale.commandLine("0.5", density: "denser") == .denser)
+        #expect(throws: (any Error).self) { try CellScale.commandLine("0.75", density: "denser") }
+        #expect(throws: (any Error).self) { try CellScale.commandLine("0", density: nil) }
+        #expect(throws: (any Error).self) { try BenchmarkPlan(["--cell-scale": "0.25"]) }
+
+        let fields = [
+            "20 1 1 1 960 600 192 60 1 30 1 0 0 0 0",
+            "1 30 30 1 1 1 1 1 1 30 1 1 1 1",
+            "1 1 7 0",
+        ].joined(separator: " ")
+        let legacy = #"{"eventMessage":"ASCIINE_ENERGY \#(fields)"}"#
+        let current = #"{"eventMessage":"ASCIINE_ENERGY \#(fields) 0.25"}"#
+        let rows = try parseFrames(legacy + "\n" + current)
+        #expect(rows.map { $0["cellScale"] } == [0.5, 0.25])
+        var expected: [String: Any] = ["denser": true, "frameLimit": 30, "hud": true]
+        #expect(rows[0].matches(expected, benchmark: false))
+        expected["cellScale"] = 0.25
+        #expect(!rows[0].matches(expected, benchmark: false))
+        #expect(rows[1].matches(expected, benchmark: false))
+    }
+
     @Test func writesEffectiveSettings() throws {
         let output = try makeOutputDirectory()
         defer { try? files.removeItem(at: output) }
 
         let settings = output.appendingPathComponent("settings.plist")
         let legacySettings: [String: Any] = [
-            "music": true, "volume": 0.2, "preset": "twilight", "hud": false, "lowest": 0.7,
+            "music": true, "volume": 0.2, "preset": "twilight", "hud": false, "lowest": 0.7, "denser": true,
         ]
         try PropertyListSerialization.data(fromPropertyList: legacySettings, format: .xml, options: 0).write(
             to: settings)
@@ -92,6 +116,7 @@ struct BenchmarkTests {
         #expect(effective["backend"] as? String == "gpu" && effective["frameLimit"] as? Int == 0)
         #expect(effective["hud"] as? Bool == false && effective["music"] == nil && effective["volume"] == nil)
         #expect(effective["lowest"] == nil && effective["scene"] as? String == "aquarium")
+        #expect(effective["cellScale"] as? Double == 0.5)
         let spheres = try updateSettings(settings, ["scene": "spheres"])
         #expect(spheres["scene"] as? String == "spheres")
         let stored = try readSettings(settings)
@@ -99,11 +124,50 @@ struct BenchmarkTests {
         #expect(stored["lowest"] as? Double == 0.7)
         let binding = BenchmarkReef(
             displayID: 1, displayUUID: "display", displayName: "Test", width: 960, height: 600, seed: 2_770_075_649)
-        let scenario = try scenarioSettings(settings, denser: false, fps: 30, reefs: [binding], backend: "gpu")
+        let quarter = try updateSettings(settings, ["cellScale": 0.25])
+        #expect(quarter["cellScale"] as? Double == 0.25 && quarter["denser"] == nil)
+        #expect(try readSettings(settings)["denser"] == nil)
+        let scenario = try scenarioSettings(settings, cellScale: .normal, fps: 30, reefs: [binding], backend: "gpu")
         let bindings = scenario["benchmarkReefs"] as? [[String: Any]]
         #expect(scenario["music"] as? Bool == false && bindings?.first?["preset"] as? String == "blue")
         #expect(scenario["lowest"] as? Double == 0 && scenario["scene"] as? String == "aquarium")
         #expect(bindings?.first.flatMap(BenchmarkReef.init)?.seed == binding.seed)
+        #expect(scenario["cellScale"] as? Double == 1 && scenario["denser"] as? Bool == false)
+    }
+
+    @Test func comparesLegacyAndCurrentRunsWithRecordedCellScales() throws {
+        let output = try makeOutputDirectory()
+        defer { try? files.removeItem(at: output) }
+        let cpu = output.appendingPathComponent("cpu")
+        let gpu = output.appendingPathComponent("gpu")
+        let views: [[String: Any]] = (1...3).map { display in
+            [
+                "display_id": display, "display": "Test \(display)", "target": "960×600", "grid": "192×60",
+                "preset": "blue", "seed": 7, "fps": 30.0,
+            ]
+        }
+        for (backend, root) in [("cpu", cpu), ("gpu", gpu)] {
+            for scenario in scenarios {
+                let directory = root.appendingPathComponent(scenario.name)
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                try saveJSON(["views": views], to: directory.appendingPathComponent("summary.json"))
+                guard let scale = scenario.cellScale else { continue }
+                var configuration: [String: Any] = ["backend": backend]
+                configuration["cellScale"] = backend == "gpu" ? scale.rawValue : nil
+                configuration["denser"] = backend == "cpu" ? scale.legacyDenser : nil
+                try saveJSON(configuration, to: directory.appendingPathComponent("configuration.json"))
+            }
+        }
+        try compareRuns(cpu: cpu.path, gpu: gpu.path)
+        let normal = cpu.appendingPathComponent("normal-30/configuration.json")
+        let invalid: [[String: Any]] = [
+            [:], ["denser": 0], ["cellScale": true], ["cellScale": "bad", "denser": false], ["cellScale": 0.5],
+        ]
+        for var configuration in invalid {
+            configuration["backend"] = "cpu"
+            try saveJSON(configuration, to: normal)
+            #expect(throws: BenchmarkError.self) { try compareRuns(cpu: cpu.path, gpu: gpu.path) }
+        }
     }
 
     @Test func reportsThroughputMismatch() throws {

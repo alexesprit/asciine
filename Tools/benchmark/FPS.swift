@@ -39,7 +39,8 @@ private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL) throws -> 
     let settings = try readSettings(
         home.appendingPathComponent("Library/Application Support/io.github.alexesprit.asciine/settings.plist"))
     let expected: [String: Any] = [
-        "backend": backend.rawValue, "frameLimit": 0, "denser": true, "hud": true, "showPerformance": false,
+        "backend": backend.rawValue, "frameLimit": 0, "cellScale": CellScale.denser.rawValue, "hud": true,
+        "showPerformance": false,
         "lowest": 0, "music": false, "benchmarkReefs": settings["benchmarkReefs"] ?? [],
     ]
     guard let view = rows.first,

@@ -36,7 +36,8 @@ func compareBackends(device: MTLDevice) throws {
         && (device.supportsCounterSampling(.atStageBoundary) || device.supportsCounterSampling(.atDispatchBoundary))
     var stageSamples: [RenderBackend: [GPUStageTimings.Stage: [Double]]] = [:]
     var verifiedProfiles = 0
-    for (width, height, denser) in [(1200, 800, false), (801, 1279, true), (122, 91, false)] {
+    let viewports: [(Int, Int, CellScale)] = [(1200, 800, .normal), (801, 1279, .denser), (122, 91, .normal)]
+    for (width, height, cellScale) in viewports {
         let size = CGSize(width: width, height: height)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width,
@@ -50,8 +51,8 @@ func compareBackends(device: MTLDevice) throws {
                 let targetGPU = device.makeTexture(descriptor: desc)
             else { throw failure("Could not allocate comparison renderers and targets.") }
             gpu.selectBackend(.gpu)
-            cpu.layout(pixels: size, scale: 1, denser: denser)
-            gpu.layout(pixels: size, scale: 1, denser: denser)
+            cpu.layout(pixels: size, scale: 1, cellScale: cellScale)
+            gpu.layout(pixels: size, scale: 1, cellScale: cellScale)
             let scenes = (0..<2).map { _ in
                 ReefScene(cols: cpu.cols, rows: cpu.rows, cellAspect: cpu.cellAspect, seed: seed)
             }

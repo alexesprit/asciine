@@ -120,7 +120,10 @@ private func activeViews(since start: Double, expected: [String: Any], displays:
 
 private func activate(start: Double, expected: [String: Any], displays: [Display]) throws {
     try run(["/usr/bin/open", "-a", "/System/Library/CoreServices/ScreenSaverEngine.app"])
-    try waitUntil("Did not see all full-size rendering views with the requested settings and backend.") {
+    let cellScale = CellScale(saved: expected["cellScale"], legacyDenser: expected["denser"])
+    let hint =
+        cellScale.legacyDenser == nil ? " The selected saver must support --cell-scale \(cellScale.rawValue)." : ""
+    try waitUntil("Did not see all full-size rendering views with the requested settings and backend." + hint) {
         (try? activeViews(since: start, expected: expected, displays: displays)) != nil
     }
 }
@@ -521,7 +524,7 @@ func benchmark(_ arguments: [String: String]) throws {
         }
         var reference: [String: Double]?
         var grids: [String: [UInt32: [Double]]] = [:]
-        for trial in plan.trials where !verifyOnly || trial.denser != nil {
+        for trial in plan.trials where !verifyOnly || trial.cellScale != nil {
             try interrupt.check()
             let name = trial.directory
             let target = trial.target
@@ -543,10 +546,10 @@ func benchmark(_ arguments: [String: String]) throws {
                     : try cooldown(
                         directory, plan: plan, conditions: conditions,
                         samplers: samplers, reference: &reference)
-                if trial.denser != nil { try checkScreenLock(in: directory, plan: plan, verifyOnly: verifyOnly) }
+                if trial.cellScale != nil { try checkScreenLock(in: directory, plan: plan, verifyOnly: verifyOnly) }
                 try conditions.verify(snapshot(directory, "start"), active: false, checkSettings: true)
-                let expected = try trial.denser.map {
-                    try scenarioSettings(settings, denser: $0, fps: trial.fps, reefs: reefs, backend: target.setting)
+                let expected = try trial.cellScale.map {
+                    try scenarioSettings(settings, cellScale: $0, fps: trial.fps, reefs: reefs, backend: target.setting)
                 }
                 try saveJSON(expected as Any? ?? NSNull(), to: directory.appendingPathComponent("configuration.json"))
                 if verifyOnly, let expected {
@@ -572,7 +575,7 @@ func benchmark(_ arguments: [String: String]) throws {
                 let reading = try String(
                     contentsOf: directory.appendingPathComponent("powermetrics.txt"), encoding: .utf8)
                 let summary = try summarizePower(reading, minimum: plan.minimumPower)
-                let result = ScenarioResult(power: summary, views: views, idle: trial.denser == nil ? nil : idle)
+                let result = ScenarioResult(power: summary, views: views, idle: trial.cellScale == nil ? nil : idle)
                 var values = result.values
                 values["target"] = target.label
                 if !views.isEmpty { values["verified_backend"] = target.setting }

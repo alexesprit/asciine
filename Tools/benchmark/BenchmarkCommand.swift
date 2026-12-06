@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import AsciineEngine
+#endif
 import Foundation
 
 let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
@@ -5,9 +8,9 @@ let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
 let build = root.appendingPathComponent("build/energy")
 let power = "/usr/bin/powermetrics"
 let sudo = "/usr/bin/sudo"
-let scenarios: [(name: String, denser: Bool?, fps: Int)] = [
-    ("idle", nil, 0), ("normal-30", false, 30), ("normal-60", false, 60),
-    ("denser-30", true, 30), ("denser-60", true, 60), ("denser-unlimited", true, 0),
+let scenarios: [(name: String, cellScale: CellScale?, fps: Int)] = [
+    ("idle", nil, 0), ("normal-30", .normal, 30), ("normal-60", .normal, 60),
+    ("denser-30", .denser, 30), ("denser-60", .denser, 60), ("denser-unlimited", .denser, 0),
 ]
 
 typealias BenchmarkError = CommandError
@@ -77,7 +80,8 @@ let usage = """
       asciine-benchmark run [--mode suite|single|compare] [--output DIRECTORY] [--notes TEXT]
         suite or single: [--backend TARGET]
         compare: --backends TARGET,TARGET[,TARGET...]
-        single or compare: [--density normal|denser] [--fps FPS|unlimited]
+        single or compare: [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited]
+        Legacy alias: --density normal|denser.
         [--warmup SECONDS] [--duration SECONDS] [--cooldown SECONDS] [--cooldown-timeout SECONDS]
         [--repetitions COUNT] [--order forward|reverse|alternating|counterbalanced|abba]
         [--preflight | --verify-only]
@@ -111,7 +115,7 @@ private func runBenchmarkCommand() throws {
             options(
                 arguments.dropFirst(),
                 values: [
-                    "--output", "--notes", "--mode", "--backend", "--backends", "--density",
+                    "--output", "--notes", "--mode", "--backend", "--backends", "--cell-scale", "--density",
                     "--fps", "--warmup", "--duration", "--cooldown", "--cooldown-timeout",
                     "--repetitions", "--order",
                 ],
