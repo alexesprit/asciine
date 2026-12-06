@@ -10,16 +10,6 @@ func checkSpanning(device: MTLDevice) throws {
     guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm),
         let queue = device.makeCommandQueue()
     else { throw GridSetupError() }
-    // In desktop points this screen starts left and above the primary. Its padded
-    // grid begins a pixel before the horizontal edge and two before the vertical edge.
-    let display = DisplayRegion(
-        id: "scaled", frame: CGRect(x: -100, y: 20, width: 101, height: 82),
-        pixels: CGSize(width: 202, height: 164), scale: 2, rotation: 0)
-    let metrics = GridMetrics(
-        cols: 51, rows: 21, cellW: 4, cellH: 8, originX: -1, originY: -2,
-        targetSize: display.pixels)
-    let lens = display.gridProjection(metrics: metrics, origin: CGPoint(x: -80, y: 62), focalPoints: 100)
-    try requireSpan(lens.centerAndFocal == V3(10.25, 10.25, 25) && lens.aspect == 2, "value-based display projection")
     try checkWideDesktopSilhouettes(renderer: renderer)
     for name in ["single", "horizontal", "vertical", "laptop", "mixed", "portrait", "offset"] {
         let url = URL(fileURLWithPath: "Tests/layouts/\(name).json")

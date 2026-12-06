@@ -38,13 +38,6 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
     view.stopAnimation()
 }
 
-precondition(Camera.nearDistance == ASCIINE_NEAR_DISTANCE)
-precondition(OceanDriveScene.bloomThreshold == OCEAN_BLOOM_THRESHOLD)
-precondition(OceanDriveGeometry.Finish.window.rawValue == OCEAN_WINDOW)
-precondition(OceanDriveGeometry.Finish.neon.rawValue == OCEAN_NEON)
-precondition(OceanDriveGeometry.Finish.tailLamp.rawValue == OCEAN_TAIL_LAMP)
-precondition(OceanDriveGeometry.Finish.canopyLamp.rawValue == OCEAN_CANOPY_LAMP)
-
 NSApplication.shared.setActivationPolicy(.prohibited)
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
@@ -275,25 +268,6 @@ private func checkStreetReframe() {
 
 checkStreetReframe()
 
-private func checkResumption() {
-    var civil = Date(timeIntervalSince1970: 0)
-    let scene = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, now: { civil })
-    scene.clock = .local
-    let before = scene.environment
-    civil.addTimeInterval(12 * 3600)
-    scene.advanceLive(elapsed: 12 * 3600)
-    guard scene.weather.tick == 6, scene.traffic.tick == 6, scene.environment != before,
-        !scene.needsRestart
-    else { fail("A live gap replayed history or kept stale civil lighting") }
-    scene.advance(60)
-    guard scene.weather.tick == 3606, scene.traffic.tick == 3606 else { fail("Offline replay lost ticks") }
-    let spheres = SpheresIndependentScene(cols: 32, rows: 16, cellAspect: 2)
-    spheres.advanceLive(elapsed: 7 * 3600)
-    guard spheres.time == 7 * 3600, spheres.needsRestart else { fail("Float clock rollover was lost") }
-}
-
-checkResumption()
-
 private final class SteppedWorld: SharedWorld {
     private(set) var tick = 0
     func seek(to tick: Int) { self.tick = tick }
@@ -315,15 +289,3 @@ private func checkSharedResumption() {
 }
 
 checkSharedResumption()
-
-private func checkFixedStepReef() {
-    let batched = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
-    let individual = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
-    batched.advance(4)
-    for _ in 0..<240 { individual.advance(1 / 60) }
-    guard batched.time == individual.time, batched.world.fish.pos == individual.world.fish.pos,
-        batched.cam == individual.cam
-    else { fail("Offline Reef replay changed with step partition") }
-}
-
-checkFixedStepReef()

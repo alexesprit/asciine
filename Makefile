@@ -189,9 +189,9 @@ build/asciine-host: $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/Disp
 run: $(SAVER) build/asciine-host
 	build/asciine-host $(SAVER)
 
-build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.swift Tools/lifecycle-check/ShaderConstants.h $(GRID_DIR)/CameraConstants.h $(ASCIINE_SRC)/OceanDrive/Rendering/Shaders/OceanDriveConstants.h | $(TOOL_SHADERS)
+build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS)
 	@mkdir -p build
-	$(SWIFTC) -O -swift-version 5 -import-objc-header Tools/lifecycle-check/ShaderConstants.h -module-cache-path build/lifecycle-module-cache -o $@ $(filter %.swift,$^)
+	$(SWIFTC) -O -swift-version 5 -module-cache-path build/lifecycle-module-cache -o $@ $(filter %.swift,$^)
 
 check: check-selection check-host
 

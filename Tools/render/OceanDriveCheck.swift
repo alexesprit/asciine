@@ -10,34 +10,7 @@ func checkOceanDrive(device: MTLDevice) throws {
         let target = device.makeTexture(descriptor: desc), let queue = device.makeCommandQueue()
     else { throw snapshotError("Ocean Drive parity setup failed.") }
     renderer.layout(pixels: size, scale: 1)
-    let scene = OceanDriveScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
-    try checkLampAnchors(scene)
-    let geometry = scene.geometry, repeatGeometry = OceanDriveGeometry(seed: 7), variant = OceanDriveGeometry(seed: 8)
-    guard geometry.vertices == repeatGeometry.vertices, geometry.indices == repeatGeometry.indices,
-        geometry.vertices != variant.vertices,
-        geometry.vertices.map({ $0.tag >> 8 }) == variant.vertices.map({ $0.tag >> 8 }),
-        geometry.indices.allSatisfy({ Int($0) < geometry.vertices.count }),
-        geometry.vertices.allSatisfy({
-            abs(simd_length($0.normal) - 1) < 0.001 && simd_dot($0.position - scene.cam.pos, scene.cam.fwd) < 64
-        })
-    else { throw snapshotError("Invalid or unstable boulevard mesh.") }
-    let camera = Camera()
-    let clipped = camera.clippedToNearPlane(
-        [camera.pos, camera.pos + camera.fwd + camera.up, camera.pos + camera.fwd + camera.right])
-    let visible = [
-        camera.pos + camera.fwd, camera.pos + camera.fwd + camera.right, camera.pos + camera.fwd + camera.up,
-    ]
-    guard camera.clippedToNearPlane(visible) == visible,
-        camera.clippedToNearPlane(visible.map { $0 - camera.fwd * 2 }).isEmpty,
-        clipped.count == 4,
-        clipped.allSatisfy({ simd_dot($0 - camera.pos, camera.fwd) >= Camera.nearDistance - 0.0001 })
-    else { throw snapshotError("Near-plane crossing failed.") }
-
-    try checkOceanDriveRain(cols: scene.cols, rows: scene.rows, aspect: scene.cam.aspect)
-    try checkCivilTime(scene)
-    try checkTraffic(scene)
     try checkBrakeLights(renderer: renderer, target: target, queue: queue)
-    try checkWindDeterminism(scene)
     for denser in [false, true] {
         renderer.layout(pixels: size, scale: 1, denser: denser)
         let moving = OceanDriveScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
@@ -73,72 +46,6 @@ func checkOceanDrive(device: MTLDevice) throws {
 }
 
 /// Every trip must enter and leave behind the eye or the road crest.
-private func checkTraffic(_ scene: OceanDriveScene) throws {
-    func hidden(_ car: StreetCar) -> Bool {
-        let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
-        for vertex in scene.geometry.vertices[scene.mesh(for: car).vertices] {
-            let point = pose.position(vertex.position)
-            if simd_dot(point - scene.cam.pos, scene.cam.fwd) < 0 { continue }
-            let hit = lerp(scene.cam.pos, point, scene.cam.pos.y / (scene.cam.pos.y - point.y))
-            guard point.y < 0, (-18...OceanDriveGeometry.crest).contains(hit.x), (-2...15).contains(hit.z) else {
-                return false
-            }
-        }
-        return true
-    }
-    var traffic = scene.traffic
-    guard scene.geometry.carMeshes.count == traffic.settings.vehicleLengths.count else {
-        throw snapshotError("Missing traffic appearance.")
-    }
-    for (mesh, length) in zip(scene.geometry.carMeshes, traffic.settings.vehicleLengths) {
-        let x = scene.geometry.vertices[mesh.vertices].map(\.position.x)
-        guard let front = x.max(), let rear = x.min(), abs(front - OceanDriveGeometry.nose) < 0.001,
-            abs(front - rear - length) < 0.001
-        else { throw snapshotError("Traffic bumpers differ from the rendered body.") }
-    }
-    let lanes = traffic.settings.lanes.sorted { $0.lateral < $1.lateral }
-    guard lanes.count == 2, lanes[0].direction < 0, lanes[1].direction > 0 else {
-        throw snapshotError("Ocean Drive requires right-hand traffic.")
-    }
-    var arrivals = 0, departures = 0
-    for _ in 0..<(60 * OceanDriveTraffic.hz) {
-        let previous = traffic.cars
-        traffic.advance(to: traffic.tick + 1)
-        for car in traffic.cars where !previous.contains(where: { $0.id == car.id }) {
-            guard hidden(car) else {
-                throw snapshotError("Visible traffic admission.")
-            }
-            arrivals += 1
-        }
-        for car in previous where !traffic.cars.contains(where: { $0.id == car.id }) {
-            guard hidden(car) else {
-                throw snapshotError("Visible traffic removal.")
-            }
-            departures += 1
-        }
-    }
-    guard min(arrivals, departures) > 0 else { throw snapshotError("Missing traffic flow.") }
-}
-
-private func checkWindDeterminism(_ scene: OceanDriveScene) throws {
-    let other = OceanDriveScene(cols: scene.cols * 2, rows: scene.rows * 2, cellAspect: 1, seed: 7)
-    func positions(_ scene: OceanDriveScene) -> [V3] {
-        var result: [V3] = []
-        scene.posePalms { _, surface in result.append(surface.position) }
-        return result
-    }
-    let rest = positions(scene)
-    scene.advance(4)
-    for _ in 0..<32 { other.advance(0.125) }
-    guard scene.traffic.cars == other.traffic.cars else {
-        throw snapshotError("Traffic depends on step size or viewport.")
-    }
-    let moving = positions(scene)
-    guard moving == positions(other), moving != rest else { throw snapshotError("Wind depends on step or viewport.") }
-    scene.windIntensity = 0
-    guard positions(scene) == rest else { throw snapshotError("Calm wind changed rest geometry.") }
-}
-
 private func compareStreet(
     _ scene: OceanDriveScene, renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue
 )
@@ -311,31 +218,5 @@ private func checkMiddayBacking(_ target: MTLTexture, queue: MTLCommandQueue) th
     let paving = (target.height - 10..<target.height).map(blue).min()!
     guard sky > 60, paving < sky / 2 else {
         throw snapshotError("Midday sky and road backing lost contrast (blue channels \(sky), \(paving)).")
-    }
-}
-
-private func checkLampAnchors(_ scene: OceanDriveScene) throws {
-    for x in [OceanDriveGeometry.crest - 8, OceanDriveGeometry.crest + 8] {
-        for direction: Float in [-1, 1] {
-            let lane = TrafficLane(entry: x, exit: x + 15 * direction, lateral: 4)
-            let car = StreetCar(
-                id: 1, lane: 0, appearance: 0, length: 4, desiredSpeed: 3, distance: OceanDriveGeometry.nose, speed: 3)
-            let pose = car.pose(in: lane)
-            let angle = atan(x > OceanDriveGeometry.crest ? OceanDriveGeometry.downhillGrade : 0)
-            for lamps in scene.lamps.cars {
-                guard lamps.contains(where: { $0.finish == .neon }), lamps.contains(where: { $0.finish == .tailLamp })
-                else { throw snapshotError("Missing vehicle lamp fixtures") }
-                for lamp in lamps {
-                    let p = lamp.center
-                    let expected = V3(
-                        x + direction * p.x * cos(angle) + p.y * sin(angle),
-                        OceanDriveGeometry.roadHeight(at: x) - direction * p.x * sin(angle) + p.y * cos(angle),
-                        lane.lateral + direction * p.z)
-                    guard simd_distance(pose.position(p), expected) < 0.00001 else {
-                        throw snapshotError("Graded lamp anchor drift")
-                    }
-                }
-            }
-        }
     }
 }

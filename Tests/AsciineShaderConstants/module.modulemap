@@ -1,0 +1,4 @@
+module AsciineShaderConstants {
+    header "ShaderConstants.h"
+    export *
+}
