@@ -148,10 +148,47 @@ func checkPathTrace() throws {
     }
 
     try checkAreaLight(device: device)
+    try checkIndexedOceanDrive(device: device)
     try checkTracedBrakes(device: device)
     try checkProductionSpheres(device: device, queue: queue)
     try checkSpanningPathTracing(device: device)
     print("Metal path tracing fixture checks passed.")
+}
+
+private func checkIndexedOceanDrive(device: MTLDevice) throws {
+    let size = CGSize(width: 40, height: 80)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let positions = [V3(3, -3, -1), V3(-3, -3, -1), V3(-3, 3, -1), V3(3, 3, -1)]
+    let normals = [V3(0, 0, 1), V3(0, 0, 1), V3(0, 0.8, 0.6), V3(0, 0, 1)]
+    let mesh = OceanDriveIndexedMesh(
+        vertices: zip(positions, normals).map { .init(position: $0, normal: $1) },
+        triangles: [
+            .init(indices: SIMD3(2, 1, 3), material: .init(finish: .paint, pigment: V3(1, 0, 0)), owner: 5),
+            .init(indices: SIMD3(3, 1, 0), material: .init(finish: .paving, pigment: V3(0, 1, 0)), owner: 6),
+        ])
+    let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
+    let scene = OceanDriveScene(
+        cols: grid.cols, rows: grid.rows, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
+        geometry: OceanDriveGeometry(mesh: mesh))
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let tracer = try renderer.makePathTracer(
+        input: scene.makeTraceInput(device: device, options: OceanDriveTraceOptions(pass: .visibility)),
+        settings: PathTracingSettings(pass: .visibility, diagnostics: true))
+    try waitForRaytrace(
+        renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: pass, present: nil))
+    let hit = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+    let first = 2 * 8 + 2, second = 5 * 8 + 5
+    try traceCheck(hit.tag(first) == 0x508 && hit.tag(second) == 0x602, "Ocean Drive primitive tags")
+    try traceCheck(abs(hit.depth(first) - 1) < 0.00001 && abs(hit.depth(second) - 1) < 0.00001, "Indexed hit depth")
+    try traceCheck(hit.rgb(first).x > 0 && hit.rgb(first).y == 0, "Indexed paint material")
+    try traceCheck(hit.rgb(second).y > 0 && hit.rgb(second).x == 0, "Indexed paving material")
+    let normal = hit.layers[0].withUnsafeBytes {
+        $0.loadUnaligned(fromByteOffset: first * 16, as: SIMD4<Float>.self)
+    }
+    // The (2.5, 2.5) ray has corner weights (0.5, 0.25, 0.25).
+    let expected = norm(V3(0, 0.4, 0.8))
+    try traceCheck(error(V3(normal.x, normal.y, normal.z), expected) < 0.00001, "Indexed shading normal interpolation")
 }
 
 private func checkProductionSpheres(device: MTLDevice, queue: MTLCommandQueue) throws {
@@ -342,6 +379,8 @@ private func checkTracedBrakes(device: MTLDevice) throws {
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
     let scene = OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7, lens: lens, traffic: traffic)
+    try traceCheck(
+        scene.geometry.missingBundledAssets(traffic: true).isEmpty, "Required production street and vehicle assets")
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(
         input: scene.makeTraceInput(

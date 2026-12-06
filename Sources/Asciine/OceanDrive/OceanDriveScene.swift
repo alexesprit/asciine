@@ -50,7 +50,8 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: OceanDriveLens = OceanDriveLens(),
-        traffic: OceanDriveTraffic? = nil, trafficEnabled: Bool = true, now: @escaping () -> Date = Date.init
+        traffic: OceanDriveTraffic? = nil, trafficEnabled: Bool = true, geometry: OceanDriveGeometry? = nil,
+        now: @escaping () -> Date = Date.init
     ) {
         self.lens = lens
         self.seed = seed
@@ -61,7 +62,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
         let enabled = traffic != nil || trafficEnabled
         self.trafficEnabled = enabled
-        geometry = OceanDriveGeometry(seed: seed, traffic: enabled)
+        self.geometry = geometry ?? OceanDriveGeometry(seed: seed, traffic: enabled)
         self.traffic =
             traffic
             ?? OceanDriveTraffic(

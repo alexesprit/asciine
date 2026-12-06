@@ -73,6 +73,8 @@ struct RaytraceOptions {
     var sequence = 1
     var sampling = RaytraceSampling()
     var output = "frame.png"
+    var asset: String?
+    var requireAssets = false
     var diagnostics: String?
     var benchmark = false
     var window = false
@@ -106,10 +108,13 @@ struct RaytraceOptions {
             case "--freeze": frozen = true
             case "--progressive": progressive = true
             case "--benchmark": benchmark = true
+            case "--require-assets": requireAssets = true
             case "--window": window = true
             default:
                 guard let value = args.popFirst() else { throw offscreenFailure("Missing value for \(option).") }
                 switch option {
+                case "--asset":
+                    asset = value
                 case "--scene":
                     guard let scene = SceneChoice(rawValue: value), scene != .aquarium else {
                         throw offscreenFailure("Expected --scene spheres|ocean-drive.")
@@ -231,6 +236,12 @@ struct RaytraceOptions {
         guard !oceanOptions || scene == .oceanDrive else {
             throw offscreenFailure("Ocean time and rain require --scene ocean-drive.")
         }
+        guard asset == nil || (scene == .oceanDrive && eyeHeight == nil) else {
+            throw offscreenFailure("--asset requires Ocean Drive and uses its own camera framing.")
+        }
+        guard !requireAssets || (scene == .oceanDrive && asset == nil) else {
+            throw offscreenFailure("--require-assets verifies the bundled Ocean Drive scene.")
+        }
         if mode.rasterBackend != nil
             && (wetness != nil || roughness != 0.16 || roadGlyph != .highlight || emission != .transport)
         {
@@ -281,14 +292,29 @@ final class RaytraceExperiment {
     let metrics: GridMetrics
     private(set) var cpuTiming: FrameTimings?
 
-    init(options: RaytraceOptions, device: MTLDevice) throws {
+    init(
+        options: RaytraceOptions, device: MTLDevice,
+        inspection: (asset: OceanDriveTriangleAsset, lens: OceanDriveLens)? = nil
+    ) throws {
         metrics = GridMetrics(
             pixels: options.pixels,
             cellWidth: GridMetrics.cellWidth(pixels: options.pixels, scale: options.scale, denser: options.denser))
         let sceneOptions = SceneOptions(
             rain: options.rain, clock: options.clock, environment: ProcessInfo.processInfo.environment)
         let aspect = Float(metrics.cellH) / Float(metrics.cellW)
-        if let height = options.eyeHeight {
+        var inspected = inspection
+        if inspected == nil, let path = options.asset {
+            let asset = try OceanDriveTriangleAsset(url: URL(fileURLWithPath: path))
+            inspected = (asset, asset.inspectionLens())
+            print("Loaded \(asset.url.path) (\(asset.kind.rawValue), \(asset.mesh.triangles.count) triangles)")
+        }
+        if let inspected {
+            let ocean = try inspected.asset.makeScene(
+                cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
+                lens: inspected.lens, ground: options.rain != .off || (options.wetness ?? 0) > 0)
+            ocean.configure(sceneOptions)
+            scene = ocean
+        } else if let height = options.eyeHeight {
             var lens = OceanDriveLens()
             lens.eye.y = height
             let ocean = OceanDriveScene(
@@ -302,6 +328,15 @@ final class RaytraceExperiment {
                 options: sceneOptions)
         }
         scene.advance(options.time)
+        if options.requireAssets, let ocean = scene as? OceanDriveScene {
+            let missing = ocean.geometry.missingBundledAssets(traffic: sceneOptions.trafficEnabled)
+            guard missing.isEmpty else {
+                throw offscreenFailure("Required assets failed: \(missing.joined(separator: ", "))")
+            }
+            for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
+                print("Loaded \(url.path)")
+            }
+        }
         guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
         else { throw offscreenFailure("Could not construct the ASCII renderer.") }
         renderer.layout(metrics)
@@ -388,7 +423,7 @@ func runRaytrace(_ arguments: [String]) throws {
         print(
             """
             asciine-render raytrace [--scene spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--denser] [--scale N]
-              [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR]
+              [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
               [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--visible-rain]
@@ -399,8 +434,16 @@ func runRaytrace(_ arguments: [String]) throws {
             """)
         return
     }
+    if arguments == ["--check-preview"] {
+        try checkOceanAssetPreview()
+        return
+    }
     let options = try RaytraceOptions(arguments)
     guard let device = MTLCreateSystemDefaultDevice() else { throw offscreenFailure("No Metal device is available.") }
+    if options.window, let asset = options.asset {
+        runOceanAssetPreview(options, url: URL(fileURLWithPath: asset), device: device)
+        return
+    }
     if options.benchmark {
         try benchmarkRaytrace(options, device: device)
         return

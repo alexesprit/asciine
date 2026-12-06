@@ -11,7 +11,7 @@ let testTargets: [Target] = [
         name: "AsciineBenchmark",
         dependencies: ["AsciineEngine"],
         path: "Tools",
-        exclude: ["asciine", "config", "dmg", "host", "lifecycle-check", "raytrace", "render", "testing"],
+        exclude: ["asciine", "blender", "config", "dmg", "host", "lifecycle-check", "raytrace", "render", "testing"],
         sources: ["benchmark", "cli"]),
     .systemLibrary(name: "AsciineShaderConstants", path: "Tests/AsciineShaderConstants"),
     .testTarget(
@@ -24,6 +24,8 @@ let testTargets: [Target] = [
 
 // The render CLI and the Metal suite compile the same offscreen diagnostics in separate build modes.
 let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let oceanSources = "OceanDrive/Assets/Sources"
+let oceanRuntime = "OceanDrive/Assets/Runtime"
 let renderExcludes = [
     "AGENTS.md", "Archive", "LICENSE", "Makefile", "README.md", "Resources", "Sources", "build",
     "docs",
@@ -31,7 +33,7 @@ let renderExcludes = [
     "Tests/AsciineEngineTests",
     "Tests/AsciineHostTests", "Tests/AsciineMetalTests/Rendering", "Tests/AsciineShaderConstants",
     "Tests/cli",
-    "Tests/layouts", "Tests/visual", "Tools/asciine", "Tools/benchmark", "Tools/cli", "Tools/config",
+    "Tests/layouts", "Tests/visual", "Tools/asciine", "Tools/benchmark", "Tools/blender", "Tools/cli", "Tools/config",
     "Tools/dmg",
     "Tools/host", "Tools/lifecycle-check", "Tools/testing",
     "Tools/raytrace/benchmark.sh", "Tools/raytrace/denoise_metrics.py",
@@ -57,8 +59,10 @@ let package = Package(
                 "OceanDrive/Rendering/Shaders/OceanDrive.metal",
                 "OceanDrive/Rendering/Shaders/OceanDriveConstants.h",
                 "OceanDrive/Rendering/TraceShaders",
-            ],
-            swiftSettings: instrumentedSaver ? [.define("ASCIINE_ENERGY_BENCHMARK")] : [])
+            ] + [oceanSources] + (buildMode == nil ? [] : [oceanRuntime]),
+            resources: buildMode == nil ? [.copy(oceanRuntime)] : [],
+            swiftSettings: (buildMode == nil ? [.define("ASCIINE_SWIFTPM_RESOURCES")] : [])
+                + (instrumentedSaver ? [.define("ASCIINE_ENERGY_BENCHMARK")] : []))
     ] + (buildMode == nil ? testTargets : [])
         + (renderTool
             ? [

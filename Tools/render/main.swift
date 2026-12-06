@@ -8,6 +8,28 @@ import AppKit
 import Metal
 @testable import AsciineEngine
 
+if CommandLine.arguments.dropFirst().first == "validate-ocean-asset" {
+    do {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 3 || (arguments.count == 5 && arguments[3] == "--bundled") else {
+            throw offscreenFailure(
+                "Usage: asciine-render validate-ocean-asset FILE.json [--bundled RELATIVE_ASSET_PATH]")
+        }
+        let url = URL(fileURLWithPath: arguments[2])
+        if arguments.count == 5 && !arguments[4].contains("/") {
+            throw offscreenFailure("Pass a path relative to Assets/Runtime, without .json, such as Vehicles/Coupe.")
+        }
+        let asset =
+            try arguments.count == 5
+            ? OceanDriveGeometry.checkedAsset(arguments[4], candidate: url) : OceanDriveTriangleAsset(url: url)
+        print("Validated \(asset.url.path) (\(asset.kind.rawValue), \(asset.mesh.triangles.count) triangles)")
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
+}
+
 if CommandLine.arguments.dropFirst().first == "raytrace" {
     do {
         try runRaytrace(Array(CommandLine.arguments.dropFirst(2)))

@@ -15,6 +15,8 @@ func checkOceanDrive(device: MTLDevice) throws {
     for denser in [false, true] {
         renderer.layout(pixels: size, scale: 1, denser: denser)
         let moving = OceanDriveScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        let missing = moving.geometry.missingBundledAssets(traffic: true)
+        guard missing.isEmpty else { throw snapshotError("Required assets failed: \(missing.joined(separator: ", "))") }
         for dt: Float in [0, 1.5, 2.5, 4] {
             moving.advance(dt)
             try compareStreet(moving, renderer: renderer, target: target, queue: queue)

@@ -9,6 +9,13 @@ SWIFT_BUILD := xcrun swift build $(SWIFTPM_FLAGS)
 SAVER_BUILD_MODE ?= saver
 
 ASCIINE_SRC  := Sources/Asciine
+OCEAN_RUNTIME := $(ASCIINE_SRC)/OceanDrive/Assets/Runtime
+BLENDER ?= /Applications/Blender.app/Contents/MacOS/Blender
+BLENDER_ASSETS = BLENDER="$(BLENDER)" python3 -B -m Tools.blender.cli
+OCEAN_BLENDER_FIXTURES = python3 -B Tests/cli/ocean_blender.py "$(BLENDER)"
+OCEAN_MESHES := $(shell find $(OCEAN_RUNTIME) -type f -name '*.json' | sort)
+OCEAN_MESH_DIRS := $(shell find $(OCEAN_RUNTIME) -type d)
+TOOL_OCEAN_MESHES := $(patsubst $(OCEAN_RUNTIME)/%,build/OceanDrive/%,$(OCEAN_MESHES))
 SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
 LIFECYCLE_SOURCES := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/Rendering/PathTracing/*.swift $(ASCIINE_SRC)/ASCII/*.swift $(ASCIINE_SRC)/Host/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
@@ -187,12 +194,17 @@ ifneq ($(sort $(ARCHS)),$(sort $(shell lipo -archs "$(SAVER_BINARY)" 2>/dev/null
 $(SAVER): saver-archs-changed
 endif
 
-$(SAVER): $(SHADER_LIBS) $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) Resources/Info.plist Resources/thumbnail.png Resources/thumbnail@2x.png LICENSE Makefile
+$(SAVER): $(SHADER_LIBS) $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) $(OCEAN_MESHES) $(OCEAN_MESH_DIRS) Resources/Info.plist Resources/thumbnail.png Resources/thumbnail@2x.png LICENSE Makefile
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS $@/Contents/Resources
 	lipo -create $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) -output $(SAVER_BINARY)
-	mkdir -p $@/Contents/Resources/Shaders
+	mkdir -p $@/Contents/Resources/Shaders $@/Contents/Resources/OceanDrive
 	cp $(SHADER_LIBS) $@/Contents/Resources/Shaders/
+	@set -eu; for runtime in $(OCEAN_MESHES:$(OCEAN_RUNTIME)/%=%); do \
+		destination="$@/Contents/Resources/OceanDrive/$$runtime"; \
+		mkdir -p "$$(dirname "$$destination")"; \
+		cp "$(OCEAN_RUNTIME)/$$runtime" "$$destination"; \
+	done
 	cp Resources/Info.plist $@/Contents/Info.plist
 	cp LICENSE Resources/thumbnail.png Resources/thumbnail@2x.png $@/Contents/Resources/
 	codesign --force --sign - $@
@@ -225,7 +237,11 @@ run-screensaver: install
 	Tools/asciine use "$(INSTALL_DIR)/$(NAME).saver"
 	Tools/asciine start
 
-build/asciine-lifecycle-check: Makefile $(LIFECYCLE_SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS)
+build/OceanDrive/%.json: $(OCEAN_RUNTIME)/%.json
+	@mkdir -p $(@D)
+	cp $< $@
+
+build/asciine-lifecycle-check: Makefile $(LIFECYCLE_SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS) $(TOOL_OCEAN_MESHES)
 	@mkdir -p build
 	$(SWIFTC) -O -swift-version 5 -module-cache-path build/lifecycle-module-cache -o $@ $(filter %.swift,$^)
 
@@ -239,7 +255,7 @@ test-host: check-host
 	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)"
 
 # the off-screen renderer: `make frame` writes build/frame.png
-build/asciine-render: swiftpm-refresh Package.swift Makefile | $(TOOL_SHADERS)
+build/asciine-render: swiftpm-refresh Package.swift Makefile | $(TOOL_SHADERS) $(TOOL_OCEAN_MESHES)
 	@set -eu; \
 		export ASCIINE_SWIFTPM_MODE=render; \
 		set -- --scratch-path build/swift-render -c release -Xswiftc -enable-testing; \
@@ -260,6 +276,7 @@ check-raytrace-host: $(SAVER) build/asciine-host build/asciine-lifecycle-check
 
 check-raytrace: raytrace
 	build/asciine-render raytrace --check
+	build/asciine-render raytrace --check-preview
 	python3 Tests/cli/raytrace_capture.py
 
 $(SHADER_DIR)/PathTrace.metallib: $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air
@@ -293,6 +310,18 @@ check-reef: build/asciine-render
 check-ocean-drive: build/asciine-render
 	build/asciine-render --scene ocean-drive --compare
 	python3 Tests/cli/ocean_capture.py
+
+.PHONY: export-ocean-assets check-ocean-assets check-ocean-blender
+export-ocean-assets: build/asciine-render
+	$(BLENDER_ASSETS) ocean-drive $(if $(ASSET),"$(ASSET)")
+
+check-ocean-assets: build/asciine-render
+	$(BLENDER_ASSETS) ocean-drive --check
+	python3 -B Tests/cli/ocean_asset.py
+	$(OCEAN_BLENDER_FIXTURES)
+
+check-ocean-blender: build/asciine-render
+	$(OCEAN_BLENDER_FIXTURES)
 
 check-snapshot-inspect: build/asciine-render
 	python3 Tests/cli/snapshot_inspect.py

@@ -33,7 +33,7 @@ def main():
         assert (s1 / "attributes.f32").read_bytes() != (s1 / "raw-attributes.f32").read_bytes()
         assert (s1 / "tags.u32").read_bytes() == (s3 / "tags.u32").read_bytes()
 
-        common = ("--scene", "ocean-drive", "--ocean-time", "12:00", "--time", "7.25")
+        common = ("--scene", "ocean-drive", "--require-assets", "--ocean-time", "12:00", "--time", "7.25")
         raster = capture(root, "raster", *common, "--mode", "raster")
         traced = capture(root, "traced", *common, "--mode", "rt1")
         palms = capture(root, "cpu-palms", *common, "--mode", "rt1", "--cpu-palms")
@@ -42,7 +42,7 @@ def main():
         assert sum(a != b for a, b in zip(r, t)) <= 10, "Raster/RT edge regression"
         assert sum(a != b for a, b in zip(p, t)) <= 2, "Palm pose coverage regression"
 
-        common = ("--scene", "ocean-drive", "--mode", "rt4", "--rain-mode", "on",
+        common = ("--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
                   "--time", "35", "--samples", "4")
         dry_overlay = capture(root, "hidden-rain", *common)
         wet_overlay = capture(root, "visible-rain", *common, "--visible-rain")
@@ -57,7 +57,7 @@ def main():
                    for value in rgba), "Finite nonnegative raw radiance"
     # This configuration changes BLAS geometry even though no vehicle transforms change.
     soak = subprocess.check_output(
-        ["build/asciine-render", "raytrace", "--scene", "ocean-drive", "--mode", "rt2",
+        ["build/asciine-render", "raytrace", "--scene", "ocean-drive", "--require-assets", "--mode", "rt2",
          "--size", "320x200", "--time", "28", "--rain-mode", "on", "--soak", "16"],
         env={**os.environ, "ASCIINE_OCEAN_NO_TRAFFIC": "1"}, text=True,
     )

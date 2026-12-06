@@ -30,30 +30,41 @@ struct LampReflections {
     let cars: [[Lamp]]
 
     init(geometry: OceanDriveGeometry) {
-        // Group a hotel's tubes and canopy separately, and each car's four lamp clusters separately.
+        let mesh = geometry.mesh
+        struct Bounds {
+            var lo, hi, pigment: V3
+            let finish: OceanDriveGeometry.Finish
+        }
+
         func lamps(_ range: Range<Int>, vehicle: Bool) -> [Lamp] {
-            var groups: [Int: [OceanDriveGeometry.Vertex]] = [:]
-            for i in stride(from: range.lowerBound, to: range.upperBound, by: 4) {
-                let vertex = geometry.vertices[i]
-                let finish = OceanDriveGeometry.Finish(rawValue: UInt8(truncatingIfNeeded: vertex.tag))
-                guard finish == .neon || finish == .tailLamp || finish == .canopyLamp else { continue }
-                let side = vehicle && vertex.position.z < 0 ? 1 : 0
-                groups[Int(vertex.tag) * 2 + side, default: []].append(contentsOf: geometry.vertices[i..<i + 4])
+            var groups: [Int: Bounds] = [:]
+            for triangle in mesh.triangles[range] {
+                guard let group = triangle.lamp, let pigment = triangle.material.pigment else { continue }
+                let key = Int(triangle.owner) * 8 + group.rawValue
+                let indices = triangle.indices
+                let first = mesh.vertices[Int(indices.x)].position
+                var bounds = groups[key] ?? Bounds(lo: first, hi: first, pigment: pigment, finish: group.finish)
+                for corner in 0..<3 {
+                    let point = mesh.vertices[Int(indices[corner])].position
+                    bounds.lo = simd_min(bounds.lo, point)
+                    bounds.hi = simd_max(bounds.hi, point)
+                }
+                // Each channel uses the brightest value contributed by the group.
+                bounds.pigment = simd_max(bounds.pigment, pigment)
+                groups[key] = bounds
             }
-            return groups.keys.sorted().compactMap { key in
-                guard let face = groups[key], let first = face.first,
-                    let finish = OceanDriveGeometry.Finish(rawValue: UInt8(truncatingIfNeeded: first.tag))
-                else { return nil }
-                let lo = face.reduce(first.position) { simd_min($0, $1.position) }
-                let hi = face.reduce(first.position) { simd_max($0, $1.position) }
+            return groups.keys.sorted().map { key in
+                let bounds = groups[key]!
+                let lo = bounds.lo, hi = bounds.hi
                 return Lamp(
-                    center: (lo + hi) / 2, pigment: first.pigment, finish: finish,
+                    center: (lo + hi) / 2, pigment: bounds.pigment, finish: bounds.finish,
                     width: vehicle ? (hi.z - lo.z) / 2 : 0.25 + (hi.x - lo.x) * 0.42,
                     height: vehicle ? (lo.y + hi.y) / 2 : 0.8 + (hi.y - lo.y) * 0.6, vehicle: vehicle)
             }
         }
-        street = lamps(0..<(geometry.carMeshes.first?.vertices.lowerBound ?? geometry.vertices.count), vehicle: false)
-        cars = geometry.carMeshes.map { lamps($0.vertices, vehicle: true) }
+
+        street = lamps(geometry.streetTriangles, vehicle: false)
+        cars = geometry.carMeshes.map { lamps($0.triangles, vehicle: true) }
     }
 
     func project(_ scene: OceanDriveScene) -> [WetFootprint] {

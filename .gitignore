@@ -4,3 +4,5 @@
 /promo/
 /docs/benchmarks/
 /Tests/visual/reference/
+/Sources/Asciine/*/Assets/Sources/**/*.blend[0-9]*
+__pycache__/

@@ -5,17 +5,17 @@
 #include "OceanDrivePalm.h"
 #include "OceanDriveRain.h"
 
+struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; uint twoSided; float paintFactor; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
-struct CarDraw { VehiclePose pose; uint owner; float tailIntensity; };
+struct CarDraw { VehiclePose pose; uint owner; float tailIntensity; float3 paint; };
 vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float4 &wind [[buffer(2)]],
-                                        device const PalmFace *faces [[buffer(3)]], constant PalmPart *parts [[buffer(4)]],
+                                        constant PalmPart *parts [[buffer(4)]],
                                         constant CarDraw &car [[buffer(5)]], constant float4 &light [[buffer(6)]],
                                         constant float4 &tint [[buffer(7)]], constant float4 &emission [[buffer(8)]]) {
     StreetVertex v = vertices[i];
-    PalmFace face = faces[i / 4];
-    float3 n = face.normal;
-    if (face.part >= 0) n = posePalm(v, face, parts[face.part], wind);
+    float3 n = v.normal;
+    if (v.part >= 0) n = posePalm(v.position, n, parts[v.part], wind);
     if (car.owner != 0) {
         uint finish = v.tag & 255u;
         if (finish == OCEAN_TAIL_LAMP) {
@@ -23,8 +23,9 @@ vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4
             v.attributes.w = car.tailIntensity;
         }
         v.tag = (car.owner << 8) | finish;
+        if (v.paintFactor > 0) v.attributes.rgb = car.paint * v.paintFactor;
         v.position = car.pose.origin + car.pose.rotation * v.position;
-        n = car.pose.rotation * face.normal;
+        n = car.pose.rotation * v.normal;
     }
     uint finish = v.tag & 255u;
     if (finish == OCEAN_NEON) {
@@ -36,7 +37,7 @@ vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4
         v.attributes.w = tint.w;
     } else {
         float cosine = dot(n, light.xyz);
-        v.attributes.w = light.w + 0.52f * (face.twoSided ? abs(cosine) : max(0.0f, cosine));
+        v.attributes.w = light.w + 0.52f * (v.twoSided ? abs(cosine) : max(0.0f, cosine));
         v.attributes.rgb *= tint.rgb;
     }
     float4 p = matrix * float4(v.position, 1);

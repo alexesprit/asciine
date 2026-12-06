@@ -31,6 +31,10 @@ Tools/asciine start
 
 The selection command updates the macOS wallpaper store and saves a backup beside it. The configuration command prints the settings file path. Asciine stores its own preferences under `Application Support/io.github.alexesprit.asciine/settings.plist` in the host’s Library and starts with Aquarium, CPU rendering and 30 FPS.
 
+## Author Blender assets
+
+Ocean Drive ships generated JSON meshes. Edit the Blender sources and regenerate the runtime files using the [asset authoring workflow](docs/ocean-drive.md#edit-ocean-drive-models-in-blender).
+
 ## Development and validation
 
 Run `swift test` for headless checks, `make test-metal` for offscreen Metal tests, and `make test-host` for graphical and packaged saver tests. Use `make test-all` to run all three and `make ci` for full verification. The [testing guide](docs/testing.md) covers the full Xcode toolchain, scene filters, fixtures, and reference requirements. Optional Git hooks use Lefthook (`make hooks`).

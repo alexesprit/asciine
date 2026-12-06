@@ -27,28 +27,32 @@ extension OceanDriveScene: PathTracingScene {
         let library = try ShaderLibrary.load("OceanDriveTrace", device: device)
         let geometry = scene.geometry
         let emission = options.emission
-        let streetCount = geometry.carMeshes.first?.vertices.lowerBound ?? geometry.vertices.count
-        var positions = geometry.vertices[..<streetCount].map(\.position)
-        if options.cpuPalms { scene.posePalms { index, surface in positions[index] = surface.position } }
+        let source = geometry.mesh
+        var posedVertices: [Int: OceanDriveIndexedMesh.Vertex] = [:]
+        if options.cpuPalms { scene.posePalms { posedVertices[$0] = $1 } }
+        let parts = scene.palmParts
+        let staticPart = PalmPart(pivotAndPhase: .zero, axisAndPhase: .zero, inverseHeight: -1)
         var materials: [TraceMaterial] = []
         var palette: [MaterialKey: UInt32] = [:]
+        var palmParts: [PalmPart] = []
 
-        func mesh(quadStarts: [Int], car: Bool, posed: Bool = false) -> TraceMesh {
+        func mesh(_ primitives: [Int], car: Bool = false, deforming: Bool = false, paint: V3 = .zero) -> TraceMesh {
             var vertices: [TraceVertex] = []
-            vertices.reserveCapacity(quadStarts.count * 4)
             var indices: [UInt32] = []
-            indices.reserveCapacity(quadStarts.count * 6)
             var faces: [TraceFace] = []
-            for start in quadStarts {
-                let first = start / 4 * 6
-                let base = UInt32(vertices.count)
-                indices += geometry.indices[first..<first + 6].map { base + ($0 - UInt32(start)) }
-                let source = geometry.vertices[start]
-                let finish = OceanDriveGeometry.Finish(rawValue: UInt8(truncatingIfNeeded: source.tag))
+            var remap: [UInt32: UInt32] = [:]
+            indices.reserveCapacity(primitives.count * 3)
+            faces.reserveCapacity(primitives.count)
+            for primitive in primitives {
+                let triangle = source.triangles[primitive]
+                let finish = triangle.material.finish
+                let pigment = triangle.material.color(paint: paint)
                 let tag =
-                    finish == .tailLamp || finish == .canopyLamp
-                    ? UInt32(OceanDriveGeometry.Finish.neon.rawValue) | (source.tag & ~255) : source.tag
-                let key = MaterialKey(pigment: source.pigment, finish: UInt8(truncatingIfNeeded: source.tag), car: car)
+                    triangle.owner << 8
+                    | UInt32(
+                        (finish == .tailLamp || finish == .canopyLamp ? OceanDriveGeometry.Finish.neon : finish)
+                            .rawValue)
+                let key = MaterialKey(pigment: pigment, finish: finish.rawValue, car: car)
                 let material: UInt32
                 if let index = palette[key] {
                     material = index
@@ -74,66 +78,55 @@ extension OceanDriveScene: PathTracingScene {
                     }
                     materials.append(
                         TraceMaterial(
-                            pigment: source.pigment, reflection: finish == .paving ? .variableGloss : .mirror(0),
-                            twoSided: finish?.isTwoSided == true,
+                            pigment: pigment, reflection: finish == .paving ? .variableGloss : .mirror(0),
+                            twoSided: finish.isTwoSided,
                             emission: emissionChannel == 0
                                 ? nil
                                 : TraceEmission(channel: emissionChannel, usesInstanceGain: finish == .tailLamp),
                             glyph: glyph))
                 }
-                let face = TraceFace(tag: car ? tag & 255 : tag, material: material)
-                faces += [face, face]
-                let normal =
-                    posed
-                    ? norm(simd_cross(positions[start + 1] - positions[start], positions[start + 2] - positions[start]))
-                    : source.normal
-                for index in start..<start + 4 {
-                    vertices.append(
-                        TraceVertex(
-                            position: car ? geometry.vertices[index].position : positions[index], normal: normal))
+                faces.append(TraceFace(tag: car ? tag & 255 : tag, material: material))
+                for corner in 0..<3 {
+                    let global = triangle.indices[corner]
+                    if let local = remap[global] {
+                        indices.append(local)
+                        continue
+                    }
+                    let local = UInt32(vertices.count)
+                    remap[global] = local
+                    indices.append(local)
+                    let vertex = posedVertices[Int(global)] ?? source.vertices[Int(global)]
+                    vertices.append(TraceVertex(position: vertex.position, normal: vertex.normal))
+                    if deforming {
+                        palmParts.append(vertex.deformationPart.map { parts[$0] } ?? staticPart)
+                    }
                 }
             }
             return TraceMesh(vertices: vertices, indices: indices, faces: faces)
         }
 
-        var palmQuads: [Int] = []
-        var palmParts: [TracePalmPart] = []
-        func append(_ range: Range<Int>, part: TracePalmPart) {
-            for start in stride(from: range.lowerBound, to: range.upperBound, by: 4) {
-                palmQuads.append(start)
-                palmParts.append(part)
+        var stationary: [Int] = [], moving: [Int] = []
+        for i in geometry.streetTriangles {
+            if source.hasDeformation(source.triangles[i]) {
+                moving.append(i)
+            } else {
+                stationary.append(i)
             }
         }
-        for palm in geometry.palms {
-            append(
-                palm.upperTrunk,
-                part: TracePalmPart(
-                    pivotAndPhase: SIMD4(palm.hinge, palm.phase), axisAndPhase: .zero,
-                    inverseHeight: 1 / (palm.crown.y - palm.hinge.y)))
-            for frond in palm.fronds {
-                append(
-                    frond.vertices,
-                    part: TracePalmPart(
-                        pivotAndPhase: SIMD4(palm.crown, palm.phase), axisAndPhase: SIMD4(frond.axis, frond.phase),
-                        inverseHeight: 0))
-            }
-        }
-        let moving = Set(palmQuads)
-        let streetQuads = stride(from: 0, to: streetCount, by: 4).filter { !moving.contains($0) }
-        var street = mesh(quadStarts: streetQuads, car: false)
-        let palms = mesh(quadStarts: palmQuads, car: false, posed: options.cpuPalms)
+        var street = mesh(stationary)
+        let palms = mesh(moving, deforming: !options.cpuPalms)
         let deformation: TraceDeformation?
-        if options.cpuPalms {
+        if palmParts.isEmpty {
             deformation = nil
         } else {
-            precondition(MemoryLayout<TracePalmPart>.stride == 48)
+            precondition(MemoryLayout<PalmPart>.stride == 48)
             guard
                 let parameters = palmParts.withUnsafeBytes({ bytes in
                     device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
                 })
             else { throw PathTracingError("Could not allocate palm rig parameters.") }
             deformation = TraceDeformation(
-                mesh: 1,
+                mesh: street.faces.isEmpty ? 0 : 1,
                 pose: { SIMD4(scene.time, scene.windIntensity, scene.weather.wind.x, scene.weather.wind.y) },
                 pipeline: try library.computePipeline("pose_trace_palms"), parameters: parameters)
         }
@@ -152,25 +145,22 @@ extension OceanDriveScene: PathTracingScene {
             }
         }
         let areaLights = lights
-        let staticInstance = TraceInstance(
-            mesh: 0, tag: 0, materialBase: 0, translation: .zero,
-            linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: .max)
-        let palmInstance = TraceInstance(
-            mesh: 1, tag: 0, materialBase: 0, translation: .zero,
-            linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: .max - 1)
+        let scenery = [street, palms].filter { !$0.faces.isEmpty }
+        let sceneryInstances = scenery.indices.map {
+            TraceInstance(
+                mesh: $0, tag: 0, materialBase: 0, translation: .zero,
+                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64.max - UInt64($0))
+        }
         let appearances =
             options.frozen
             ? Array(Set(scene.traffic.cars.map(\.appearance))).sorted() : Array(geometry.carMeshes.indices)
-        let meshIDs = Dictionary(uniqueKeysWithValues: appearances.enumerated().map { ($1, $0 + 2) })
+        let meshIDs = Dictionary(uniqueKeysWithValues: appearances.enumerated().map { ($1, $0 + scenery.count) })
         let meshes =
-            [street, palms]
-            + appearances.map { appearance in
-                let car = geometry.carMeshes[appearance]
-                return mesh(
-                    quadStarts: Array(stride(from: car.vertices.lowerBound, to: car.vertices.upperBound, by: 4)),
-                    car: true)
+            scenery
+            + appearances.map {
+                mesh(Array(geometry.carMeshes[$0].triangles), car: true, paint: geometry.carMeshes[$0].paint)
             }
-        let capacity = 2 + scene.traffic.settings.lanes.count * scene.traffic.settings.laneCapacity
+        let capacity = scenery.count + scene.traffic.settings.lanes.count * scene.traffic.settings.laneCapacity
         var historyClock = scene.clock
         return TraceScene(
             meshes: meshes, materials: materials, areaLights: areaLights,
@@ -183,7 +173,7 @@ extension OceanDriveScene: PathTracingScene {
                 return scene.clock != historyClock
             },
             instances: {
-                [staticInstance, palmInstance]
+                sceneryInstances
                     + scene.traffic.cars.map { car in
                         let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
                         return TraceInstance(
@@ -250,13 +240,4 @@ private struct MaterialKey: Hashable {
     let pigment: V3
     let finish: UInt8
     let car: Bool
-}
-
-private struct TracePalmPart {
-    // periphery:ignore - Read by pose_trace_palms.
-    let pivotAndPhase: SIMD4<Float>
-    // periphery:ignore - Read by pose_trace_palms.
-    let axisAndPhase: SIMD4<Float>
-    // periphery:ignore - Read by pose_trace_palms.
-    let inverseHeight: Float
 }

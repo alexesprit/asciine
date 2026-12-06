@@ -4,10 +4,16 @@ import simd
 final class OceanDriveCPU: CPURasterAdapter {
     let output: CPUGrid
     private let scene: OceanDriveScene
-    private var surfaces: [OceanDriveSurface]
-    private var staticFaces: [(index: Int, triangles: Range<Int>)] = []
+    private var posed: [OceanDriveIndexedMesh.Vertex]
+    private var staticFaces: [(primitive: Int, polygons: [Projection])] = []
+    private var movingPalms: [Int] = []
     private var lighting = OceanDriveEnvironment.midnight
     private var staticCount = 0
+
+    private struct Projection {
+        let screen, weights: V3
+    }
+
     private struct Triangle {
         var a, b, c: Vtx
         let material: UInt8
@@ -16,10 +22,12 @@ final class OceanDriveCPU: CPURasterAdapter {
 
     private var triangles: [Triangle] = []
     private static let ramp = Array(".:-=+*#%@".utf8)
+    private static let perspectiveLight: UInt8 = 128
 
     init(scene: OceanDriveScene) {
         self.scene = scene
-        surfaces = OceanDriveSurface.prepare(scene.geometry)
+        let mesh = scene.geometry.mesh
+        posed = mesh.vertices
         output = CPUGrid(cols: scene.cols, rows: scene.rows) { material, color in
             guard
                 material == OceanDriveGeometry.Finish.neon.rawValue
@@ -29,122 +37,143 @@ final class OceanDriveCPU: CPURasterAdapter {
             }
             return smooth(OceanDriveScene.bloomThreshold, 1, color.max())
         }
-        let moving = Set(scene.geometry.palms.flatMap(\.movingVertices))
-        let indices = scene.geometry.indices
-        for i in stride(from: 0, to: indices.count, by: 6) {
-            if surfaces[Int(indices[i])].tag >> 8 >= OceanDriveGeometry.firstCarOwner
-                || moving.contains(Int(indices[i]))
-            {
+        for i in scene.geometry.streetTriangles {
+            let source = mesh.triangles[i]
+            if mesh.hasDeformation(source) {
+                movingPalms.append(i)
                 continue
             }
-            let index = Int(indices[i])
-            let start = triangles.count
-            for offset in [i, i + 3] {
-                let face = indices[offset..<offset + 3].map { surfaces[Int($0)].position }
-                prepare(scene.cam.clippedToNearPlane(face), surface: surfaces[index], camera: scene.cam)
-            }
-            if triangles.count > start { staticFaces.append((index, start..<triangles.count)) }
+            let polygon = project(source)
+            guard polygon.count >= 3 else { continue }
+            submit(source, polygon: polygon, car: nil, environment: lighting, useSurfaceNormal: true)
+            staticFaces.append((i, polygon))
         }
         staticCount = triangles.count
     }
 
-    private func prepare(_ points: [V3], surface: OceanDriveSurface, camera: Camera) {
-        guard points.count >= 3 else { return }
-        let finish = UInt8(truncatingIfNeeded: surface.tag)
+    private func project(_ source: OceanDriveIndexedMesh.Triangle) -> [Projection] {
+        let camera = scene.cam
+        let i = source.indices
+        let points = [posed[Int(i.x)].position, posed[Int(i.y)].position, posed[Int(i.z)].position]
+        let weights = [V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)]
+        let depths = points.map { simd_dot($0 - camera.pos, camera.fwd) }
+        func projected(_ p: V3, _ w: V3) -> Projection {
+            var screen = camera.project(p)
+            screen.z = -1 / screen.z
+            return Projection(screen: screen, weights: w)
+        }
+        if depths.allSatisfy({ $0 >= Camera.nearDistance }) {
+            return (0..<3).map { projected(points[$0], weights[$0]) }
+        }
+        let normal = posed[Int(i.x)].normal
+        if normal == posed[Int(i.y)].normal && normal == posed[Int(i.z)].normal {
+            return camera.clippedToNearPlane(points).map { projected($0, weights[0]) }
+        }
+        // Carry the source-corner weights through the same world-space near-plane
+        // intersections used by Camera.clippedToNearPlane.
+        var polygon: [Projection] = []
+        for current in 0..<3 {
+            let previous = (current + 2) % 3
+            let a = depths[previous], b = depths[current]
+            if (a >= Camera.nearDistance) != (b >= Camera.nearDistance) {
+                let t = (Camera.nearDistance - a) / (b - a)
+                polygon.append(
+                    projected(lerp(points[previous], points[current], t), lerp(weights[previous], weights[current], t)))
+            }
+            if b >= Camera.nearDistance { polygon.append(projected(points[current], weights[current])) }
+        }
+        return polygon
+    }
+
+    private func shading(
+        _ source: OceanDriveIndexedMesh.Triangle, car: StreetCar?, environment: OceanDriveEnvironment,
+        useSurfaceNormal: Bool, paint: V3
+    ) -> (tag: UInt32, color: V3, light: V3) {
+        let ids = source.indices
+        let a = posed[Int(ids.x)], b = posed[Int(ids.y)], c = posed[Int(ids.z)]
+        let surface = source.surface.map { scene.geometry.mesh.surfaces[$0] }
+        let anchor = surface?.center ?? (a.position + b.position + c.position) / 3
+        let flat = useSurfaceNormal ? surface?.normal : nil
+        func shade(_ normal: V3) -> OceanDriveSurface {
+            OceanDriveSurface(
+                normal: normal, midpoint: anchor, pigment: source.material.color(paint: paint),
+                tag: source.owner << 8 | UInt32(source.material.finish.rawValue), car: car, environment: environment)
+        }
+        let first = shade(flat ?? a.normal)
+        let color = first.attributes
+        let light =
+            flat != nil || (a.normal == b.normal && a.normal == c.normal)
+            ? V3(repeating: color.w) : V3(color.w, shade(b.normal).attributes.w, shade(c.normal).attributes.w)
+        return (first.tag, V3(color.x, color.y, color.z), light)
+    }
+
+    private func submit(
+        _ source: OceanDriveIndexedMesh.Triangle, polygon: [Projection], car: StreetCar?,
+        environment: OceanDriveEnvironment, useSurfaceNormal: Bool, paint: V3 = .zero
+    ) {
+        guard polygon.count >= 3 else { return }
+        let shade = shading(
+            source, car: car, environment: environment, useSurfaceNormal: useSurfaceNormal, paint: paint)
+        let finish = UInt8(truncatingIfNeeded: shade.tag)
         let material =
             finish == OceanDriveGeometry.Finish.canopyLamp.rawValue ? OceanDriveGeometry.Finish.neon.rawValue : finish
-        let rgb = surface.attributes
-        let vertices = points.map { point in
-            var p = camera.project(point)
-            // Reciprocal eye depth interpolates linearly in screen space.
-            p.z = -1 / p.z
-            return Vtx(s: p, lum: rgb.w, p: V3(rgb.x, rgb.y, rgb.z))
+        let smooth = shade.light.x != shade.light.y || shade.light.x != shade.light.z
+        func corner(_ point: Projection) -> Vtx {
+            let light = smooth ? simd_dot(shade.light, point.weights) * -point.screen.z : shade.light.x
+            return Vtx(s: point.screen, lum: light, p: shade.color)
         }
-        for i in 2..<vertices.count {
+        let a = corner(polygon[0])
+        for i in 2..<polygon.count {
             triangles.append(
                 Triangle(
-                    a: vertices[0], b: vertices[i - 1], c: vertices[i],
-                    material: material,
-                    owner: UInt16(surface.tag >> 8)))
+                    a: a, b: corner(polygon[i - 1]), c: corner(polygon[i]),
+                    material: material | (smooth ? Self.perspectiveLight : 0), owner: UInt16(shade.tag >> 8)))
         }
     }
 
-    // Keep clipped screen coordinates and update only flat material attributes.
+    // Keep the clipped projection when the sun moves.
     private func relightStreet() {
         guard lighting != scene.environment else { return }
         lighting = scene.environment
-        for (index, range) in staticFaces {
-            let v = scene.geometry.vertices[index]
-            let face = scene.geometry.vertices[index..<index + 4]
-            let center = face.reduce(V3.zero) { $0 + $1.position } / 4
-            let a = OceanDriveSurface(
-                v, position: v.position, normal: v.normal, midpoint: center, environment: lighting
-            )
-            .attributes
-            let color = V3(a.x, a.y, a.z)
-            for i in range {
-                triangles[i].a.lum = a.w
-                triangles[i].b.lum = a.w
-                triangles[i].c.lum = a.w
-                triangles[i].a.p = color
-                triangles[i].b.p = color
-                triangles[i].c.p = color
-            }
+        // Reuse the draw array's capacity and the stored geometry projections.
+        triangles.removeAll(keepingCapacity: true)
+        for face in staticFaces {
+            submit(
+                scene.geometry.mesh.triangles[face.primitive], polygon: face.polygons, car: nil,
+                environment: lighting, useSurfaceNormal: true)
         }
     }
 
     private func projectMovingFaces() {
         triangles.removeLast(triangles.count - staticCount)
-        scene.posePalms { surfaces[$0] = $1 }
-        for palm in scene.geometry.palms { project(palm.movingVertices) }
+        scene.posePalms { posed[$0] = $1 }
+        let mesh = scene.geometry.mesh
+        for i in movingPalms {
+            let source = mesh.triangles[i]
+            submit(source, polygon: project(source), car: nil, environment: scene.environment, useSurfaceNormal: false)
+        }
         for car in scene.traffic.cars {
             let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
-            let mesh = scene.mesh(for: car)
-            let center = pose.origin
+            let model = scene.mesh(for: car)
             let camera = scene.cam
-            let relative = center - camera.pos
+            let relative = pose.origin - camera.pos
             // Reject a bounding sphere outside the near or horizontal clip planes.
             let depth = simd_dot(relative, camera.fwd)
             let halfSlope = Float(scene.cols) / (2 * camera.focal * camera.aspect)
             let side = simd_dot(relative, camera.right)
-            let margin = mesh.radius * sqrt(1 + halfSlope * halfSlope)
-            if depth < -mesh.radius || (camera.cx == Float(scene.cols) / 2 && abs(side) > depth * halfSlope + margin) {
+            let margin = model.radius * sqrt(1 + halfSlope * halfSlope)
+            if depth < -model.radius || (camera.cx == Float(scene.cols) / 2 && abs(side) > depth * halfSlope + margin) {
                 continue
             }
-            for i in mesh.vertices {
-                let vertex = scene.geometry.vertices[i]
-                let p = pose.position(vertex.position)
-                surfaces[i] = OceanDriveSurface(
-                    vertex, position: p, normal: pose.rotation * vertex.normal, midpoint: p, car: car,
-                    environment: scene.environment)
+            for i in model.vertices {
+                let v = mesh.vertices[i]
+                posed[i] = .init(position: pose.position(v.position), normal: pose.rotation * v.normal)
             }
-            project(mesh.vertices)
-        }
-    }
-
-    private func project(_ range: Range<Int>) {
-        let camera = scene.cam
-        for i in stride(from: range.lowerBound, to: range.upperBound, by: 4) {
-            let face = surfaces[i..<i + 4]
-            let surface = surfaces[i]
-            let rgb = surface.attributes
-            func projected(_ index: Int) -> Vtx {
-                var p = camera.project(surfaces[index].position)
-                p.z = -1 / p.z
-                return Vtx(s: p, lum: rgb.w, p: V3(rgb.x, rgb.y, rgb.z))
-            }
-            if face.contains(where: { simd_dot($0.position - camera.pos, camera.fwd) < Camera.nearDistance }) {
-                for corner in 1...2 {
-                    let points = [
-                        surface.position, surfaces[i + corner].position, surfaces[i + corner + 1].position,
-                    ]
-                    prepare(camera.clippedToNearPlane(points), surface: surface, camera: camera)
-                }
-            } else {
-                let a = projected(i), b = projected(i + 1), c = projected(i + 2), d = projected(i + 3)
-                let material = UInt8(truncatingIfNeeded: surface.tag), owner = UInt16(surface.tag >> 8)
-                triangles.append(Triangle(a: a, b: b, c: c, material: material, owner: owner))
-                triangles.append(Triangle(a: a, b: c, c: d, material: material, owner: owner))
+            for i in model.triangles {
+                let source = mesh.triangles[i]
+                submit(
+                    source, polygon: project(source), car: car, environment: scene.environment, useSurfaceNormal: false,
+                    paint: model.paint)
             }
         }
     }
@@ -162,6 +191,10 @@ final class OceanDriveCPU: CPURasterAdapter {
         let resolve = measure ? CACurrentMediaTime() : 0
         let resolveCPU = profile != nil ? threadCPUTime() : 0
         for i in 0..<buf.count where buf.mat[i] != 0 {
+            if buf.mat[i] & Self.perspectiveLight != 0 {
+                buf.lum[i] /= -buf.depth[i]
+                buf.mat[i] &= ~Self.perspectiveLight
+            }
             buf.depth[i] = -1 / buf.depth[i]
             let light = buf.lum[i]
             switch OceanDriveGeometry.Finish(rawValue: buf.mat[i]) {

@@ -30,22 +30,50 @@ struct PalmPoseTests {
 }
 
 extension PalmPoseTests {
+    @Test func explicitPalmPartsPreserveThePoseAfterVertexReordering() {
+        let positions = [V3(0, 2, 0), V3(0, 3, 0), V3(0.5, 3, 1), V3(0, 1, 0)]
+        let parts: [Int?] = [0, 0, 1, nil]
+        let rig = PalmRig(
+            phase: 0, crown: positions[1], hinge: positions[0], upperTrunk: 0,
+            fronds: [.init(part: 1, axis: V3(1, 0, 0), phase: 0)])
+        func pose(_ order: [Int]) -> [Int: V3] {
+            let mesh = OceanDriveIndexedMesh(
+                vertices: order.map { .init(position: positions[$0], normal: V3(0, 1, 0), deformationPart: parts[$0]) })
+            let scene = OceanDriveScene(
+                cols: 8, rows: 8, cellAspect: 1, seed: 7, trafficEnabled: false,
+                geometry: OceanDriveGeometry(mesh: mesh, palms: [rig]))
+            scene.advance(6)
+            var result: [Int: V3] = [:]
+            scene.posePalms { result[order[$0]] = $1.position }
+            return result
+        }
+        let posed = pose([0, 1, 2, 3])
+        #expect(posed == pose([2, 3, 0, 1]))
+        #expect(posed[0] == positions[0] && posed[1] != positions[1] && posed[3] == nil)
+    }
+
     @Test func trunkStaysOnItsHingeAndFrondsFollowTheCrown() throws {
         let scene = OceanDriveScene(cols: 64, rows: 32, cellAspect: 2, seed: 7)
         scene.advance(6)
         var posed: [Int: V3] = [:]
         scene.posePalms { index, surface in posed[index] = surface.position }
         for palm in scene.geometry.palms {
-            let rest = scene.geometry.vertices
-            let trunk = palm.upperTrunk.lowerBound
-            let bottom = try #require(posed[trunk])
-            #expect(bottom == rest[trunk].position)
-            let crownShift = try #require(posed[trunk + 2]) - rest[trunk + 2].position
+            let rest = scene.geometry.mesh.vertices
+            let trunk = scene.geometry.verticesByPalmPart[palm.upperTrunk]
+            let low = try #require(trunk.min { rest[$0].position.y < rest[$1].position.y })
+            let high = try #require(trunk.max { rest[$0].position.y < rest[$1].position.y })
+            let bottom = try #require(posed[low])
+            #expect(bottom == rest[low].position)
+            let crownShift = try #require(posed[high]) - rest[high].position
             #expect(crownShift.y == 0)
             #expect(simd_length(crownShift) > 0.001)
             for frond in palm.fronds {
-                let leading = try #require(posed[frond.vertices.lowerBound])
-                let trailing = try #require(posed[frond.vertices.lowerBound + 3])
+                let root = scene.geometry.verticesByPalmPart[frond.part].sorted {
+                    simd_distance(rest[$0].position, palm.crown) < simd_distance(rest[$1].position, palm.crown)
+                }
+                try #require(root.count >= 2)
+                let leading = try #require(posed[root[0]])
+                let trailing = try #require(posed[root[1]])
                 #expect(simd_distance((leading + trailing) / 2, palm.crown + crownShift) < 0.00001)
             }
         }

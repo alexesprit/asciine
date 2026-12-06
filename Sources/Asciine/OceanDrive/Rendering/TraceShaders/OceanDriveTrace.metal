@@ -4,14 +4,13 @@ struct TraceVertex { float3 position, normal; };
 
 kernel void pose_trace_palms(const device TraceVertex *rest [[buffer(0)]],
                              device TraceVertex *posed [[buffer(1)]],
-                             constant PalmPart *parts [[buffer(2)]],
+                             const device PalmPart *parts [[buffer(2)]],
                              constant float4 &wind [[buffer(3)]],
                              uint i [[thread_position_in_grid]]) {
     TraceVertex source = rest[i];
-    StreetVertex v = {source.position, float4(0), 0};
-    PalmFace face = {source.normal, 0, 0};
-    float3 normal = posePalm(v, face, parts[i / 4], wind);
-    posed[i] = {v.position, normal};
+    PalmPart part = parts[i];
+    float3 normal = part.inverseHeight < 0 ? source.normal : posePalm(source.position, source.normal, part, wind);
+    posed[i] = {source.position, normal};
 }
 
 #include "OceanDriveRain.h"

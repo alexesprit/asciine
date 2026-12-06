@@ -35,8 +35,8 @@ struct OceanDriveClockTests {
         }
 
         let midnight = scene.environment
-        let vertices = scene.geometry.vertices
-        let indices = scene.geometry.indices
+        let vertices = scene.geometry.mesh.vertices
+        let triangles = scene.geometry.mesh.triangles
         scene.clock = .fixed(43200)
         let day = scene.environment
         guard day.neon < midnight.neon, day.windows < midnight.windows, day.streetLamps < midnight.streetLamps,
@@ -57,9 +57,9 @@ struct OceanDriveClockTests {
         scene.clock = .fixed(0)
         guard scene.environment == midnight, scene.time == 0,
             vertices.withUnsafeBufferPointer({ $0.baseAddress })
-                == scene.geometry.vertices.withUnsafeBufferPointer({ $0.baseAddress }),
-            indices.withUnsafeBufferPointer({ $0.baseAddress })
-                == scene.geometry.indices.withUnsafeBufferPointer({ $0.baseAddress })
+                == scene.geometry.mesh.vertices.withUnsafeBufferPointer({ $0.baseAddress }),
+            triangles.withUnsafeBufferPointer({ $0.baseAddress })
+                == scene.geometry.mesh.triangles.withUnsafeBufferPointer({ $0.baseAddress })
         else { throw VerificationFailure("Changing the clock replaced geometry or advanced simulation.") }
     }
 }
