@@ -1,14 +1,14 @@
-#if ASCIINE_ENERGY_BENCHMARK
+#if ASCIINE_ENERGY_BENCHMARK || SWIFT_PACKAGE
 import Foundation
 
-struct BenchmarkReef {
-    let displayID: UInt32
+package struct BenchmarkReef {
+    package let displayID: UInt32
     let displayUUID: String
     let displayName: String
-    let width, height: Int
-    let seed: UInt32
+    package let width, height: Int
+    package let seed: UInt32
 
-    var values: [String: Any] {
+    package var values: [String: Any] {
         // Older benchmark artifacts read this workload label from the binding.
         [
             "displayID": displayID, "displayUUID": displayUUID, "displayName": displayName,
@@ -16,7 +16,7 @@ struct BenchmarkReef {
         ]
     }
 
-    init(
+    package init(
         displayID: UInt32, displayUUID: String, displayName: String, width: Int, height: Int,
         seed: UInt32
     ) {
@@ -28,7 +28,7 @@ struct BenchmarkReef {
         self.seed = seed
     }
 
-    init?(_ values: [String: Any]) {
+    package init?(_ values: [String: Any]) {
         guard let displayID = values["displayID"] as? UInt32,
             let displayUUID = values["displayUUID"] as? String,
             let displayName = values["displayName"] as? String,

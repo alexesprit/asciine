@@ -33,8 +33,6 @@ ci: lint format unused test check-host check-reef check-visual check-spheres che
 test:
 	$(SWIFT_TEST)
 
-shaders: $(SHADER_LIBS)
-
 METAL_TEST_SHADERS ?= $(abspath $(SHADER_DIR))
 test-metal: shaders
 	sh Tools/testing/run-integration.sh AsciineMetalTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
@@ -136,6 +134,8 @@ TOOL_SHADERS := standalone-shaders
 standalone-shaders:
 	$(MAKE) BUILD_DIR=build $(addprefix build/Shaders/,$(notdir $(SHADER_LIBS)))
 endif
+
+shaders: $(SHADER_LIBS)
 
 saver: $(SAVER)
 
