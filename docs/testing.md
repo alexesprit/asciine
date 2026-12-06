@@ -1,12 +1,49 @@
 # Testing Asciine
 
-Use full Xcode for Swift Testing and the native Metal compiler. The verified toolchain is Xcode 27.2 (27B52), Apple Swift 6.4.2, on Apple Silicon macOS 26.6.2. With Command Line Tools selected globally, select Xcode for the current shell:
+The verified toolchain is full Xcode 27.2 (27B52) with Apple Swift 6.4.2 on Apple Silicon macOS 26.6.2. Select it for the current shell if `xcode-select` points to Command Line Tools:
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 ```
 
-The package uses Swift 5 language mode and targets macOS 14 for tests. The universal saver still targets macOS 13. SwiftPM uses its default sandbox and build driver. A restricted execution environment must allow SwiftPM's build and cache writes. Metal and packaged host checks additionally need access to the actual GPU and, for the host, a logged-in graphical session. Package tests can run with no shader compilation or saver build.
+The SwiftPM package targets macOS 14 and uses Swift 5 language mode. The native saver still uses Swift 5 language mode and targets macOS 13 on arm64 and x86_64. Use the default SwiftPM driver and security settings. The build process needs writable access to its SwiftPM and compiler caches. Required integration runs need a process that can access a real Metal device, and host runs also need a logged-in WindowServer session.
 
-Keep the Aquarium release references in `Tests/visual/reference/` read-only. Only the project owner promotes a release reference after the core change merges. Use [the visual regression guide](visual-regression.md) to capture and compare isolated candidate runs.
+| Command | Coverage and requirements |
+| --- | --- |
+| `swift test` | Debug headless tests. No shader libraries, device, window, or saver bundle required. |
+| `make test` | Optimized headless tests. |
+| `swift test list` | Test identifiers for the current checkout and toolchain. |
+| `swift test --filter AsciineEngineTests` | Engine tests without CLI or benchmark targets executing. |
+| `make test-metal` | Required offscreen GPU integration. Builds the seven native libraries and runs the selected Swift Testing suite. |
+| `make test-host` | Required WindowServer integration, including native lifecycle and packaged saver subprocesses. |
+| `make test-all` | Optimized headless, Metal, and host tests in that order. |
+| `make ci` | Static analysis, `test-all`, parity for all three scenes, visual references, and the capture and inspection CLI checks. |
+
+Use `swift test --filter 'OceanDrive.*Tests|TrafficTests|WeatherTests|PalmPoseTests|RainResolveTests'` for Ocean Drive, `swift test --filter 'SpheresWorldTests|SphereMeshTests|SpanningTests'` for Spheres, or `swift test --filter ReefWorldTests` for Reef. The Make aliases `check-traffic`, `check-weather`, `check-benchmark`, and `check-selection` use the release configuration.
+
+## Test ownership
+
+`AsciineEngine` recursively discovers Swift files under `Sources/Asciine`. Make owns shader compilation, saver linking and packaging, and the existing standalone tools. Engine tests use `@testable import AsciineEngine` and put files under the corresponding scene and component directories, such as `Spheres/World` or `OceanDrive/Geometry`. Keep shared projection, layout, raster, and packing tests under `Rendering`. `AsciineBenchmarkTests` covers offline benchmark logic and its shared command/settings code, and `AsciineCLITests` exercises the saver selection script in a subprocess.
+
+For a new scene, start with a small literal geometry or time fixture and a stable seed. Name the suite after its scene or production type and the test after the expected behavior. Use a fixed simulation tick, explicit viewport, backing scale, density, and clock sample where applicable. Use tolerances derived from the expected units, or exact comparisons for identity, replay and packed bytes. Add production factory, layout, and lifecycle coverage wherever the scene has distinct policies. Prefer read-only production values and observable outputs for fixtures. Keep test patterns scene-local until another test needs the same support.
+
+## Metal and host coverage
+
+`make shaders` builds the native libraries in `build/Shaders/`. The Metal suite stages that directory beside its Xcode SwiftPM test executable for the duration of the run. It uses the normal bundle-relative production loader. The Make build includes both the current and legacy variants. The suite verifies both variants load and create pipelines and uses the variant selected by the running OS for rendering.
+
+The Metal and AppKit suites are disabled during an ordinary `swift test`. The wrappers discover suite identifiers, explicitly enable the required suite and check that every selected test starts and the test command succeeds. A missing library, device, graphical session, or suite is a failure in required mode. Choose `METAL_TEST_SHADERS=/absolute/path` with `make test-metal` when using a separately prepared directory of canonical libraries.
+
+Use Metal tests for fields that cross the shader ABI, hardware clipping and depth, resolves and compositing, and offscreen resource lifetime. Give each fixture independent frame resources, wait for command completion and check errors before readback. The suite serializes actual draws because Spheres shares its immutable GPU mesh cache. Use native host tests for AppKit and run-loop behavior. Keep bundle loading, actual saver callbacks, preferences, and shared-world registries in isolated subprocesses. The packaged check renders both backends in preview, full-size, and virtual multi-display modes.
+
+## Visual and throughput verification
+
+Use `make check-reef`, `make check-spheres`, and `make check-ocean-drive` for full parity reports, spanning where supported, and the Ocean Drive capture CLI. Use `make check-snapshot-inspect` for the snapshot inspection CLI. Keep those reports and captures outside ordinary unit tests.
+
+Keep the Aquarium release references in `Tests/visual/reference/` read-only. Only the project owner promotes a release reference after the core change merges. The Spheres reference is checked in. For Ocean Drive, capture both variants before editing and compare against the candidate with `make check-visual VISUAL_SCENE=ocean-drive VISUAL_REFERENCE=/absolute/path/to/candidate`. Follow the fixture and report instructions in the [visual regression guide](visual-regression.md).
+
+When evaluating throughput changes, use `make fps-snapshot` and then `make check-fps FPS_REFERENCE=/absolute/path/to/Asciine.saver` on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
+
+## Native build boundary
+
+The package dependency lets benchmark tests share the engine's frame limit, backend, scene choice and instrumentation binding types. Make still compiles the separately linked universal saver, offscreen render and host tools, and instrumented benchmark tools. The native tools depend on their current artifact layout, and the benchmark acquisition path validates the tool's build provenance. Periphery indexes those configurations directly. Any change to saver linking needs its own compatibility experiment for architecture slices, deployment target, loadable bundle, principal class, signing, resources, and telemetry.

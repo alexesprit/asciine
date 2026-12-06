@@ -5,7 +5,11 @@ import Testing
 @testable import AsciineEngine
 
 @MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ASCIINE_RUN_METAL"] == "1"))
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RUN_METAL"] == "1", "Run make test-metal to enable this suite")
+)
 struct MetalTests {
     let device: MTLDevice
 

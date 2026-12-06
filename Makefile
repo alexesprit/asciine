@@ -23,15 +23,20 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: test test-metal test-host shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
+.PHONY: test test-metal test-host test-all shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
 
-ci: lint format unused test check-host check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
+ci: lint format unused test-all check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
 
 test:
 	$(SWIFT_TEST)
+
+test-all:
+	$(MAKE) test
+	$(MAKE) test-metal
+	$(MAKE) test-host
 
 METAL_TEST_SHADERS ?= $(abspath $(SHADER_DIR))
 test-metal: shaders

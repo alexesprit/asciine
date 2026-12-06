@@ -30,9 +30,7 @@ The selection command updates the macOS wallpaper store and saves a backup besid
 
 ## Development and validation
 
-Run `make test` or `swift test` for the Swift Testing suites on macOS 14 or newer with a Swift 6 toolchain. Use `swift test --filter TrafficTests` to run one suite. These tests cover Ocean Drive traffic and weather, offline benchmarks, and saver selection with an isolated wallpaper store.
-
-With SwiftLint, Periphery and the Apple toolchain (including `xcrun swift-format`) installed, run `make ci` on a Metal-capable Mac. It runs those suites along with lint, formatting, unused code, saver lifecycle and host loading, and visual checks. The aquarium comparison needs a local release reference. The sphere fixtures are included. Optional Git hooks use Lefthook (`make hooks`).
+Run `swift test` for headless checks, `make test-metal` for offscreen Metal tests, and `make test-host` for graphical and packaged saver tests. Use `make test-all` to run all three and `make ci` for full verification. The [testing guide](docs/testing.md) covers the full Xcode toolchain, scene filters, fixtures, and reference requirements. Optional Git hooks use Lefthook (`make hooks`).
 
 ```sh
 make frame

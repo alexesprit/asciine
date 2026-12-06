@@ -4,7 +4,10 @@ import Testing
 @testable import AsciineEngine
 
 @MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ASCIINE_RUN_HOST"] == "1"))
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RUN_HOST"] == "1", "Run make test-host to enable this suite"))
 struct NativeHostTests {
     init() throws {
         try #require(CGSessionCopyCurrentDictionary() != nil, "A graphical macOS login session is required")
