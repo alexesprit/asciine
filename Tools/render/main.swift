@@ -6,6 +6,7 @@
 
 import AppKit
 import Metal
+@testable import AsciineEngine
 
 if CommandLine.arguments.dropFirst().first == "layout" {
     do {

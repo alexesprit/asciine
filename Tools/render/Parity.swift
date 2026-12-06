@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+@testable import AsciineEngine
 
 func compareBackends(device: MTLDevice) throws {
     func failure(_ message: String) -> NSError {

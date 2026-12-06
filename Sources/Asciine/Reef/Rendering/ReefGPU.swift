@@ -47,9 +47,7 @@ final class ReefGPU: SceneGPU, GridFrame {
 
     // Metal reads this as the Reef detail vertex shader's Detail struct.
     private struct ClamStroke {
-        // periphery:ignore
         let a, b, colorAndBias: SIMD4<Float>
-        // periphery:ignore
         let tag: UInt32 = UInt32(Mat.direct)
     }
 
@@ -84,6 +82,9 @@ final class ReefGPU: SceneGPU, GridFrame {
             MemoryLayout<ReefUniforms>.offset(of: \.forward) == 144
         else { throw SetupError.incompatibleUniformLayout }
         guard ReefGPUFrameGeometry.matchesShaderLayout, MemoryLayout<ClamStroke>.stride == 64,
+            MemoryLayout<ClamStroke>.offset(of: \.a) == 0,
+            MemoryLayout<ClamStroke>.offset(of: \.b) == 16,
+            MemoryLayout<ClamStroke>.offset(of: \.colorAndBias) == 32,
             MemoryLayout<ClamStroke>.offset(of: \.tag) == 48
         else { throw SetupError.incompatibleGeometryLayout }
 

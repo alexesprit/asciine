@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+@testable import AsciineEngine
 
 struct SnapshotManifest: Codable {
     let format: Int

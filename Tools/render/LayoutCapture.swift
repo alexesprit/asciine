@@ -1,5 +1,6 @@
 import AppKit
 import Metal
+@testable import AsciineEngine
 
 /// Composites actual per-view renders at one pixel per desktop point.
 func captureLayout(_ arguments: [String]) throws {

@@ -1,4 +1,5 @@
 import Metal
+@testable import AsciineEngine
 
 private func requireSpan(_ condition: Bool, _ message: String) throws {
     if !condition { throw snapshotError("Spanning: " + message) }

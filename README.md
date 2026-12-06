@@ -6,7 +6,7 @@ Asciine originated from [ASCII Reef by a0s](https://github.com/a0s/ascii-reef). 
 
 ## Build and install
 
-Use macOS 13 or newer and Xcode with the Metal toolchain installed. See the [shader build instructions](docs/scene-organization.md#developing-metal-shaders) if your active developer directory points to Command Line Tools. Run these commands from the checkout.
+Asciine runs on macOS 13 or newer. Build it with full Xcode and the Metal toolchain installed. Make uses SwiftPM to compile the saver and render CLI, and handles native Metal compilation, bundle linking, and signing. If Command Line Tools is selected globally, select Xcode for the current shell before running the build. See the [build instructions](docs/scene-organization.md#developing-metal-shaders).
 
 ```sh
 make saver       # builds the universal, ad-hoc signed build/Asciine.saver

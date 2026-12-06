@@ -4,13 +4,12 @@ SAVER     := $(BUILD_DIR)/$(NAME).saver
 MIN_OS    := 13.0
 ARCHS     := arm64 x86_64
 SWIFTC    := xcrun swiftc -package-name AsciineTests
-SWIFTFLAGS := -O -wmo -swift-version 5 -parse-as-library -module-name $(NAME)
+SWIFT_BUILD := xcrun swift build $(SWIFTPM_FLAGS)
+SAVER_BUILD_MODE ?= saver
 
 ASCIINE_SRC  := Sources/Asciine
 SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
-CORE      := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
-SOURCES   := $(CORE) $(wildcard $(ASCIINE_SRC)/Host/*.swift)
-RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift Tests/AsciineMetalTests/RenderToolSupport/*.swift)
+LIFECYCLE_SOURCES := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift $(ASCIINE_SRC)/Host/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
 CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
@@ -25,6 +24,7 @@ INSTALL_DIR := $(HOME)/Library/Screen Savers
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
 .PHONY: test test-metal test-host test-all shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
+.PHONY: swiftpm-refresh
 
 all: saver
 
@@ -70,16 +70,16 @@ format\:fix:
 hooks:
 	lefthook install
 
-# Periphery's generic project mode consumes indexes from the existing swiftc modules.
+# Index the render graph with instrumentation so Periphery sees both kinds of engine callers.
 unused:
 	@mkdir -p build
 	@set -e; scan=$$(mktemp -d build/periphery.XXXXXX); \
 		trap 'rm -rf "$$scan"' EXIT; \
 		index() { $(SWIFTC) -swift-version 5 -module-cache-path build/periphery-module-cache \
 			-index-store-path "$$scan/index" -index-ignore-system-modules "$$@"; }; \
-		index -emit-library -parse-as-library -module-name $(NAME) -o "$$scan/saver-release.dylib" $(SOURCES); \
-		index -emit-library -parse-as-library -module-name $(NAME) -D ASCIINE_ENERGY_BENCHMARK -o "$$scan/saver.dylib" $(SOURCES); \
-		index -module-name AsciineRender -o "$$scan/render" $(RENDER_SOURCES); \
+		ASCIINE_SWIFTPM_MODE=render $(SWIFT_BUILD) --disable-index-store --scratch-path "$$scan/swiftpm" \
+			--product asciine-render -Xswiftc -enable-testing -Xswiftc -DASCIINE_ENERGY_BENCHMARK \
+			-Xswiftc -index-store-path -Xswiftc "$$PWD/$$scan/index" -Xswiftc -index-ignore-system-modules; \
 		index -module-name AsciineConfig -o "$$scan/config" $(CONFIG_SOURCES); \
 		index -module-name AsciineBenchmark -D ASCIINE_ENERGY_BENCHMARK -o "$$scan/benchmark" $(BENCHMARK_SOURCES); \
 		index -module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift; \
@@ -145,13 +145,14 @@ shaders: $(SHADER_LIBS)
 saver: $(SAVER)
 
 benchmark-saver:
-	$(MAKE) -B saver BUILD_DIR=build/energy SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/energy/module-cache -D ASCIINE_ENERGY_BENCHMARK"
+	$(MAKE) -B saver BUILD_DIR=build/energy SAVER_BUILD_MODE=energy
 
 	@{ set -e; shasum -a 256 build/energy/Asciine.saver/Contents/MacOS/Asciine; \
 	   git rev-parse HEAD; \
 	   printf '%s\n' 'Working tree status (empty means clean)'; \
 	   git status --porcelain; \
-	   printf '%s\n' 'Build flags: $(SWIFTFLAGS) -module-cache-path build/energy/module-cache -D ASCIINE_ENERGY_BENCHMARK' \
+	   printf '%s\n' 'Build: ASCIINE_SWIFTPM_MODE=energy $(SWIFT_BUILD) -c release --product AsciineEngine' \
+	       'Swift define: ASCIINE_ENERGY_BENCHMARK' \
 	       'Architectures: $(ARCHS)' 'Minimum macOS: $(MIN_OS)'; \
 	   $(SWIFTC) --version; } > build/energy/Asciine.saver.build.txt
 
@@ -165,10 +166,19 @@ build/energy/asciine-benchmark: Makefile $(BENCHMARK_SOURCES)
 	@mkdir -p $(@D)
 	$(SWIFTC) -O -swift-version 5 -D ASCIINE_ENERGY_BENCHMARK -module-cache-path $(@D)/module-cache -o $@ $(filter %.swift,$^)
 
-$(BUILD_DIR)/%/$(NAME): $(SOURCES)
-	@mkdir -p $(dir $@)
-	$(SWIFTC) $(SWIFTFLAGS) -target $*-apple-macos$(MIN_OS) \
-		-emit-library -Xlinker -bundle -o $@ $(SOURCES)
+# The bundle loader resolves AsciineView by name, so the archive needs an explicit linker root.
+$(foreach arch,$(ARCHS),$(BUILD_DIR)/$(arch)/$(NAME)): $(BUILD_DIR)/%/$(NAME): swiftpm-refresh Package.swift Makefile
+	@set -eu; \
+		export ASCIINE_SWIFTPM_MODE=$(SAVER_BUILD_MODE); \
+		set -- --scratch-path "$(@D)/swiftpm" --triple "$*-apple-macosx$(MIN_OS)" -c release; \
+		$(SWIFT_BUILD) "$$@" --product AsciineEngine; \
+		archive="$$($(SWIFT_BUILD) "$$@" --show-bin-path)/libAsciineEngine.a"; \
+		test -s "$$archive"; \
+		if [ ! -f "$@" ] || [ "$$archive" -nt "$@" ] || [ Makefile -nt "$@" ]; then \
+			xcrun swiftc -target "$*-apple-macos$(MIN_OS)" -emit-library -Xlinker -bundle \
+				-Xlinker -u -Xlinker '_OBJC_CLASS_$$_AsciineView' "$$archive" -o "$@.tmp"; \
+			mv "$@.tmp" "$@"; \
+		fi
 
 $(SAVER): $(SHADER_LIBS) $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) Resources/Info.plist Resources/thumbnail.png Resources/thumbnail@2x.png LICENSE Makefile
 	rm -rf $@
@@ -202,7 +212,7 @@ build/asciine-host: $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/Disp
 run: $(SAVER) build/asciine-host
 	build/asciine-host $(SAVER)
 
-build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS)
+build/asciine-lifecycle-check: Makefile $(LIFECYCLE_SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS)
 	@mkdir -p build
 	$(SWIFTC) -O -swift-version 5 -module-cache-path build/lifecycle-module-cache -o $@ $(filter %.swift,$^)
 
@@ -216,9 +226,17 @@ test-host: check-host
 	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)"
 
 # the off-screen renderer: `make frame` writes build/frame.png
-build/asciine-render: Makefile $(RENDER_SOURCES) | $(TOOL_SHADERS)
-	@mkdir -p build
-	$(SWIFTC) -O -wmo -swift-version 5 -module-name AsciineRender -module-cache-path build/asciine-render-module-cache $(RENDER_SOURCES) -o $@
+build/asciine-render: swiftpm-refresh Package.swift Makefile | $(TOOL_SHADERS)
+	@set -eu; \
+		export ASCIINE_SWIFTPM_MODE=render; \
+		set -- --scratch-path build/swift-render -c release -Xswiftc -enable-testing; \
+		$(SWIFT_BUILD) "$$@" --product asciine-render; \
+		executable="$$($(SWIFT_BUILD) "$$@" --show-bin-path)/asciine-render"; \
+		test -x "$$executable"; \
+		if [ ! -f "$@" ] || [ "$$executable" -nt "$@" ] || [ Makefile -nt "$@" ]; then \
+			cp "$$executable" "$@.tmp"; \
+			mv "$@.tmp" "$@"; \
+		fi
 
 export FPS_REFERENCE
 check-fps: build/asciine-host build/energy/asciine-benchmark
@@ -228,8 +246,7 @@ fps-snapshot check-fps:
 			echo "Set FPS_REFERENCE to the .saver bundle printed by make fps-snapshot" >&2; exit 1; \
 		fi; \
 		mkdir -p build; run=$$(mktemp -d build/fps.XXXXXX); \
-		$(MAKE) saver BUILD_DIR="$$run" ARCHS="$$(uname -m)" \
-			SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/fps-module-cache -D ASCIINE_ENERGY_BENCHMARK"; \
+		$(MAKE) saver BUILD_DIR="$$run" ARCHS="$$(uname -m)" SAVER_BUILD_MODE=energy; \
 		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
 		else build/energy/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
 

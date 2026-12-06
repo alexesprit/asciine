@@ -1,5 +1,6 @@
 import Metal
 import simd
+@testable import AsciineEngine
 
 func checkOceanDrive(device: MTLDevice) throws {
     let size = CGSize(width: 960, height: 600)
