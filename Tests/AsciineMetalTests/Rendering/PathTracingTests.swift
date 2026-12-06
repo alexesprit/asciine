@@ -24,9 +24,12 @@ struct PathTracingTests {
         #expect(MemoryLayout<TraceMaterialUniforms>.stride == 32)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.reflectivity) == 16)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionChannel) == 21)
-        #expect(MemoryLayout<TraceFrameUniforms>.stride == 112)
+        #expect(MemoryLayout<TraceFrameUniforms>.stride == 128)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.emissionScale) == 64)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.lightCount) == 88)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.glossCoverage) == 96)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.spotCount) == 112)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.toneCompression) == 116)
+        #expect(MemoryLayout<TraceSpotLight>.stride == 48)
     }
 }

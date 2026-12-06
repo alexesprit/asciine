@@ -18,6 +18,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private var cars: [(Range<Int>, CarDraw)] = []
     private var wind = SIMD4<Float>.zero
     private var footprints: [WetFootprint] = []
+    private var spots: [TraceSpotLight] = []
+    private var spotBuffer: MTLBuffer?
     private let projection: simd_float4x4
     private let raster: MTLRenderPipelineState
     let resolve: MTLComputePipelineState
@@ -77,7 +79,9 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<VehiclePose>.stride == 64, MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16,
             MemoryLayout<CarDraw>.stride == 96, MemoryLayout<CarDraw>.offset(of: \.owner) == 64,
             MemoryLayout<CarDraw>.offset(of: \.tailIntensity) == 68, MemoryLayout<CarDraw>.offset(of: \.paint) == 80,
-            MemoryLayout<WetFootprint>.stride == 32,
+            MemoryLayout<WetFootprint>.stride == 32, MemoryLayout<TraceSpotLight>.stride == 48,
+            MemoryLayout<RasterRoadLighting>.stride == 80,
+            MemoryLayout<RasterRoadLighting>.offset(of: \.lightCount) == 64,
             MemoryLayout<RasterVertex>.stride == 64, MemoryLayout<RasterVertex>.offset(of: \.normal) == 16,
             MemoryLayout<RasterVertex>.offset(of: \.attributes) == 32,
             MemoryLayout<RasterVertex>.offset(of: \.tag) == 48, MemoryLayout<RasterVertex>.offset(of: \.part) == 52,
@@ -96,7 +100,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     }
 
     func prepare(
-        command _: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry: Bool,
+        command: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry: Bool,
         collectStatus _: Bool, cpuProfile: CPUFrameProfile?
     ) -> RasterGridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
@@ -109,6 +113,12 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             cars.append((carIndices[car.appearance], draw))
         }
         if scene.weather.wetness > 0 { footprints = scene.lamps.project(scene) }
+        spots = scene.vehicleSpotLights()
+        spotBuffer = nil
+        if spots.count * MemoryLayout<TraceSpotLight>.stride > 4096 {
+            spotBuffer = spots.withUnsafeBytes { command.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
+            guard spotBuffer != nil else { return nil }
+        }
         wind = SIMD4(scene.time, scene.windIntensity, scene.weather.wind.x, scene.weather.wind.y)
         scenePreparationTime = measureGeometry ? CACurrentMediaTime() - start : 0
         if let cpuProfile { cpuProfile.preparation += threadCPUTime() - cpuStart }
@@ -139,6 +149,16 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     }
 
     func bindResolve(_ encoder: MTLComputeCommandEncoder) {
+        var road = RasterRoadLighting(scene: scene, lightCount: spots.count)
+        encoder.setBytes(&road, length: MemoryLayout<RasterRoadLighting>.stride, index: 5)
+        if let spotBuffer {
+            encoder.setBuffer(spotBuffer, offset: 0, index: 6)
+        } else if spots.isEmpty {
+            // Metal needs a binding even when the light loop is empty.
+            encoder.setBytes(&road, length: MemoryLayout<RasterRoadLighting>.stride, index: 6)
+        } else {
+            encoder.setBytes(spots, length: spots.count * MemoryLayout<TraceSpotLight>.stride, index: 6)
+        }
         var rain = OceanDriveMetalRain(scene)
         var weather = SIMD4(
             rain.grid.x, rain.grid.y, rain.grid.z, scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)

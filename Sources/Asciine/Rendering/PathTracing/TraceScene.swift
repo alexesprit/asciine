@@ -75,6 +75,13 @@ struct TraceGloss: Equatable {
     var darkening: Float = 0
 }
 
+// World-space spotlight. Cone angles are stored as cosines for the Metal shader.
+struct TraceSpotLight: Equatable {
+    let positionAndRange: SIMD4<Float>
+    let directionAndOuterCos: SIMD4<Float>
+    let intensityAndInnerCos: SIMD4<Float>
+}
+
 struct TraceLighting: Equatable {
     var direction: V3
     var skyLow = V3(0.16, 0.19, 0.25)
@@ -84,6 +91,8 @@ struct TraceLighting: Equatable {
     var diagnosticAmbient: Float = 0.18
     var emissionTransport = false
     var gloss = TraceGloss()
+    var spotLights: [TraceSpotLight] = []
+    var toneCompression: Float = 0
 }
 
 struct TraceDeformation {

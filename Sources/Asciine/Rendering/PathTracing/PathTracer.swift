@@ -60,7 +60,7 @@ final class PathTracer {
     private var sampleIndex: UInt32 = 0
     let acceleration: TraceAcceleration
     private var lastProjection: CameraRay?
-    private var lastLighting: TraceLighting?
+    private var lastTransportLighting: TraceLighting?
     var areaLightCount: Int { input.areaLights.count }
     private(set) var updateCPU = 0.0
 
@@ -86,7 +86,7 @@ final class PathTracer {
         } else {
             accumulation = nil
         }
-        precondition(MemoryLayout<CameraRay>.stride == 80 && MemoryLayout<TraceFrameUniforms>.stride == 112)
+        precondition(MemoryLayout<CameraRay>.stride == 80 && MemoryLayout<TraceFrameUniforms>.stride == 128)
         let library = try ShaderLibrary.load("PathTrace", device: device)
         let constants = MTLFunctionConstantValues()
         var mode = stage
@@ -153,13 +153,26 @@ final class PathTracer {
         var frameProjection = CameraRay(camera, grid: metrics)
         let moved = try acceleration.update(instances, command: command, timings: counter)
         let lighting = input.lighting()
-        if moved || frameProjection != lastProjection || lighting != lastLighting || sampling.history >= 1 << 24 {
+        // Tone compression only affects ASCII resolve. Keep the accumulated linear radiance.
+        var transportLighting = lighting
+        transportLighting.toneCompression = 0
+        if moved || frameProjection != lastProjection || transportLighting != lastTransportLighting
+            || sampling.history >= 1 << 24
+        {
             sampling.history = 0
         }
-        lastLighting = lighting
+        lastTransportLighting = transportLighting
         lastProjection = frameProjection
         var uniforms = TraceFrameUniforms(
             lighting, lightCount: input.areaLights.count, bloomThreshold: input.bloomThreshold)
+        // Metal copies up to 4 KiB of inline data. Larger scenes need a dedicated buffer.
+        let spotBuffer = try lighting.spotLights.withUnsafeBytes { bytes -> MTLBuffer? in
+            guard bytes.count > 4096 else { return nil }
+            guard let buffer = command.device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count) else {
+                throw PathTracingError("Could not allocate the spotlight buffer.")
+            }
+            return buffer
+        }
         updateCPU = CACurrentMediaTime() - start
         func dispatch(
             _ pipeline: MTLComputePipelineState, stage: GPUStageTimings.Stage, start: Bool = true, end: Bool = true,
@@ -188,6 +201,18 @@ final class PathTracer {
         try dispatch(trace, stage: .trace) { encoder in
             acceleration.bind(encoder)
             acceleration.bindLights(encoder)
+            if let spotBuffer {
+                encoder.setBuffer(spotBuffer, offset: 0, index: 11)
+            } else {
+                lighting.spotLights.withUnsafeBytes { bytes in
+                    if !bytes.isEmpty {
+                        encoder.setBytes(bytes.baseAddress!, length: bytes.count, index: 11)
+                    } else {
+                        // Metal requires a binding even when the light loop has zero iterations.
+                        encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 11)
+                    }
+                }
+            }
             encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 6)
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 7)
             if stage == 4 {

@@ -50,6 +50,39 @@ fragment StreetSample oceanDrive_fragment(SurfaceVaryings v [[stage_in]]) {
     return {v.attributes, v.tag, 1.0f / (64.0f * v.position.w)};
 }
 
+struct RoadSpot { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
+struct RasterRoadLighting {
+    float4 eyeAndExposure;
+    float3 firstRay, stepX, stepY;
+    uint lightCount;
+    float crest, grade;
+};
+static_assert(sizeof(RasterRoadLighting) == 80 && sizeof(RoadSpot) == 48, "Match the Swift light buffers");
+
+static float3 vehicleLightOnRoad(uint2 cell, float depth, float3 albedo,
+                                 constant RasterRoadLighting &road, const device RoadSpot *spots) {
+    float3 ray = road.firstRay + float(cell.x) * road.stepX + float(cell.y) * road.stepY;
+    float3 point = road.eyeAndExposure.xyz + depth * ray;
+    float3 normal = point.x > road.crest ? normalize(float3(road.grade, 1, 0)) : float3(0, 1, 0);
+    float3 incoming = 0.0f;
+    for (uint i = 0; i < road.lightCount; ++i) {
+        RoadSpot spot = spots[i];
+        float3 offset = spot.positionAndRange.xyz - point;
+        float distanceSquared = dot(offset, offset);
+        float rangeSquared = spot.positionAndRange.w * spot.positionAndRange.w;
+        if (distanceSquared < 0.000004f || distanceSquared >= rangeSquared) continue;
+        float3 toward = offset * rsqrt(distanceSquared);
+        float cosine = dot(-toward, spot.directionAndOuterCos.xyz);
+        if (cosine <= spot.directionAndOuterCos.w) continue;
+        float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, cosine);
+        float fade = 1.0f - distanceSquared / rangeSquared;
+        float weight = max(0.0f, dot(normal, toward)) * cone * fade * fade / max(distanceSquared, 0.01f);
+        incoming += spot.intensityAndInnerCos.rgb * weight;
+    }
+    float3 reflected = albedo * incoming;
+    return reflected * (road.eyeAndExposure.w / (1.0f + max(reflected.r, max(reflected.g, reflected.b))));
+}
+
 struct WetFootprint { float4 ellipse; float4 color; };
 kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0)]],
                              texture2d<float, access::write> glow [[texture(1)]],
@@ -57,7 +90,9 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              texture2d<uint, access::read> tags [[texture(3)]],
                              constant uint4 &weather [[buffer(0)]], constant WetFootprint *lights [[buffer(1)]],
                              constant float &wetness [[buffer(2)]], constant uint &count [[buffer(3)]],
-                             constant float4 *births [[buffer(4)]], uint2 p [[thread_position_in_grid]]) {
+                             constant float4 *births [[buffer(4)]], constant RasterRoadLighting &road [[buffer(5)]],
+                             const device RoadSpot *spots [[buffer(6)]], depth2d<float, access::read> depth [[texture(4)]],
+                             uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     float4 a = attrs.read(p);
     uint finish = tags.read(p).x & 255u;
@@ -73,6 +108,12 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
         default: glyph = ramp[uint(saturate(a.w) * 8.0f)];
     }
     float3 color = finish ? a.rgb * a.w : float3(0);
+    if (road.lightCount && finish == 2u) {
+        float3 reflected = vehicleLightOnRoad(p, 64.0f * depth.read(p), a.rgb, road, spots);
+        color += reflected;
+        float peak = max(reflected.r, max(reflected.g, reflected.b));
+        glyph = ramp[uint(saturate(peak / 0.85f) * 7)];
+    }
     if (wetness > 0 && finish == 2u) {
         float3 reflected(0);
         float ripple = float((p.y * 0x85EBCA6Bu ^ p.y * p.y * 0x27D4EB2Du) >> 24) / 255;

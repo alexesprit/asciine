@@ -21,7 +21,7 @@ kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[tex
                                texture2d<uint, access::read> tags [[texture(2)]],
                                constant uint4 &weather [[buffer(0)]],
                                constant float4 *births [[buffer(1)]],
-                               constant uint2 &traffic [[buffer(2)]],
+                               constant uint4 &traffic [[buffer(2)]],
                                uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     uint tag = tags.read(p).x;
@@ -41,7 +41,8 @@ kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[tex
     }
     if (!weather.w || (finish != 0 && finish != 2u)) return;
     float4 surface = finish == 0 ? float4(0) : attributes.read(p);
-    Cell cell = {' ', surface.rgb * surface.w};
+    // Rain is composited over the displayed road color after tone mapping.
+    Cell cell = {' ', traffic.z ? cells.read(p).rgb : surface.rgb * surface.w};
     if (addOceanRain(p, weather.xyz, weather.w, births, cell.color, cell.glyph))
         cells.write(float4(packRGB(cell.color), float(cell.glyph - 32) / 255.0f), p);
 }

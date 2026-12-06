@@ -73,6 +73,10 @@ struct TraceFrameUniforms {
     let dryRoughness: Float
     // periphery:ignore - Read by the Metal path tracing kernels.
     let glossDarkening: Float
+    // periphery:ignore - Read by the Metal path tracing kernel.
+    let spotCount: UInt32
+    // periphery:ignore - Read by the Metal resolve kernel.
+    let toneCompression: Float
 
     init(_ lighting: TraceLighting, lightCount: Int, bloomThreshold: Float) {
         direction = lighting.direction
@@ -88,5 +92,7 @@ struct TraceFrameUniforms {
         glossRoughness = lighting.gloss.roughness
         dryRoughness = lighting.gloss.dryRoughness
         glossDarkening = lighting.gloss.darkening
+        spotCount = UInt32(lighting.spotLights.count)
+        toneCompression = lighting.toneCompression
     }
 }

@@ -184,29 +184,33 @@ extension OceanDriveScene: PathTracingScene {
             },
             lighting: {
                 let env = scene.environment
-                let daylight = clamp01((env.ambient - 0.32) / 0.23)
+                let daylight = env.daylight
                 let tracedDaylight = options.pass == .transport ? daylight : 0
                 // Use the civil-time palette as a tint for skylight. Its display RGB is too dim to light the street.
                 let skyGain = 1 + 1.15 * tracedDaylight
                 let skyFill = V3(0.12, 0.15, 0.19) * tracedDaylight
-                let sunStrength = lerp(0.12, 0.75, daylight) + 0.47 * tracedDaylight
+                let nightStrength: Float = options.pass == .transport ? 0.48 : 0.12
+                let sunStrength = lerp(nightStrength, 0.75, daylight) + 0.47 * tracedDaylight
+                let sunGain: Float = options.pass == .transport ? env.daylightGain : 1
                 let windows = env.windows * (1 - 0.70 * tracedDaylight)
                 return TraceLighting(
                     direction: norm(env.direction),
                     skyLow: env.skyBottom * skyGain + skyFill,
                     skyHigh: env.skyTop * skyGain + skyFill,
-                    directional: env.tint * sunStrength,
+                    directional: sunGain * (env.tint * sunStrength),
                     emissionScale: emission == .off
                         ? .zero : SIMD4(env.neon, windows, env.streetLamps, env.vehicleLamps),
                     diagnosticAmbient: env.ambient, emissionTransport: emission == .transport,
                     gloss: TraceGloss(
                         coverage: options.wetness ?? scene.weather.wetness, roughness: options.roughness,
-                        dryRoughness: 0.52, darkening: 0.34))
+                        dryRoughness: 0.52, darkening: 0.34),
+                    spotLights: options.pass == .transport && emission == .transport ? scene.vehicleSpotLights() : [],
+                    toneCompression: options.pass == .transport ? env.daylightCompression : 0)
             })
     }
 
     private var traceCompositeStyle: ASCIICompositeStyle {
-        let daylight = clamp01((environment.ambient - 0.32) / 0.23)
+        let daylight = environment.daylight
         return ASCIICompositeStyle(
             top: lerp(style.top, rgb(76, 151, 217) * environment.tint, daylight),
             bottom: lerp(style.bottom, rgb(166, 210, 232) * environment.tint, daylight),
@@ -229,10 +233,11 @@ private func oceanDriveOverlay(
         bind: { encoder in
             var rain = OceanDriveMetalRain(scene, visible: options.visibleRain)
             var values = SIMD4(rain.grid.x, rain.grid.y, rain.grid.z, rain.count)
-            var traffic = SIMD2(OceanDriveGeometry.firstCarOwner, trafficContrast().bitPattern)
+            let toneMapped = options.pass == .transport && scene.environment.daylight > 0
+            var traffic = SIMD4(OceanDriveGeometry.firstCarOwner, trafficContrast().bitPattern, toneMapped ? 1 : 0, 0)
             encoder.setBytes(&values, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
             encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 1)
-            encoder.setBytes(&traffic, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 2)
+            encoder.setBytes(&traffic, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 2)
         })
 }
 

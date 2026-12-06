@@ -47,10 +47,13 @@ struct Lighting {
     float diagnosticAmbient, bloomThreshold;
     uint lightCount, emissionTransport;
     float glossCoverage, glossRoughness, dryRoughness, glossDarkening;
+    uint spotCount;
+    float toneCompression;
 };
 
-static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 112, "Match the Swift trace uniforms");
+static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 128, "Match the Swift trace uniforms");
 
+struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
 struct AreaLight { float3 a, b, c; float cumulativeArea; uint material; };
 
 struct Face { uint tag, material, sampledEmitter; };
@@ -62,6 +65,7 @@ struct Meshes {
     const device Geometry *instances;
     const device Material *materials;
     const device AreaLight *lights;
+    const device SpotLight *spots;
 };
 
 static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light) {
@@ -179,15 +183,48 @@ static float3 glossyDirection(float3 axis, float roughness, thread uint &state) 
     return tangent * (radius * cos(theta)) + cross(axis, tangent) * (radius * sin(theta)) + axis * z;
 }
 
+static bool visibleSource(float3 point, float3 normal, float3 direction, float3 target,
+                          instance_acceleration_structure scene, thread uint &shadowCount) {
+    ray shadow = secondaryRay(point, normal, direction);
+    float3 segment = target - shadow.origin;
+    float distance = length(segment);
+    shadow.direction = segment / distance;
+    shadow.max_distance = max(0.0f, distance - 0.001f);
+    intersector<triangle_data, instancing> query;
+    query.assume_geometry_type(geometry_type::triangle);
+    query.accept_any_intersection(true);
+    shadowCount++;
+    return query.intersect(shadow, scene, 0xff).type == intersection_type::none;
+}
+
 static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene,
                          Meshes meshes, thread uint &occluder, thread uint &shadowCount) {
     float3 light = lighting.direction;
     Material material = meshes.materials[hit.material];
     float cosLight = dot(hit.normal, light);
-    if (cosLight <= 0.0f || dot(hit.geometricNormal, light) <= 0.0f) return float3(0.0f);
-    shadowCount++;
-    occluder = blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes);
-    return occluder ? float3(0.0f) : diffusePigment(material, lighting) * (lighting.directional * cosLight * (1.0f - reflectionProbability(material, hit, r, lighting)));
+    float3 point = r.origin + r.direction * hit.distance;
+    float3 irradiance = 0.0f;
+    if (cosLight > 0.0f && dot(hit.geometricNormal, light) > 0.0f) {
+        shadowCount++;
+        occluder = blocker(point, hit.geometricNormal, light, scene, meshes);
+        if (!occluder) irradiance = lighting.directional * cosLight;
+    }
+    for (uint i = 0; i < lighting.spotCount; ++i) {
+        SpotLight spot = meshes.spots[i];
+        float3 offset = spot.positionAndRange.xyz - point;
+        float d2 = dot(offset, offset);
+        float range = spot.positionAndRange.w;
+        if (d2 >= range * range || d2 < 0.000004f) continue;
+        float3 toward = offset * rsqrt(d2);
+        float cosine = dot(hit.normal, toward);
+        float angle = dot(-toward, spot.directionAndOuterCos.xyz);
+        if (cosine <= 0 || dot(hit.geometricNormal, toward) <= 0 || angle <= spot.directionAndOuterCos.w) continue;
+        if (!visibleSource(point, hit.geometricNormal, toward, spot.positionAndRange.xyz, scene, shadowCount)) continue;
+        float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, angle);
+        float fade = 1.0f - d2 / (range * range);
+        irradiance += spot.intensityAndInnerCos.rgb * (cosine * cone * fade * fade / max(d2, 0.01f));
+    }
+    return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
 
 static float3 emission(Material material, constant Lighting &lighting, float instanceGain = 1.0f) {
@@ -218,16 +255,7 @@ static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene,
     float surfaceCos = dot(hit.normal, direction);
     float lightCos = dot(normalize(cross(light.b - light.a, light.c - light.a)), -direction);
     if (surfaceCos <= 0.0f || lightCos <= 0.0f || dot(hit.geometricNormal, direction) <= 0.0f) return float3(0.0f);
-    ray shadow = secondaryRay(point, hit.geometricNormal, direction);
-    float3 segment = target - shadow.origin;
-    float distance = length(segment);
-    shadow.direction = segment / distance;
-    shadow.max_distance = max(0.0f, distance - 0.001f);
-    intersector<triangle_data, instancing> query;
-    query.assume_geometry_type(geometry_type::triangle);
-    query.accept_any_intersection(true);
-    shadowCount++;
-    if (query.intersect(shadow, scene, 0xff).type != intersection_type::none) return float3(0.0f);
+    if (!visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount)) return float3(0.0f);
     Material material = meshes.materials[hit.material];
     return emission(meshes.materials[light.material], lighting) * diffusePigment(material, lighting)
         * (totalArea * surfaceCos * lightCos * (1.0f - reflectionProbability(material, hit, r, lighting)) / (M_PI_F * distanceSquared));
@@ -288,6 +316,7 @@ kernel void path_trace(
     constant Sampling &sampling [[buffer(8), function_constant(pathTracing)]],
     device float4 *accumulation [[buffer(9), function_constant(progressive)]],
     const device AreaLight *lights [[buffer(10)]],
+    const device SpotLight *spots [[buffer(11)]],
     texture2d<float, access::write> attributes [[texture(0)]],
     texture2d<uint, access::write> tags [[texture(1)]],
     texture2d<float, access::write> diagnostics [[texture(2)]],
@@ -307,7 +336,7 @@ kernel void path_trace(
     primary.min_distance = cam.positionAndNear.w / forward;
     primary.max_distance = cam.forwardAndFar.w / forward;
 
-    Meshes meshes = {vertices, indices, faces, instances, materials, lights};
+    Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots};
     Hit hit = surface(primary, scene, meshes, lighting.direction);
     uint occluder = 0, reflectionObject = 0;
     bool shadowRay = false, reflectionShadow = false;
@@ -483,6 +512,11 @@ kernel void path_resolve(
     } else {
         result = raw.read(p);
         cell.color = result.rgb * result.w;
+    }
+    if (lighting.toneCompression > 0.0f) {
+        float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
+        cell.color /= 1.0f + lighting.toneCompression * (1.0f + peak);
+        result = resolveInput(cell.color, material.pigment);
     }
     float level = result.w * 8.0f;
     if (material.highlightGlyph) {

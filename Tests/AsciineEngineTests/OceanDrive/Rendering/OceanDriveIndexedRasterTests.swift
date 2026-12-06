@@ -37,6 +37,24 @@ struct OceanDriveIndexedRasterTests {
         #expect(grid.oid[second] == 5 && grid.mat[second] == OceanDriveGeometry.Finish.paint.rawValue)
     }
 
+    @Test func vehicleBeamsBrightenDryRoadCellsAtNight() {
+        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7)
+        scene.rainMode = .off
+        scene.advance(11)
+        let raster = scene.makeCPU()
+        func brightRoadStrokes(at hour: Int) -> Int {
+            scene.clock = .fixed(hour * 3600)
+            _ = raster.render(measure: false, profile: nil)
+            let grid = raster.output.buf
+            return grid.mat.indices.count { i in
+                grid.mat[i] == OceanDriveGeometry.Finish.paving.rawValue && grid.glyph[i] != ch(".")
+                    && grid.color[i].max() > (grid.par[i] * grid.lum[i]).max()
+            }
+        }
+        #expect(brightRoadStrokes(at: 0) > 0)
+        #expect(brightRoadStrokes(at: 12) == 0)
+    }
+
     @Test func standaloneTriangleClipsAfterVehicleTransform() throws {
         // The lane's pose translates the mesh by (1, 0, 1). After that, the
         // apex projects to (4, 0) but lies before the near plane. The clipped

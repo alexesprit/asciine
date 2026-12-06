@@ -1,0 +1,67 @@
+import simd
+
+extension OceanDriveScene {
+    func vehicleSpotLights() -> [TraceSpotLight] {
+        var lights: [TraceSpotLight] = []
+        for car in traffic.cars {
+            let pose = car.pose(in: traffic.settings.lanes[car.lane])
+            for lamp in lamps.cars[car.appearance] {
+                let rear = lamp.finish == .tailLamp
+                let forward: Float = rear ? -1 : 1
+                let direction = pose.rotation * norm(V3(forward, rear ? -0.50 : -0.32, 0))
+                // Start outside the lens so it cannot shadow its own projected light.
+                let origin = pose.position(lamp.center + V3(0.12 * forward, 0, 0))
+                let intensity = lamp.pigment * (rear ? 10 * car.tailIntensity : 85)
+                lights.append(
+                    TraceSpotLight(
+                        positionAndRange: SIMD4(origin, rear ? 4 : 16),
+                        directionAndOuterCos: SIMD4(direction, rear ? 0.65 : 0.95),
+                        intensityAndInnerCos: SIMD4(intensity, rear ? 0.9 : 0.98)))
+            }
+        }
+        return lights
+    }
+}
+
+// Camera rays through cell centers and the road profile used by both raster resolve passes.
+struct RasterRoadLighting {
+    let eyeAndExposure: SIMD4<Float>
+    let firstRay, stepX, stepY: V3
+    let lightCount: UInt32
+    let crest: Float = OceanDriveGeometry.crest
+    let grade: Float = OceanDriveGeometry.downhillGrade
+
+    init(scene: OceanDriveScene, lightCount: Int) {
+        let camera = scene.cam
+        stepX = camera.right / (camera.focal * camera.aspect)
+        stepY = -camera.up / camera.focal
+        firstRay = camera.fwd + (0.5 - camera.cx) * stepX + (0.5 - camera.cy) * stepY
+        eyeAndExposure = SIMD4(camera.pos, 0.8 / scene.environment.daylightGain)
+        self.lightCount = UInt32(lightCount)
+    }
+
+    func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: [TraceSpotLight]) -> V3 {
+        let ray = firstRay + Float(x) * stepX + Float(y) * stepY
+        let point = V3(eyeAndExposure.x, eyeAndExposure.y, eyeAndExposure.z) + ray * depth
+        let normal = point.x > crest ? norm(V3(grade, 1, 0)) : V3(0, 1, 0)
+        var incoming = V3.zero
+        for lamp in lamps {
+            let source = lamp.positionAndRange
+            let offset = V3(source.x, source.y, source.z) - point
+            let distanceSquared = simd_length_squared(offset)
+            let rangeSquared = source.w * source.w
+            if distanceSquared < 0.000004 || distanceSquared >= rangeSquared { continue }
+            let toward = offset / sqrt(distanceSquared)
+            let axis = lamp.directionAndOuterCos
+            let cosine = -simd_dot(toward, V3(axis.x, axis.y, axis.z))
+            if cosine <= axis.w { continue }
+            let intensity = lamp.intensityAndInnerCos
+            let cone = smooth(axis.w, intensity.w, cosine)
+            let fade = 1 - distanceSquared / rangeSquared
+            let weight = max(0, simd_dot(normal, toward)) * cone * fade * fade / max(distanceSquared, 0.01)
+            incoming += V3(intensity.x, intensity.y, intensity.z) * weight
+        }
+        let reflected = albedo * incoming
+        return reflected * (eyeAndExposure.w / (1 + reflected.max()))
+    }
+}

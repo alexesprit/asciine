@@ -190,6 +190,8 @@ final class OceanDriveCPU: CPURasterAdapter {
         }
         let resolve = measure ? CACurrentMediaTime() : 0
         let resolveCPU = profile != nil ? threadCPUTime() : 0
+        let lamps = scene.vehicleSpotLights()
+        let road = RasterRoadLighting(scene: scene, lightCount: lamps.count)
         for i in 0..<buf.count where buf.mat[i] != 0 {
             if buf.mat[i] & Self.perspectiveLight != 0 {
                 buf.lum[i] /= -buf.depth[i]
@@ -197,15 +199,22 @@ final class OceanDriveCPU: CPURasterAdapter {
             }
             buf.depth[i] = -1 / buf.depth[i]
             let light = buf.lum[i]
+            buf.color[i] = buf.par[i] * light
             switch OceanDriveGeometry.Finish(rawValue: buf.mat[i]) {
-            case .paving: buf.glyph[i] = ch(".")
+            case .paving:
+                buf.glyph[i] = ch(".")
+                if !lamps.isEmpty {
+                    let reflected = road.reflectedLight(
+                        x: i % scene.cols, y: i / scene.cols, depth: buf.depth[i], albedo: buf.par[i], lamps: lamps)
+                    buf.color[i] += reflected
+                    buf.glyph[i] = Self.ramp[Int(clamp01(reflected.max() / 0.85) * 7)]
+                }
             case .paint: buf.glyph[i] = ch("=")
             case .glass: buf.glyph[i] = ch(":")
             case .window: buf.glyph[i] = ch("#")
             case .neon: buf.glyph[i] = ch("@")
             default: buf.glyph[i] = Self.ramp[Int(clamp01(light) * 8)]
             }
-            buf.color[i] = buf.par[i] * light
         }
         if scene.weather.wetness > 0 || scene.weather.hasDrops { scene.shadeWeather(buf) }
         if let profile {

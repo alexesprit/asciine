@@ -343,10 +343,11 @@ private func checkAreaLight(device: MTLDevice) throws {
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(input: input, settings: settings)
     let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
-    for _ in 0..<8 {
+    func draw() throws {
         try waitForRaytrace(
             renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
     }
+    for _ in 0..<8 { try draw() }
     let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
     let value = result.rgb(center).x
     // Both cosines are height/distance; the integrand is bounded by the center and farthest corner.
@@ -355,11 +356,46 @@ private func checkAreaLight(device: MTLDevice) throws {
     try traceCheck(
         result.tag(center) == 0x102 && (minResult...maxResult).contains(value),
         "Sampled area-light energy matches the diffuse geometric bounds")
+
+    // Replay the same two sample batches with compression enabled only for the last resolve.
+    light.emissionScale.w = 10
+    try draw()
+    try draw()
+    let linear = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+    tracer.resetHistory()
+    try draw()
+    light.toneCompression = 1
+    try draw()
+    let compressed = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+    try traceCheck(
+        compressed.tag(center) == linear.tag(center) && compressed.rgb(center) == linear.rgb(center),
+        "Changing tone compression preserves the accumulated linear radiance")
+    let peak = linear.rgb(center).max()
+    let displayByte = Int(255 * peak / (2 + peak))
+    try traceCheck(
+        abs(Int(compressed.layers[2][center * 4]) - displayByte) <= 1
+            && compressed.glyph(center) != linear.glyph(center),
+        "Tone compression changes the displayed color and glyph")
+
     light.emissionScale = .zero
-    try waitForRaytrace(
-        renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
+    try draw()
     let off = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
     try traceCheck(off.rgb(center) == .zero, "Lighting change invalidates progressive history")
+
+    // The downward-facing triangle at y=2 blocks the higher spotlight.
+    func centerUnderSpot(height: Float) throws -> Float {
+        light.spotLights = [
+            TraceSpotLight(
+                positionAndRange: SIMD4(-0.1, height, -0.1, 8),
+                directionAndOuterCos: SIMD4(0, -1, 0, 0.95),
+                intensityAndInnerCos: SIMD4(1, 1, 1, 0.98))
+        ]
+        try draw()
+        return try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device)).rgb(center).x
+    }
+    let clear = try centerUnderSpot(height: 1.5)
+    let blocked = try centerUnderSpot(height: 3)
+    try traceCheck(clear > 0.3 && blocked < 0.001, "Moving spotlight respects finite visibility and resets history")
 }
 
 private func checkTracedBrakes(device: MTLDevice) throws {
