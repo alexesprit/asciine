@@ -30,7 +30,9 @@ The selection command updates the macOS wallpaper store and saves a backup besid
 
 ## Development and validation
 
-With SwiftLint, Periphery and the Apple toolchain (including `xcrun swift-format`) installed, run `make ci` on a Metal-capable Mac. It checks lint, formatting, unused code, saver lifecycle and host loading, offline benchmark tests and both visual suites. The aquarium comparison needs a local release reference. The sphere fixtures are included. Optional Git hooks use Lefthook (`make hooks`).
+Run `make test` or `swift test` for the Swift Testing suites on macOS 14 or newer with a Swift 6 toolchain. Use `swift test --filter TrafficTests` to run one suite. These tests cover Ocean Drive traffic and weather, offline benchmarks, and saver selection with an isolated wallpaper store.
+
+With SwiftLint, Periphery and the Apple toolchain (including `xcrun swift-format`) installed, run `make ci` on a Metal-capable Mac. It runs those suites along with lint, formatting, unused code, saver lifecycle and host loading, and visual checks. The aquarium comparison needs a local release reference. The sphere fixtures are included. Optional Git hooks use Lefthook (`make hooks`).
 
 ```sh
 make frame

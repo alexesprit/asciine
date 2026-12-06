@@ -18,7 +18,7 @@ Create directories as components acquire those responsibilities. A small scene c
 
 Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
 
-The saver, render tool and Periphery discover scene Swift sources recursively. Check the explicit configuration CLI and headless source lists in the Makefile when moving a dependency of those tools. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands.
+The saver, render tool and Periphery discover scene Swift sources recursively. When moving a dependency of the configuration CLI or the headless suites, check the source lists in the Makefile and `Package.swift` respectively. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands.
 
 ## Developing Metal shaders
 

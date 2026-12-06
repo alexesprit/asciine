@@ -14,19 +14,34 @@ RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
 CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
-BENCHMARK_TEST := Tools/benchmark-tests/Checks.swift
-SWIFT_PATHS := Sources Tools
+SWIFT_PATHS := Sources Tools Package.swift $(wildcard Tests/*Tests)
+SWIFT_TEST := xcrun swift test --scratch-path build/swift-tests -c release
 SWIFTFORMAT := xcrun swift-format
 SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/swiftc}" swiftlint
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: check-reef check-traffic fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
+.PHONY: test check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
 
-ci: lint format unused check check-reef check-weather check-traffic check-benchmark check-visual check-spheres check-ocean-drive check-snapshot-inspect
+ci: lint format unused test check-host check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
+
+test:
+	$(SWIFT_TEST)
+
+check-benchmark:
+	$(SWIFT_TEST) --filter BenchmarkTests
+
+check-selection:
+	$(SWIFT_TEST) --filter SelectionTests
+
+check-traffic:
+	$(SWIFT_TEST) --filter TrafficTests
+
+check-weather:
+	$(SWIFT_TEST) --filter WeatherTests
 
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
@@ -56,8 +71,6 @@ unused:
 		index -module-name AsciineRender -o "$$scan/render" $(RENDER_SOURCES); \
 		index -module-name AsciineConfig -o "$$scan/config" $(CONFIG_SOURCES); \
 		index -module-name AsciineBenchmark -D ASCIINE_ENERGY_BENCHMARK -o "$$scan/benchmark" $(BENCHMARK_SOURCES); \
-		index -module-name AsciineBenchmark -D ASCIINE_ENERGY_BENCHMARK -D BENCHMARK_TESTS \
-			-o "$$scan/benchmark-check" $(BENCHMARK_SOURCES) $(BENCHMARK_TEST); \
 		index -module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift; \
 		index -module-name AsciineDMG -o "$$scan/dmg" Tools/dmg/main.swift; \
 		printf '{"indexstores":["%s/index"],"plists":["Resources/Info.plist"],"test_targets":[],"xibs":[],"xcdatamodels":[],"xcmappingmodels":[]}\n' \
@@ -139,13 +152,6 @@ build/energy/asciine-benchmark: Makefile $(BENCHMARK_SOURCES)
 	@mkdir -p $(@D)
 	$(SWIFTC) -O -swift-version 5 -D ASCIINE_ENERGY_BENCHMARK -module-cache-path $(@D)/module-cache -o $@ $(filter %.swift,$^)
 
-check-benchmark: build/energy/asciine-benchmark-check build/asciine-config
-	build/energy/asciine-benchmark-check
-
-build/energy/asciine-benchmark-check: Makefile $(BENCHMARK_SOURCES) $(BENCHMARK_TEST)
-	@mkdir -p $(@D)
-	$(SWIFTC) -O -swift-version 5 -D ASCIINE_ENERGY_BENCHMARK -D BENCHMARK_TESTS -module-cache-path $(@D)/module-cache -o $@ $(filter %.swift,$^)
-
 $(BUILD_DIR)/%/$(NAME): $(SOURCES)
 	@mkdir -p $(dir $@)
 	$(SWIFTC) $(SWIFTFLAGS) -target $*-apple-macos$(MIN_OS) \
@@ -187,9 +193,10 @@ build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.sw
 	@mkdir -p build
 	$(SWIFTC) -O -swift-version 5 -import-objc-header Tools/lifecycle-check/ShaderConstants.h -module-cache-path build/lifecycle-module-cache -o $@ $(filter %.swift,$^)
 
+check: check-selection check-host
+
 # Exercise scene lifetime, then smoke-test the packaged saver in both host sizes.
-check: $(SAVER) build/asciine-host build/asciine-lifecycle-check
-	python3 Tests/cli/selection.py
+check-host: $(SAVER) build/asciine-host build/asciine-lifecycle-check
 	@home=$$(mktemp -d build/lifecycle.XXXXXX); CFFIXED_USER_HOME="$$PWD/$$home" build/asciine-lifecycle-check
 	build/asciine-host $(SAVER) --preview --frames 30
 	build/asciine-host $(SAVER) --frames 30
@@ -212,22 +219,6 @@ fps-snapshot check-fps:
 			SWIFTFLAGS="$(SWIFTFLAGS) -module-cache-path build/fps-module-cache -D ASCIINE_ENERGY_BENCHMARK"; \
 		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
 		else build/energy/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
-
-.PHONY: check-weather
-check-weather: build/weather-check
-	build/weather-check
-
-build/weather-check: $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/World/OceanDriveWeather.swift $(ASCIINE_SRC)/OceanDrive/Rendering/RainGeneration.swift Tools/weather-tests/main.swift
-	@mkdir -p build
-	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/weather-module-cache $^ -o $@
-
-TRAFFIC_CHECK := $(ASCIINE_SRC)/Rendering/Core.swift $(ASCIINE_SRC)/OceanDrive/World/StreetCar.swift $(ASCIINE_SRC)/OceanDrive/World/TrafficSettings.swift $(ASCIINE_SRC)/OceanDrive/World/OceanDriveTraffic.swift Tools/traffic-tests/main.swift
-build/traffic-check: $(TRAFFIC_CHECK)
-	@mkdir -p build
-	$(SWIFTC) -O -wmo -swift-version 5 -module-cache-path build/traffic-module-cache $(TRAFFIC_CHECK) -o $@
-
-check-traffic: build/traffic-check
-	build/traffic-check
 
 check-reef: build/asciine-render
 	build/asciine-render --scene aquarium --compare

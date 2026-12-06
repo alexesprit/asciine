@@ -88,7 +88,6 @@ let usage = """
       Use asciine config to read or change saver settings.
     """
 
-// periphery:ignore - Retain the dispatch sources so their signal handlers remain active.
 let signalHandlers = [SIGINT, SIGTERM, SIGHUP].map { number in
     signal(number, SIG_IGN)
     let handler = DispatchSource.makeSignalSource(signal: number, queue: .global())
@@ -97,7 +96,7 @@ let signalHandlers = [SIGINT, SIGTERM, SIGHUP].map { number in
     return handler
 }
 
-func main() throws {
+private func runBenchmarkCommand() throws {
     let arguments = CommandLine.arguments.dropFirst()
     if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
         print(usage)
@@ -129,13 +128,15 @@ func main() throws {
     }
 }
 
-do {
-    #if BENCHMARK_TESTS
-    try checkBenchmark()
-    #else
-    try main()
-    #endif
-} catch {
-    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
-    exit(1)
+@main
+enum BenchmarkCommand {
+    static func main() {
+        _ = signalHandlers
+        do {
+            try runBenchmarkCommand()
+        } catch {
+            FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }
