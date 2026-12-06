@@ -30,6 +30,8 @@ struct OceanDriveIndexedMesh {
     enum LampGroup: Int, Decodable {
         case streetNeon, frontPositiveZ, frontNegativeZ, rearPositiveZ, rearNegativeZ, canopy
 
+        var isHeadlight: Bool { self == .frontPositiveZ || self == .frontNegativeZ }
+
         var finish: OceanDriveGeometry.Finish {
             switch self {
             case .streetNeon, .frontPositiveZ, .frontNegativeZ: return .neon

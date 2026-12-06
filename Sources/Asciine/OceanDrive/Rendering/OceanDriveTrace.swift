@@ -46,13 +46,14 @@ extension OceanDriveScene: PathTracingScene {
             for primitive in primitives {
                 let triangle = source.triangles[primitive]
                 let finish = triangle.material.finish
+                let headlight = car && triangle.lamp?.isHeadlight == true
                 let pigment = triangle.material.color(paint: paint)
                 let tag =
                     triangle.owner << 8
                     | UInt32(
                         (finish == .tailLamp || finish == .canopyLamp ? OceanDriveGeometry.Finish.neon : finish)
                             .rawValue)
-                let key = MaterialKey(pigment: pigment, finish: finish.rawValue, car: car)
+                let key = MaterialKey(pigment: pigment, finish: finish.rawValue, car: car, headlight: headlight)
                 let material: UInt32
                 if let index = palette[key] {
                     material = index
@@ -61,6 +62,7 @@ extension OceanDriveScene: PathTracingScene {
                     palette[key] = material
                     let glyph: TraceGlyph
                     var emissionChannel: UInt8 = 0
+                    var instanceGain: TraceEmission.InstanceGain?
                     switch finish {
                     case .paving:
                         switch options.roadGlyph {
@@ -73,6 +75,8 @@ extension OceanDriveScene: PathTracingScene {
                     case .neon, .tailLamp, .canopyLamp:
                         glyph = .fixed(64)
                         emissionChannel = car ? 4 : (finish == .canopyLamp ? 3 : 1)
+                        if car && finish == .tailLamp { instanceGain = .secondary }
+                        if headlight { instanceGain = .primary }
                     case .paint: glyph = .fixed(61)
                     default: glyph = .ramp
                     }
@@ -82,7 +86,7 @@ extension OceanDriveScene: PathTracingScene {
                             twoSided: finish.isTwoSided,
                             emission: emissionChannel == 0
                                 ? nil
-                                : TraceEmission(channel: emissionChannel, usesInstanceGain: finish == .tailLamp),
+                                : TraceEmission(channel: emissionChannel, instanceGain: instanceGain),
                             glyph: glyph))
                 }
                 faces.append(TraceFace(tag: car ? tag & 255 : tag, material: material))
@@ -155,11 +159,24 @@ extension OceanDriveScene: PathTracingScene {
             options.frozen
             ? Array(Set(scene.traffic.cars.map(\.appearance))).sorted() : Array(geometry.carMeshes.indices)
         let meshIDs = Dictionary(uniqueKeysWithValues: appearances.enumerated().map { ($1, $0 + scenery.count) })
+        let vehicleMaterialStart = materials.count
         let meshes =
             scenery
             + appearances.map {
                 mesh(Array(geometry.carMeshes[$0].triangles), car: true, paint: geometry.carMeshes[$0].paint)
             }
+        // Each tint gets a contiguous vehicle palette so all cars can still share their meshes.
+        let vehicleMaterials = Array(materials[vehicleMaterialStart...])
+        var materialOffsets: [StreetCar.HeadlightTint: UInt32] = [:]
+        for tint in StreetCar.HeadlightTint.allCases {
+            materialOffsets[tint] = UInt32(materials.count - vehicleMaterialStart)
+            materials += vehicleMaterials.map { material in
+                guard material.emission?.instanceGain == .primary else { return material }
+                return TraceMaterial(
+                    pigment: tint.pigment, reflection: material.reflection, twoSided: material.twoSided,
+                    emission: material.emission, glyph: material.glyph)
+            }
+        }
         let capacity = scenery.count + scene.traffic.settings.lanes.count * scene.traffic.settings.laneCapacity
         var historyClock = scene.clock
         return TraceScene(
@@ -177,9 +194,11 @@ extension OceanDriveScene: PathTracingScene {
                     + scene.traffic.cars.map { car in
                         let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
                         return TraceInstance(
-                            mesh: meshIDs[car.appearance]!, tag: car.owner << 8, materialBase: 0,
+                            mesh: meshIDs[car.appearance]!, tag: car.owner << 8,
+                            materialBase: car.headlightTint.flatMap { materialOffsets[$0] } ?? 0,
                             translation: pose.origin,
-                            linear: pose.rotation, normal: pose.rotation, id: car.id, emissionGain: car.tailIntensity)
+                            linear: pose.rotation, normal: pose.rotation, id: car.id,
+                            emissionGains: SIMD2(car.lampGain, car.tailIntensity))
                     }
             },
             lighting: {
@@ -245,4 +264,5 @@ private struct MaterialKey: Hashable {
     let pigment: V3
     let finish: UInt8
     let car: Bool
+    let headlight: Bool
 }

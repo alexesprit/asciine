@@ -5,10 +5,10 @@
 #include "OceanDrivePalm.h"
 #include "OceanDriveRain.h"
 
-struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; uint twoSided; float paintFactor; };
+struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintFactor; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
-struct CarDraw { VehiclePose pose; uint owner; float tailIntensity; float3 paint; };
-vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
+struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
+vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float4 &wind [[buffer(2)]],
                                         constant PalmPart *parts [[buffer(4)]],
                                         constant CarDraw &car [[buffer(5)]], constant float4 &light [[buffer(6)]],
@@ -21,6 +21,9 @@ vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4
         if (finish == OCEAN_TAIL_LAMP) {
             finish = OCEAN_NEON;
             v.attributes.w = car.tailIntensity;
+        } else if (v.headlight) {
+            v.attributes.w *= car.lampGain;
+            if (car.headlightColor.w > 0) v.attributes.rgb = car.headlightColor.rgb;
         }
         v.tag = (car.owner << 8) | finish;
         if (v.paintFactor > 0) v.attributes.rgb = car.paint * v.paintFactor;
@@ -46,7 +49,7 @@ vertex SurfaceVaryings oceanDrive_vertex(uint i [[vertex_id]], constant float4x4
 }
 
 struct StreetSample { float4 attributes [[color(0)]]; uint tag [[color(1)]]; float depth [[depth(any)]]; };
-fragment StreetSample oceanDrive_fragment(SurfaceVaryings v [[stage_in]]) {
+fragment StreetSample oceanDrive_v2_fragment(SurfaceVaryings v [[stage_in]]) {
     return {v.attributes, v.tag, 1.0f / (64.0f * v.position.w)};
 }
 

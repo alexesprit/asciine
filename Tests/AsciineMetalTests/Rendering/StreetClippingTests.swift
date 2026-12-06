@@ -1,4 +1,5 @@
 import Metal
+import simd
 import Testing
 
 @testable import AsciineEngine
@@ -53,6 +54,49 @@ extension MetalTests {
             #expect(tags[i] == UInt32(cpu.output.buf.oid[i]) << 8 | UInt32(cpu.output.buf.mat[i]))
             #expect(abs(attrs[i * 4 + 3] - cpu.output.buf.lum[i]) < 0.00001)
         }
+    }
+
+    @Test func vehicleHeadlightGroupKeepsDecorativeNeonUntinted() throws {
+        // Both triangles share corners and an authored material. Only the first is a headlight.
+        let positions = [V3(3, -3, -1), V3(-3, -3, -1), V3(-3, 3, -1), V3(3, 3, -1)]
+        let pigment = V3(0, 1, 0.5)
+        let material = OceanDriveIndexedMesh.Material(finish: .neon, pigment: pigment)
+        let mesh = OceanDriveIndexedMesh(
+            vertices: positions.map { .init(position: $0 - V3(1, 0, 1), normal: V3(0, 0, 1)) },
+            triangles: [
+                .init(indices: SIMD3(2, 1, 3), material: material, lamp: .frontPositiveZ),
+                .init(indices: SIMD3(3, 1, 0), material: material),
+            ])
+        var settings = OceanDriveGeometry.trafficSettings
+        settings.lanes = [TrafficLane(entry: 1, exit: 38, lateral: 1, arrivalTicks: nil)]
+        let car = StreetCar(
+            id: 1, lane: 0, appearance: 0, length: 4, desiredSpeed: 3, distance: OceanDriveGeometry.nose,
+            speed: 3, lampGain: 1.35, headlightTint: .cool)
+        let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
+        let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
+        let geometry = OceanDriveGeometry(mesh: mesh, carMeshes: [.init(vertices: 0..<4, triangles: 0..<2, radius: 8)])
+        let scene = OceanDriveScene(
+            cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry)
+
+        let layers = try streetLayers(scene)
+        let tags = words(layers[0])
+        let attrs = words(layers[2]).map { Float(bitPattern: $0) }
+        let cpu = scene.makeCPU()
+        _ = cpu.render(measure: false, profile: nil)
+        let tag = car.owner << 8 | UInt32(OceanDriveGeometry.Finish.neon.rawValue)
+        let cool = StreetCar.HeadlightTint.cool.pigment
+        for (cell, expected) in [(2 * 8 + 2, SIMD4(cool, car.lampGain)), (5 * 8 + 5, SIMD4(pigment, 1))] {
+            #expect(tags[cell] == tag && cpu.output.buf.oid[cell] == car.owner)
+            let gpu = SIMD4(attrs[cell * 4], attrs[cell * 4 + 1], attrs[cell * 4 + 2], attrs[cell * 4 + 3])
+            #expect(simd_length(gpu - expected) < 0.00001)
+            #expect(simd_length(SIMD4(cpu.output.buf.par[cell], cpu.output.buf.lum[cell]) - expected) < 0.00001)
+        }
+
+        let trace = try scene.makeTraceInput(device: device)
+        let instance = try #require(trace.instances().first)
+        let lenses = trace.meshes[instance.mesh].faces.map { trace.materials[Int($0.material + instance.materialBase)] }
+        #expect(lenses.map(\.pigment) == [cool, pigment])
+        #expect(lenses.map { $0.emission?.instanceGain } == [.primary, nil])
     }
 
     private func indexedStreet(_ mesh: OceanDriveIndexedMesh, focalHeight: Float) -> OceanDriveScene {

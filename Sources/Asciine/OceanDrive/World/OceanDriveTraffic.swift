@@ -4,6 +4,7 @@ struct OceanDriveTraffic {
     static let hz = 60
     private static let dt = 1 / Float(hz)
     let settings: TrafficSettings
+    private let seed: UInt64
     private(set) var cars: [StreetCar]
     private(set) var tick: Int
     private var nextID: UInt64
@@ -47,6 +48,7 @@ struct OceanDriveTraffic {
         precondition(warmupTicks >= 0 && !settings.vehicleLengths.isEmpty && settings.laneCapacity > 0)
         precondition(settings.headway > 0 && settings.clearance >= 0 && settings.entrySpeed >= 0)
         self.settings = settings
+        self.seed = seed
         cars = initial.sorted { $0.distance > $1.distance }
         nextID = initial.map(\.id).max().map { $0 + 1 } ?? 0
         tick = -warmupTicks
@@ -103,10 +105,14 @@ struct OceanDriveTraffic {
         if let leader, leader.distance - leader.length < settings.clearance + settings.headway * entrySpeed { return }
         let appearance = random.int(settings.vehicleLengths.count)
         let desired = random.range(settings.desiredSpeeds.lowerBound, settings.desiredSpeeds.upperBound)
+        // Sample by trip so lamp variation leaves the traffic RNG sequence intact.
+        var lampRandom = RNG(seed ^ (nextID &* 0x9E37_79B9_7F4A_7C15))
+        let lampGain = lerp(0.65, 1.35, (lampRandom.uni() + lampRandom.uni()) / 2)
+        let tint: StreetCar.HeadlightTint = lampRandom.int(2) == 0 ? .warm : .cool
         cars.append(
             StreetCar(
                 id: nextID, lane: lane, appearance: appearance, length: settings.vehicleLengths[appearance],
-                desiredSpeed: desired, speed: min(desired, entrySpeed)))
+                desiredSpeed: desired, speed: min(desired, entrySpeed), lampGain: lampGain, headlightTint: tint))
         nextID += 1
         arrivalTicksRemaining[lane] = Double(interval.lowerBound + random.int(interval.count))
     }

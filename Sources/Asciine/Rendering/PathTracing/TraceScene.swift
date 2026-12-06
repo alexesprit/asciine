@@ -24,8 +24,10 @@ enum TraceReflection {
 }
 
 struct TraceEmission {
+    enum InstanceGain: UInt8 { case primary = 1, secondary }
+
     let channel: UInt8
-    var usesInstanceGain = false
+    var instanceGain: InstanceGain?
 }
 
 enum TraceGlyph {
@@ -49,7 +51,7 @@ struct TraceInstance: Equatable {
     let translation: V3
     let linear, normal: simd_float3x3
     var id: UInt64 = 0
-    var emissionGain: Float = 1
+    var emissionGains = SIMD2<Float>(repeating: 1)
 
     func sameMember(as other: Self) -> Bool { mesh == other.mesh && id == other.id && tag == other.tag }
 }

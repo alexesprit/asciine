@@ -96,7 +96,7 @@ final class PathTracer {
         var reflectionHistory = settings.reflectionHistory
         constants.setConstantValue(&reflectionHistory, type: .bool, index: 6)
         trace = try device.makeComputePipelineState(
-            function: library.makeFunction(name: "path_trace", constantValues: constants))
+            function: library.makeFunction(name: "path_trace_v2", constantValues: constants))
         var stabilize = settings.denoise == .stable || adaptiveGlyphs
         var adapt = adaptiveGlyphs
         var filter = settings.denoise != .off
@@ -104,7 +104,7 @@ final class PathTracer {
         constants.setConstantValue(&adapt, type: .bool, index: 3)
         constants.setConstantValue(&filter, type: .bool, index: 4)
         resolve = try device.makeComputePipelineState(
-            function: library.makeFunction(name: "path_resolve", constantValues: constants))
+            function: library.makeFunction(name: "path_resolve_v2", constantValues: constants))
         blur = try library.computePipeline("grid_blur")
         func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(

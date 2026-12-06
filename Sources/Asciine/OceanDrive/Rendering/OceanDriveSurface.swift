@@ -7,6 +7,7 @@ struct OceanDriveSurface {
 
     init(
         normal: V3, midpoint: V3, pigment: V3, tag sourceTag: UInt32, car: StreetCar? = nil,
+        headlight: Bool = false,
         environment: OceanDriveEnvironment = .midnight
     ) {
         let tail = UInt8(truncatingIfNeeded: sourceTag) == OceanDriveGeometry.Finish.tailLamp.rawValue
@@ -21,7 +22,17 @@ struct OceanDriveSurface {
         let diffuse = finish?.isTwoSided == true ? abs(cosine) : max(0, cosine)
         var light = environment.ambient + 0.52 * diffuse
         switch finish {
-        case .neon: light = car.map { (tail ? $0.tailIntensity : 1) * environment.vehicleLamps } ?? environment.neon
+        case .neon:
+            if let car {
+                light = environment.vehicleLamps
+                if tail { light *= car.tailIntensity }
+                if headlight {
+                    light *= car.lampGain
+                    color = car.headlightTint?.pigment ?? pigment
+                }
+            } else {
+                light = environment.neon
+            }
         case .canopyLamp: light = environment.streetLamps
         case .window: light = environment.windows
         case .stucco where (10...13).contains(tag >> 8):

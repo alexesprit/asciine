@@ -41,7 +41,7 @@ struct TraceMaterialUniforms {
             highlightGlyph = 1
         }
         emissionChannel = material.emission?.channel ?? 0
-        instanceEmission = material.emission?.usesInstanceGain == true ? 1 : 0
+        instanceEmission = material.emission?.instanceGain?.rawValue ?? 0
         twoSided = material.twoSided ? 1 : 0
     }
 }

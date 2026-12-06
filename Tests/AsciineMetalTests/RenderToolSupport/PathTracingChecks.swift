@@ -40,10 +40,10 @@ func checkPathTrace() throws {
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(input: input, settings: settings)
 
-    func draw(_ camera: Camera) throws -> TraceFixtureReadback {
+    func draw(_ camera: Camera, using activeTracer: PathTracer = tracer) throws -> TraceFixtureReadback {
         try waitForRaytrace(
-            renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
-        return try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+            renderer.drawTrace(activeTracer, camera: camera, style: scene.style, pass: pass, present: nil))
+        return try TraceFixtureReadback(readTraceDiagnostics(activeTracer, device: device))
     }
 
     let first = try draw(camera)
@@ -146,6 +146,29 @@ func checkPathTrace() throws {
     {
         // Invalid AS inputs must fail before encoding.
     }
+
+    light.skyLow = .zero
+    light.skyHigh = .zero
+    light.directional = .zero
+    light.emissionScale.x = 1
+    let emissive = TraceScene(
+        meshes: [mesh],
+        materials: [
+            TraceMaterial(pigment: pigment, emission: TraceEmission(channel: 1, instanceGain: .primary)),
+            TraceMaterial(pigment: otherPigment, emission: TraceEmission(channel: 1, instanceGain: .secondary)),
+        ], instances: { instances }, lighting: { light })
+    for index in instances.indices { instances[index].emissionGains = SIMD2(1.12, 0.85) }
+    let lampTracer = try renderer.makePathTracer(input: emissive, settings: settings)
+    let cruise = try draw(camera, using: lampTracer)
+    for index in instances.indices { instances[index].emissionGains.y = 1.12 }
+    let braking = try draw(camera, using: lampTracer)
+    try traceCheck(
+        covered.allSatisfy { cell in
+            let front = boundary.tag(cell) == 0x102
+            let color = front ? pigment : otherPigment
+            return error(cruise.rgb(cell), color * (front ? 1.12 : 0.85)) < 0.0001
+                && error(braking.rgb(cell), color * 1.12) < 0.0001
+        }, "Instance emission gains vary independently during braking")
 
     try checkAreaLight(device: device)
     try checkIndexedOceanDrive(device: device)
@@ -407,10 +430,11 @@ private func checkTracedBrakes(device: MTLDevice) throws {
     settings.lanes = [TrafficLane(entry: -2, exit: 35, lateral: 7.5, arrivalTicks: nil)]
     let longest = settings.vehicleLengths.indices.max { settings.vehicleLengths[$0] < settings.vehicleLengths[$1] }!
     let leader = StreetCar(
-        id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3, distance: 36, speed: 3)
+        id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3, distance: 36, speed: 3,
+        headlightTint: .warm)
     let follower = StreetCar(
         id: 8, lane: 0, appearance: longest, length: settings.vehicleLengths[longest], desiredSpeed: 8,
-        distance: 10, speed: 8)
+        distance: 10, speed: 8, lampGain: 1.35, headlightTint: .cool)
     let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [leader, follower])
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
     let scene = OceanDriveScene(
@@ -418,10 +442,18 @@ private func checkTracedBrakes(device: MTLDevice) throws {
     try traceCheck(
         scene.geometry.missingBundledAssets(traffic: true).isEmpty, "Required production street and vehicle assets")
     let renderer = try traceFixtureRenderer(device, grid: grid)
-    let tracer = try renderer.makePathTracer(
-        input: scene.makeTraceInput(
-            device: device, options: OceanDriveTraceOptions(pass: .shadows, visibleRain: false)),
-        settings: traceSettings)
+    let input = try scene.makeTraceInput(
+        device: device, options: OceanDriveTraceOptions(pass: .shadows, visibleRain: false))
+    for car in [leader, follower] {
+        let instance = input.instances().first { $0.id == car.id }!
+        let headlights = input.meshes[instance.mesh].faces
+            .map { input.materials[Int($0.material + instance.materialBase)] }
+            .filter { $0.emission?.instanceGain == .primary }
+        try traceCheck(
+            !headlights.isEmpty && headlights.allSatisfy { $0.pigment == car.headlightTint?.pigment },
+            "Traced headlight materials use the car's tint")
+    }
+    let tracer = try renderer.makePathTracer(input: input, settings: traceSettings)
     func sample() throws -> Float {
         try waitForRaytrace(renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: pass, present: nil))
         let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))

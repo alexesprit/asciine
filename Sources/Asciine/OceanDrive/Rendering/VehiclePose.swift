@@ -23,7 +23,8 @@ extension StreetCar {
         return VehiclePose(origin: V3(x, height, lane.lateral), rotation: rotation)
     }
 
-    var tailIntensity: Float { 0.76 + 0.24 * clamp01(-acceleration / 1.5) }
+    // Keep the red lens below display saturation until the brake reaches full intensity.
+    var tailIntensity: Float { min(lampGain, 1) * (0.76 + 0.24 * clamp01(-acceleration / 1.5)) }
 
     // Grid ownership is 16-bit; the simulation keeps the full trip identity.
     var owner: UInt32 {

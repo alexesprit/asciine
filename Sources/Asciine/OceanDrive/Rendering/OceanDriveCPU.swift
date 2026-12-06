@@ -97,7 +97,8 @@ final class OceanDriveCPU: CPURasterAdapter {
         func shade(_ normal: V3) -> OceanDriveSurface {
             OceanDriveSurface(
                 normal: normal, midpoint: anchor, pigment: source.material.color(paint: paint),
-                tag: source.owner << 8 | UInt32(source.material.finish.rawValue), car: car, environment: environment)
+                tag: source.owner << 8 | UInt32(source.material.finish.rawValue), car: car,
+                headlight: source.lamp?.isHeadlight == true, environment: environment)
         }
         let first = shade(flat ?? a.normal)
         let color = first.attributes

@@ -69,7 +69,7 @@ struct LampReflections {
 
     func project(_ scene: OceanDriveScene) -> [WetFootprint] {
         var marks: [WetFootprint] = []
-        func stamp(_ lamp: Lamp, at source: V3, intensity: Float) {
+        func stamp(_ lamp: Lamp, at source: V3, pigment: V3, intensity: Float) {
             var mirror = source
             mirror.y = 2 * OceanDriveGeometry.roadHeight(at: source.x) - source.y
             guard simd_dot(mirror - scene.cam.pos, scene.cam.fwd) > 0.1 else { return }
@@ -88,11 +88,11 @@ struct LampReflections {
             marks.append(
                 WetFootprint(
                     ellipse: SIMD4(p.x, p.y, 1 / rx, 1 / ry),
-                    color: SIMD4(lamp.pigment * intensity, lamp.vehicle ? 1 : 0)))
+                    color: SIMD4(pigment * intensity, lamp.vehicle ? 1 : 0)))
         }
         for lamp in street {
             stamp(
-                lamp, at: lamp.center,
+                lamp, at: lamp.center, pigment: lamp.pigment,
                 intensity: lamp.finish == .neon ? scene.environment.neon : scene.environment.streetLamps)
         }
         for car in scene.traffic.cars {
@@ -105,8 +105,9 @@ struct LampReflections {
                     towardEye.x * pose.rotation.columns.2.z * (tail ? -1 : 1) / max(0.001, simd_length(towardEye))
                 guard facing > 0 else { continue }
                 stamp(
-                    lamp, at: source,
-                    intensity: scene.environment.vehicleLamps * (tail ? car.tailIntensity : 1) * smooth(0, 0.5, facing))
+                    lamp, at: source, pigment: tail ? lamp.pigment : car.headlightTint?.pigment ?? lamp.pigment,
+                    intensity: scene.environment.vehicleLamps * (tail ? car.tailIntensity : car.lampGain)
+                        * smooth(0, 0.5, facing))
             }
         }
         return marks

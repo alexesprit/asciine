@@ -18,7 +18,7 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
     else { throw offscreenFailure("No traffic appearances for the brake-light check.") }
     let follower = StreetCar(
         id: 8, lane: 0, appearance: longest, length: settings.vehicleLengths[longest], desiredSpeed: 8, distance: 10,
-        speed: 8)
+        speed: 8, lampGain: 1.35, headlightTint: .cool)
     let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [leader, follower])
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
     let scene = OceanDriveScene(

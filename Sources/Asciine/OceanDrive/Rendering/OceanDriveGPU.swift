@@ -9,11 +9,13 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private let streetIndices: Range<Int>
     private let carIndices: [Range<Int>]
     private struct CarDraw {
-        // periphery:ignore - Read by oceanDrive_vertex.
+        // periphery:ignore - Read by oceanDrive_v2_vertex.
         var pose: VehiclePose
         var owner: UInt32
         var tailIntensity: Float
+        var lampGain: Float
         var paint: V3
+        var headlightColor: SIMD4<Float>
     }
     private var cars: [(Range<Int>, CarDraw)] = []
     private var wind = SIMD4<Float>.zero
@@ -37,6 +39,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         indices.reserveCapacity(source.triangles.count * 3)
         for (primitive, triangle) in source.triangles.enumerated() {
             let tag = triangle.owner << 8 | UInt32(triangle.material.finish.rawValue)
+            let headlight = triangle.lamp?.isHeadlight == true
             let pigment = triangle.material.color()
             let paintFactor = triangle.material.paintFactor
             let surface = triangle.surface.map { source.surfaces[$0] }
@@ -54,7 +57,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
                 let shade = OceanDriveSurface(
                     normal: normal, midpoint: midpoint, pigment: pigment, tag: tag)
                 let key = RasterCorner(
-                    vertex: index, tag: tag, normal: normal, shade: shade.attributes, paintFactor: paintFactor)
+                    vertex: index, tag: tag, normal: normal, shade: shade.attributes, paintFactor: paintFactor,
+                    headlight: headlight)
                 if let previous = prepared[key] {
                     indices.append(previous)
                 } else {
@@ -66,7 +70,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
                             position: vertex.position, normal: normal, attributes: shade.attributes, tag: tag,
                             part: Int32(vertex.deformationPart ?? -1),
                             twoSided: triangle.material.finish.isTwoSided ? 1 : 0,
-                            paintFactor: paintFactor))
+                            headlight: headlight ? 1 : 0, paintFactor: paintFactor))
                 }
             }
         }
@@ -77,8 +81,9 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         }
         guard
             MemoryLayout<VehiclePose>.stride == 64, MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16,
-            MemoryLayout<CarDraw>.stride == 96, MemoryLayout<CarDraw>.offset(of: \.owner) == 64,
-            MemoryLayout<CarDraw>.offset(of: \.tailIntensity) == 68, MemoryLayout<CarDraw>.offset(of: \.paint) == 80,
+            MemoryLayout<CarDraw>.stride == 112, MemoryLayout<CarDraw>.offset(of: \.owner) == 64,
+            MemoryLayout<CarDraw>.offset(of: \.tailIntensity) == 68, MemoryLayout<CarDraw>.offset(of: \.lampGain) == 72,
+            MemoryLayout<CarDraw>.offset(of: \.paint) == 80, MemoryLayout<CarDraw>.offset(of: \.headlightColor) == 96,
             MemoryLayout<WetFootprint>.stride == 32, MemoryLayout<TraceSpotLight>.stride == 48,
             MemoryLayout<RasterRoadLighting>.stride == 80,
             MemoryLayout<RasterRoadLighting>.offset(of: \.lightCount) == 64,
@@ -86,6 +91,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<RasterVertex>.offset(of: \.attributes) == 32,
             MemoryLayout<RasterVertex>.offset(of: \.tag) == 48, MemoryLayout<RasterVertex>.offset(of: \.part) == 52,
             MemoryLayout<RasterVertex>.offset(of: \.twoSided) == 56,
+            MemoryLayout<RasterVertex>.offset(of: \.headlight) == 58,
             MemoryLayout<RasterVertex>.offset(of: \.paintFactor) == 60,
             MemoryLayout<PalmPart>.stride == 48,
             let parts = device.makeBuffer(bytes: partData, length: partData.count * MemoryLayout<PalmPart>.stride),
@@ -95,7 +101,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         self.parts = parts
         buffers = mesh
         projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
-        raster = try gridPipeline("oceanDrive", device: device, library: library)
+        raster = try gridPipeline("oceanDrive_v2", device: device, library: library)
         resolve = try library.computePipeline("oceanDrive_resolve")
     }
 
@@ -109,7 +115,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         for car in scene.traffic.cars {
             let draw = CarDraw(
                 pose: car.pose(in: scene.traffic.settings.lanes[car.lane]), owner: car.owner,
-                tailIntensity: car.tailIntensity, paint: scene.mesh(for: car).paint)
+                tailIntensity: car.tailIntensity, lampGain: car.lampGain, paint: scene.mesh(for: car).paint,
+                headlightColor: car.headlightTint.map { SIMD4($0.pigment, 1) } ?? .zero)
             cars.append((carIndices[car.appearance], draw))
         }
         if scene.weather.wetness > 0 { footprints = scene.lamps.project(scene) }
@@ -144,7 +151,9 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             encoder.setVertexBytes(&instance, length: MemoryLayout<CarDraw>.stride, index: 5)
             buffers.draw(indices, on: encoder)
         }
-        draw(streetIndices, CarDraw(pose: .identity, owner: 0, tailIntensity: 0, paint: .zero))
+        draw(
+            streetIndices,
+            CarDraw(pose: .identity, owner: 0, tailIntensity: 0, lampGain: 1, paint: .zero, headlightColor: .zero))
         for (indices, car) in cars { draw(indices, car) }
     }
 
@@ -182,15 +191,16 @@ private struct RasterCorner: Hashable {
     let normal: V3
     let shade: SIMD4<Float>
     let paintFactor: Float
+    let headlight: Bool
 }
 
 private struct RasterVertex {
-    // periphery:ignore - Read by oceanDrive_vertex.
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
     let position: V3
     let normal: V3
     let attributes: SIMD4<Float>
     let tag: UInt32
     let part: Int32
-    let twoSided: UInt32
+    let twoSided, headlight: UInt16
     let paintFactor: Float
 }

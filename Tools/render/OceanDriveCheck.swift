@@ -62,6 +62,7 @@ private func compareStreet(
     throws
 {
     let poses = scene.traffic.cars
+    let vehiclesByOwner = Dictionary(uniqueKeysWithValues: poses.map { (UInt16($0.owner), $0) })
     renderer.selectBackend(.cpu)
     let profile = CPUFrameProfile()
     let cpu = try drawOffscreen(renderer, scene, into: target, profile: profile)
@@ -74,8 +75,9 @@ private func compareStreet(
         guard vehicles.count > 20,
             vehicles.contains(where: { buf.mat[$0] == OceanDriveGeometry.Finish.glass.rawValue }),
             vehicles.contains(where: {
-                buf.mat[$0] == OceanDriveGeometry.Finish.neon.rawValue
-                    && buf.color[$0].max() > 0.9 * scene.environment.vehicleLamps
+                guard let car = vehiclesByOwner[buf.oid[$0]] else { return false }
+                return buf.mat[$0] == OceanDriveGeometry.Finish.neon.rawValue
+                    && buf.color[$0].max() > 0.9 * scene.environment.vehicleLamps * car.lampGain
             })
         else { throw snapshotError("Missing visible car body, windows or lamps.") }
     }
@@ -138,20 +140,26 @@ private func compareStreet(
     let gpuMaterials = buf.mat.indices.map { layers[1][$0 * 4] }
     try checkStreetGlow(
         layers[3], materials: gpuMaterials, cols: scene.cols, rows: scene.rows, night: scene.environment == .midnight)
-    let vehiclesByOwner = Dictionary(uniqueKeysWithValues: poses.map { (UInt16($0.owner), $0) })
     for i in buf.mat.indices where buf.mat[i] == OceanDriveGeometry.Finish.neon.rawValue {
-        guard let car = vehiclesByOwner[buf.oid[i]], buf.par[i].y < 0.3 else { continue }
-        let expected = car.tailIntensity * scene.environment.vehicleLamps
-        guard abs(buf.lum[i] - expected) < 0.0001 else { throw snapshotError("CPU rear lamp ignores braking.") }
+        guard let car = vehiclesByOwner[buf.oid[i]] else { continue }
+        if buf.par[i].y < 0.3 {
+            let expected = car.tailIntensity * scene.environment.vehicleLamps
+            guard abs(buf.lum[i] - expected) < 0.0001 else { throw snapshotError("CPU rear lamp ignores braking.") }
+        } else if let tint = car.headlightTint, simd_length(buf.par[i] - tint.pigment) > 0.0001 {
+            throw snapshotError("CPU headlight ignores car tint.")
+        }
     }
     for i in gpuMaterials.indices where gpuMaterials[i] == OceanDriveGeometry.Finish.neon.rawValue {
         let owner = UInt16(layers[1][4 * i + 1]) | UInt16(layers[1][4 * i + 2]) << 8
         guard let car = vehiclesByOwner[owner] else { continue }
         try layers[4].withUnsafeBytes { bytes in
-            let green = bytes.loadUnaligned(fromByteOffset: 16 * i + 4, as: Float.self)
-            let light = bytes.loadUnaligned(fromByteOffset: 16 * i + 12, as: Float.self)
-            if green < 0.3 && abs(light - car.tailIntensity * scene.environment.vehicleLamps) > 0.0001 {
+            let attributes = bytes.loadUnaligned(fromByteOffset: 16 * i, as: SIMD4<Float>.self)
+            if attributes.y < 0.3 && abs(attributes.w - car.tailIntensity * scene.environment.vehicleLamps) > 0.0001 {
                 throw snapshotError("Metal rear lamp ignores braking.")
+            }
+            let pigment = V3(attributes.x, attributes.y, attributes.z)
+            if attributes.y >= 0.3, let tint = car.headlightTint, simd_length(pigment - tint.pigment) > 0.0001 {
+                throw snapshotError("Metal headlight ignores car tint.")
             }
         }
     }

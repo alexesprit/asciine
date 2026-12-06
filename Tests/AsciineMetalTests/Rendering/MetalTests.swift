@@ -26,7 +26,7 @@ struct MetalTests {
         let scenes = [
             ("Spheres", ["sphere"], ["sphere_resolve"]),
             ("Reef", ["reef_surface", "reef_detail"], ["reef_resolve", "reef_pose", "reef_geometry"]),
-            ("OceanDrive", ["oceanDrive"], ["oceanDrive_resolve"]),
+            ("OceanDrive", ["oceanDrive_v2"], ["oceanDrive_resolve"]),
         ]
         for (scene, raster, compute) in scenes {
             for variant in [scene, scene + "-legacy"] {

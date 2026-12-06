@@ -10,6 +10,7 @@ final class TraceAcceleration {
         let normal: simd_float3x3
         // periphery:ignore - Read by the trace and resolve kernels.
         let identity: SIMD4<UInt32>
+        let emissionGains: SIMD2<Float>
     }
 
     private struct Deformer {
@@ -68,7 +69,8 @@ final class TraceAcceleration {
     init(device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene) throws {
         let start = CACurrentMediaTime()
         precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
-        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 80)
+        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 96)
+        precondition(MemoryLayout<Geometry>.offset(of: \.emissionGains) == 80)
         precondition(MemoryLayout<TraceAreaLight>.stride == 64)
         let initial = scene.instances()
         let capacity = scene.instanceCapacity ?? initial.count
@@ -235,7 +237,8 @@ final class TraceAcceleration {
             limits.indices.contains(instance.mesh) && (!needsTag[instance.mesh] || instance.tag >> 8 != 0)
                 && UInt64(limits[instance.mesh]) + UInt64(instance.materialBase) < materialCount
                 && finite(instance.translation) && instance.linear.determinant.isFinite
-                && abs(instance.linear.determinant) > 0 && instance.emissionGain.isFinite
+                && abs(instance.linear.determinant) > 0
+                && instance.emissionGains.x.isFinite && instance.emissionGains.y.isFinite
         }
     }
 
@@ -260,7 +263,8 @@ final class TraceAcceleration {
                 normal: instance.normal,
                 identity: SIMD4(
                     instance.tag, UInt32(truncatingIfNeeded: instance.id),
-                    UInt32(instance.id >> 32), instance.emissionGain.bitPattern))
+                    UInt32(instance.id >> 32), 0),
+                emissionGains: instance.emissionGains)
         }
     }
 

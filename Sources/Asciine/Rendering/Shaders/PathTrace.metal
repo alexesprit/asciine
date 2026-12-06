@@ -57,7 +57,8 @@ struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndIn
 struct AreaLight { float3 a, b, c; float cumulativeArea; uint material; };
 
 struct Face { uint tag, material, sampledEmitter; };
-struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; };
+struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; };
+static_assert(sizeof(Geometry) == 96, "Match the Swift trace geometry");
 struct Meshes {
     const device Vertex *vertices;
     const device uint *indices;
@@ -227,10 +228,10 @@ static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_a
     return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
 
-static float3 emission(Material material, constant Lighting &lighting, float instanceGain = 1.0f) {
+static float3 emission(Material material, constant Lighting &lighting, float2 instanceGains = float2(1.0f)) {
     if (!material.emissionChannel) return float3(0.0f);
     float3 emitted = material.pigment * lighting.emissionScale[material.emissionChannel - 1];
-    return material.instanceEmission ? emitted * instanceGain : emitted;
+    return material.instanceEmission ? emitted * instanceGains[material.instanceEmission - 1] : emitted;
 }
 
 static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
@@ -297,7 +298,7 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         if (dot(hit.geometricNormal, r.direction) >= 0.0f) break;
         material = meshes.materials[hit.material];
         if (lighting.emissionTransport && material.emissionChannel && (specular || !hit.sampledEmitter)) {
-            total += throughput * emission(material, lighting, as_type<float>(meshes.instances[hit.slot].identity.w));
+            total += throughput * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
         }
         uint occluder = 0;
         total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount);
@@ -307,7 +308,7 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
     return total;
 }
 
-kernel void path_trace(
+kernel void path_trace_v2(
     instance_acceleration_structure scene [[buffer(0)]],
     const device Vertex *vertices [[buffer(1)]], const device uint *indices [[buffer(2)]],
     const device Face *faces [[buffer(3)]], const device Geometry *instances [[buffer(4)]],
@@ -346,7 +347,7 @@ kernel void path_trace(
         float3 pigment = meshes.materials[hit.material].pigment;
         uint cell = p.x + p.y * attributes.get_width();
         float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows);
-        sun += emission(meshes.materials[hit.material], lighting, as_type<float>(instances[hit.slot].identity.w));
+        sun += emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
         float3 total = float3(0.0f);
         for (uint sample = 0; sample < sampling.samples; ++sample) {
             uint rng = hash(cell ^ hash(sampling.seed) ^ hash(sampling.firstSample + sample));
@@ -367,7 +368,7 @@ kernel void path_trace(
         float illumination = direct(hit, primary, lighting, scene, meshes, occluder, shadowRay);
         value = float4(pigment, illumination);
         if (meshes.materials[hit.material].emissionChannel)
-            value = resolveInput(emission(meshes.materials[hit.material], lighting, as_type<float>(instances[hit.slot].identity.w)), pigment);
+            value = resolveInput(emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains), pigment);
         float specular = reflectionProbability(meshes.materials[hit.material], hit, primary, lighting);
         if (mode == 3 && specular > 0.0f) {
             float3 direction = mirrorDirection(hit, primary.direction);
@@ -379,7 +380,7 @@ kernel void path_trace(
                 uint blockerObject;
                 reflected = meshes.materials[reflection.material].pigment
                     * direct(reflection, bounce, lighting, scene, meshes, blockerObject, reflectionShadow);
-                reflected += emission(meshes.materials[reflection.material], lighting, as_type<float>(instances[reflection.slot].identity.w));
+                reflected += emission(meshes.materials[reflection.material], lighting, instances[reflection.slot].emissionGains);
             }
             value = resolveInput(mix(pigment * illumination, reflected, specular), pigment);
         }
@@ -440,7 +441,7 @@ struct GlyphHistory {
 };
 static_assert(sizeof(GlyphHistory) == 48, "Match the host glyph history stride");
 
-kernel void path_resolve(
+kernel void path_resolve_v2(
     texture2d<float, access::write> cells [[texture(0)]],
     texture2d<float, access::write> glow [[texture(1)]],
     texture2d<float, access::write> attributes [[texture(2), function_constant(filterIndirect)]],

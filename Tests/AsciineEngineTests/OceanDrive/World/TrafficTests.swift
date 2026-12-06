@@ -207,6 +207,8 @@ struct TrafficTests {
         var b = a
         var c = OceanDriveTraffic(seed: 12, settings: settings)
         var differingSeed = false
+        var lampGains: [UInt64: Float] = [:]
+        var headlightTints: [UInt64: StreetCar.HeadlightTint] = [:]
         for boundary in stride(from: 30, through: 3600, by: 30) {
             for tick in (boundary - 29)...boundary {
                 a.advance(to: tick)
@@ -218,8 +220,19 @@ struct TrafficTests {
             b.advance(to: boundary)
             c.advance(to: boundary)
             guard a.cars == b.cars else { throw Failure("Replay depends on sampling cadence.") }
+            for car in a.cars {
+                guard (0.65...1.35).contains(car.lampGain), lampGains[car.id, default: car.lampGain] == car.lampGain
+                else { throw Failure("Lamp gain is out of range or changed within a trip.") }
+                guard let tint = car.headlightTint, headlightTints[car.id, default: tint] == tint
+                else { throw Failure("Headlight tint was missing or changed within a trip.") }
+                lampGains[car.id] = car.lampGain
+                headlightTints[car.id] = tint
+            }
             if a.cars != c.cars { differingSeed = true }
         }
         guard differingSeed else { throw Failure("Seed had no effect.") }
+        guard Set(lampGains.values).count > 1 else { throw Failure("Spawned cars have identical lamp gains.") }
+        guard Set(headlightTints.values) == Set(StreetCar.HeadlightTint.allCases)
+        else { throw Failure("Traffic did not use both headlight tints.") }
     }
 }
