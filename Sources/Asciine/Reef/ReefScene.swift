@@ -55,9 +55,9 @@ final class ReefScene {
 
 }
 
-extension ReefScene: IndependentScene, CPUScene, GPUScene {
-    var cpuBackend: CPUScene? { self }
-    var gpuBackend: GPUScene? { self }
+extension ReefScene: IndependentScene, CPURasterScene, MetalRasterScene {
+    var cpuBackend: CPURasterScene? { self }
+    var gpuBackend: MetalRasterScene? { self }
     var time: Float { world.time }
     var debugDescription: String {
         let f = world.fish
@@ -76,8 +76,8 @@ extension ReefScene: IndependentScene, CPUScene, GPUScene {
         }
         advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
     }
-    func makeCPU() -> SceneCPU { ReefCPU(scene: self) }
-    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+    func makeCPU() -> CPURasterAdapter { ReefCPU(scene: self) }
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
         try ReefGPU(device: device, scene: self, library: library)
     }
 }

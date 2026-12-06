@@ -13,9 +13,28 @@ package enum RenderBackend: String, CaseIterable {
     package var telemetryID: Int { self == .cpu ? 0 : 1 }
 }
 
+package enum RenderTechnique: String, CaseIterable {
+    case rasterization
+    case pathTracing = "path-tracing"
+
+    package var title: String {
+        switch self {
+        case .rasterization: return "Rasterization"
+        case .pathTracing: return "Path tracing"
+        }
+    }
+}
+
 package enum SceneChoice: String, CaseIterable {
     case aquarium, spheres
     case oceanDrive = "ocean-drive"
+
+    var supportsPathTracing: Bool {
+        switch self {
+        case .aquarium: return false
+        case .spheres, .oceanDrive: return true
+        }
+    }
 
     var supportedBackends: [RenderBackend] {
         switch self {

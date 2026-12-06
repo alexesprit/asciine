@@ -5,7 +5,7 @@ import Metal
 #endif
 
 // Empty grid with a fixed field so leftover counter labels and digits are observable.
-private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
+private final class CounterFixture: RenderScene, CPURasterScene, MetalRasterScene, CPURasterAdapter {
     let cols, rows: Int
     let cam = Camera()
     let time: Float = 0
@@ -16,8 +16,8 @@ private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
     let program = SpheresScene.shaders
     var value: UInt32?
     var hudCounter: HUDCounter<UInt32>? { value.map { ("cells", $0) } }
-    var cpuBackend: CPUScene? { self }
-    var gpuBackend: GPUScene? { self }
+    var cpuBackend: CPURasterScene? { self }
+    var gpuBackend: MetalRasterScene? { self }
 
     init(cols: Int, rows: Int) {
         self.cols = cols
@@ -25,17 +25,17 @@ private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
         output = CPUGrid(cols: cols, rows: rows)
     }
 
-    func makeCPU() -> SceneCPU { self }
+    func makeCPU() -> CPURasterAdapter { self }
     func render(measure _: Bool, profile _: CPUFrameProfile?) -> (geometry: Double, resolve: Double) {
         output.buf.clear()
         return (0, 0)
     }
-    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
         try CounterFrame(self, device: device, library: library)
     }
 }
 
-private final class CounterFrame: SceneGPU, GridFrame {
+private final class CounterFrame: MetalRasterAdapter, RasterGridFrame {
     let fixture: CounterFixture
     let resolve: MTLComputePipelineState
     let buffer: MTLBuffer
@@ -53,7 +53,7 @@ private final class CounterFrame: SceneGPU, GridFrame {
     func prepare(
         command _: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry _: Bool,
         collectStatus: Bool, cpuProfile _: CPUFrameProfile?
-    ) -> GridFrame? {
+    ) -> RasterGridFrame? {
         hudCounter =
             collectStatus
             ? fixture.hudCounter.map { counter in

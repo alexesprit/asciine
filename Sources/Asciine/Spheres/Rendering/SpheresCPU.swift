@@ -1,7 +1,7 @@
 import QuartzCore
 import simd
 
-final class SpheresCPU: SceneCPU {
+final class SpheresCPU: CPURasterAdapter {
     let scene: SpheresScene
     let output: CPUGrid
     private var vertices = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: SphereMesh.sphere.vertices.count)

@@ -8,6 +8,16 @@ import AppKit
 import Metal
 @testable import AsciineEngine
 
+if CommandLine.arguments.dropFirst().first == "raytrace" {
+    do {
+        try runRaytrace(Array(CommandLine.arguments.dropFirst(2)))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("Path tracing failed. \(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
+}
+
 if CommandLine.arguments.dropFirst().first == "layout" {
     do {
         try captureLayout(Array(CommandLine.arguments.dropFirst(2)))
@@ -40,6 +50,7 @@ var hud = true
 var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
+var technique = RenderTechnique.rasterization
 var rainMode: RainMode?
 var oceanTime: OceanDriveClock?
 var denser = false
@@ -83,6 +94,12 @@ while !args.isEmpty {
             exit(2)
         }
         oceanTime = clock
+    case "--technique":
+        guard let selected = RenderTechnique(rawValue: value()) else {
+            FileHandle.standardError.write(Data("Expected --technique rasterization|path-tracing.\n".utf8))
+            exit(2)
+        }
+        technique = selected
     case "--backend":
         guard let selected = RenderBackend(rawValue: value()) else {
             FileHandle.standardError.write(Data("Expected --backend cpu|gpu\n".utf8))
@@ -112,6 +129,10 @@ else {
 }
 
 if compare {
+    guard technique == .rasterization else {
+        FileHandle.standardError.write(Data("--compare exercises CPU and Metal rasterization.\n".utf8))
+        exit(2)
+    }
     do {
         switch choice {
         case .aquarium: try compareBackends(device: device)
@@ -129,7 +150,6 @@ if asText && backend == .gpu {
     exit(2)
 }
 guard choice.supportedBackends.contains(backend) else { exit(2) }
-renderer.selectBackend(backend)
 let pw = Int(CGFloat(width) * scale), ph = Int(CGFloat(height) * scale)
 let pixels = CGSize(width: pw, height: ph)
 guard SceneRenderer.supports(pixels: pixels) else {
@@ -142,7 +162,16 @@ let options = SceneOptions(
     environment: ProcessInfo.processInfo.environment)
 let scene = choice.make(
     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+renderer.selectConfiguration(
+    RenderConfiguration(technique: technique, backend: backend), sceneSupportsPathTracing: scene.pathTracing != nil)
+if let reason = renderer.selection.fallbackReason {
+    FileHandle.standardError.write(Data((reason.message + "\n").utf8))
+    exit(2)
+}
 renderer.hud.showStatus = hud
+if technique == .pathTracing {
+    FileHandle.standardError.write(Data("Path tracing · Metal GPU\n".utf8))
+}
 FileHandle.standardError.write(
     "grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(using: .utf8)!)
 

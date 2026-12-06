@@ -50,7 +50,7 @@ struct MetalTests {
     @Test func nonzeroIndexRangeReadsAsymmetricConstantsAndKeepsNearerSurface() throws {
         let library = try ShaderLibrary.load(SpheresScene.shaders.libraryName, device: device)
         let frame = try IndexedSphereFixture(device: device, library: library)
-        let grid = try GPURenderer(device: device, width: 8, height: 8, library: library)
+        let grid = try MetalRasterizer(device: device, width: 8, height: 8, library: library)
         let queue = try #require(device.makeCommandQueue())
         func render() throws -> [[UInt8]] {
             let command = try #require(queue.makeCommandBuffer())
@@ -110,7 +110,7 @@ struct MetalTests {
     }
 }
 
-private final class IndexedSphereFixture: GridFrame {
+private final class IndexedSphereFixture: RasterGridFrame {
     let resolve: MTLComputePipelineState
     let pipeline: MTLRenderPipelineState
     let mesh: IndexedBuffers

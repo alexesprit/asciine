@@ -8,10 +8,26 @@
 import AppKit
 import ScreenSaver
 
+if CommandLine.arguments.dropFirst().first == "raytrace" {
+    let tool = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("asciine-render")
+    let process = Process()
+    process.executableURL = tool
+    process.arguments = ["raytrace", "--window"] + CommandLine.arguments.dropFirst(2)
+    do {
+        try process.run()
+        process.waitUntilExit()
+        exit(process.terminationStatus)
+    } catch {
+        FileHandle.standardError.write(Data("Run make raytrace first. \(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
+}
+
 var path = "build/Asciine.saver"
 var frames = 0
 var fpsBackend: String?
 var requiredBackend: String?
+var requiredTechnique: String?
 var layoutPath: String?
 var preview = false
 var options = false
@@ -25,6 +41,8 @@ while !args.isEmpty {
         fpsBackend = args.isEmpty ? "" : args.removeFirst()
     case "--require-backend":
         requiredBackend = args.isEmpty ? "" : args.removeFirst()
+    case "--require-technique":
+        requiredTechnique = args.isEmpty ? "" : args.removeFirst()
     case "--frames": frames = Int(args.isEmpty ? "" : args.removeFirst()) ?? 0
     case "--preview":
         preview = true
@@ -125,16 +143,21 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     let shown = views.map { ($0.value(forKey: "framesDrawn") as? Int) ?? -1 }.min() ?? -1
     let waited = Date().timeIntervalSince(began)
     if shown >= frames || waited > 10 {
-        let agrees =
-            requiredBackend.map { expected in
-                views.allSatisfy { saver in
-                    saver.responds(to: NSSelectorFromString("renderedBackend"))
-                        && saver.value(forKey: "renderedBackend") as? String == expected
-                }
-            } ?? true
+        func matches(_ key: String, _ expected: String?) -> Bool {
+            guard let expected else { return true }
+            return views.allSatisfy { saver in
+                saver.responds(to: NSSelectorFromString(key)) && saver.value(forKey: key) as? String == expected
+            }
+        }
+        let agrees = matches("renderedBackend", requiredBackend) && matches("renderedTechnique", requiredTechnique)
+        for saver in views where saver.responds(to: NSSelectorFromString("renderSetupFailure")) {
+            if let reason = saver.value(forKey: "renderSetupFailure") as? String {
+                FileHandle.standardError.write(Data(("Path tracing setup failed. " + reason + "\n").utf8))
+            }
+        }
         views.forEach { $0.stopAnimation() }
         if !agrees {
-            FileHandle.standardError.write(Data("Packaged view did not render the required backend.\n".utf8))
+            FileHandle.standardError.write(Data("Packaged view did not render the required configuration.\n".utf8))
         }
         let sheet = view.hasConfigureSheet && view.configureSheet != nil
         print(

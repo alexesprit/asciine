@@ -1,7 +1,7 @@
 import QuartzCore
 import simd
 
-final class OceanDriveCPU: SceneCPU {
+final class OceanDriveCPU: CPURasterAdapter {
     let output: CPUGrid
     private let scene: OceanDriveScene
     private var surfaces: [OceanDriveSurface]

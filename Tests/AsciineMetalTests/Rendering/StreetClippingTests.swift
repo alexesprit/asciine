@@ -7,7 +7,7 @@ extension MetalTests {
     @Test func streetRasterClipsAgainstItsNativeNearPlane() throws {
         let library = try ShaderLibrary.load(GridProgram(libraryName: "OceanDrive").libraryName, device: device)
         let frame = try StreetClippingFixture(device: device, library: library)
-        let grid = try GPURenderer(device: device, width: 8, height: 8, library: library)
+        let grid = try MetalRasterizer(device: device, width: 8, height: 8, library: library)
         let queue = try #require(device.makeCommandQueue())
         let command = try #require(queue.makeCommandBuffer())
         try #require(
@@ -29,7 +29,7 @@ extension MetalTests {
     }
 }
 
-private final class StreetClippingFixture: GridFrame {
+private final class StreetClippingFixture: RasterGridFrame {
     private struct Vertex {
         let position: V3
         let attributes = SIMD4<Float>(0.25, 0.5, 0.75, 1)

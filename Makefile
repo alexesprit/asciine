@@ -10,9 +10,9 @@ SAVER_BUILD_MODE ?= saver
 
 ASCIINE_SRC  := Sources/Asciine
 SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
-LIFECYCLE_SOURCES := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift $(ASCIINE_SRC)/Host/*.swift)
+LIFECYCLE_SOURCES := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/Rendering/PathTracing/*.swift $(ASCIINE_SRC)/ASCII/*.swift $(ASCIINE_SRC)/Host/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
-CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
+CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift $(ASCIINE_SRC)/Rendering/RenderConfiguration.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
 SWIFT_PATHS := Sources Tools Package.swift $(wildcard Tests/*Tests)
 SWIFT_TEST_PATH := build/swift-tests
@@ -29,7 +29,7 @@ INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 all: saver
 
-ci: lint format unused test-all check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
+ci: lint format unused test-all check-raytrace check-raytrace-host check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
 
 test:
 	$(SWIFT_TEST)
@@ -97,7 +97,7 @@ SHADER_DIR := $(BUILD_DIR)/Shaders
 GRID_DIR := $(ASCIINE_SRC)/Rendering/Shaders
 SHADER_SCENES := Reef Spheres OceanDrive
 SCENE_LIBS := $(addprefix $(SHADER_DIR)/,$(addsuffix .metallib,$(SHADER_SCENES)))
-SHADER_LIBS := $(SHADER_DIR)/ASCII.metallib $(SCENE_LIBS) $(SCENE_LIBS:.metallib=-legacy.metallib)
+SHADER_LIBS := $(SHADER_DIR)/ASCII.metallib $(SCENE_LIBS) $(SCENE_LIBS:.metallib=-legacy.metallib) $(SHADER_DIR)/PathTrace.metallib $(SHADER_DIR)/OceanDriveTrace.metallib
 METAL_FLAGS := -target air64-apple-macos$(MIN_OS) -I$(GRID_DIR) -fmodules-cache-path=$(METAL_DIR)/module-cache
 
 scene_shader_dir = $(ASCIINE_SRC)/$(1)/Rendering/Shaders
@@ -252,6 +252,30 @@ build/asciine-render: swiftpm-refresh Package.swift Makefile | $(TOOL_SHADERS)
 		fi
 
 export FPS_REFERENCE
+.PHONY: raytrace check-raytrace check-raytrace-host
+raytrace: build/asciine-render build/asciine-host build/Shaders/PathTrace.metallib build/Shaders/OceanDriveTrace.metallib
+
+check-raytrace-host: $(SAVER) build/asciine-host build/asciine-lifecycle-check
+	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))" --path-tracing
+
+check-raytrace: raytrace
+	build/asciine-render raytrace --check
+	python3 Tests/cli/raytrace_capture.py
+
+$(SHADER_DIR)/PathTrace.metallib: $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air
+
+$(METAL_DIR)/PathTrace.air: $(GRID_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h
+$(METAL_DIR)/TraceGrid.air: $(GRID_DIR)/Grid.metal $(GRID_DIR)/Grid.h
+$(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: Makefile
+	@mkdir -p $(@D)
+	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 -fmodules-cache-path=$(METAL_DIR)/module-cache -I$(GRID_DIR) -fmetal-math-mode=safe -c $(filter %.metal,$^) -o $@
+
+$(SHADER_DIR)/OceanDriveTrace.metallib: $(METAL_DIR)/OceanDriveTrace.air
+
+$(METAL_DIR)/OceanDriveTrace.air: $(ASCIINE_SRC)/OceanDrive/Rendering/TraceShaders/OceanDriveTrace.metal $(GRID_DIR)/Grid.h $(wildcard $(ASCIINE_SRC)/OceanDrive/Rendering/Shaders/*.h) Makefile
+	@mkdir -p $(@D)
+	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 -fmodules-cache-path=$(METAL_DIR)/module-cache -I$(GRID_DIR) -I$(call scene_shader_dir,OceanDrive) -fmetal-math-mode=safe -fmetal-math-fp32-functions=fast -c $(filter %.metal,$^) -o $@
+
 check-fps: build/asciine-host build/energy/asciine-benchmark
 fps-snapshot check-fps:
 	@set -eu; \

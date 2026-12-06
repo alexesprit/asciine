@@ -1,0 +1,525 @@
+#include "Grid.h"
+#include <metal_raytracing>
+using namespace raytracing;
+
+constant uint mode [[function_constant(0)]];
+constant bool progressive [[function_constant(1)]];
+constant bool pathTracing = mode == 4;
+constant bool reflectionHistory [[function_constant(6)]];
+
+
+struct Sampling {
+    uint samples, bounces, seed, firstSample, history;
+};
+
+struct Vertex {
+    float3 position;
+    float3 normal;
+};
+
+struct CameraRay {
+    float4 positionAndNear;
+    float4 forwardAndFar;
+    float4 firstCell;
+    float4 stepX;
+    float4 stepY;
+
+};
+
+struct Hit {
+    uint tag, material, slot;
+    float distance;
+    float3 normal;
+    float3 geometricNormal;
+    float diffuse;
+    bool sampledEmitter;
+};
+
+struct Material {
+    float3 pigment;
+    float reflectivity;
+    uchar glyph, emissionChannel, instanceEmission, twoSided, variableGloss, highlightGlyph;
+};
+
+struct Lighting {
+    float3 direction, skyLow, skyHigh, directional;
+    float4 emissionScale;
+    float diagnosticAmbient, bloomThreshold;
+    uint lightCount, emissionTransport;
+    float glossCoverage, glossRoughness, dryRoughness, glossDarkening;
+};
+
+static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 112, "Match the Swift trace uniforms");
+
+struct AreaLight { float3 a, b, c; float cumulativeArea; uint material; };
+
+struct Face { uint tag, material, sampledEmitter; };
+struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; };
+struct Meshes {
+    const device Vertex *vertices;
+    const device uint *indices;
+    const device Face *faces;
+    const device Geometry *instances;
+    const device Material *materials;
+    const device AreaLight *lights;
+};
+
+static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light) {
+    intersector<triangle_data, instancing> query;
+    query.assume_geometry_type(geometry_type::triangle);
+    auto hit = query.intersect(r, scene, 0xff);
+    if (hit.type == intersection_type::none) return {};
+    Geometry instance = meshes.instances[hit.instance_id];
+    Face face = meshes.faces[instance.offsets.z + hit.primitive_id];
+    const device Vertex *vertices = meshes.vertices + instance.offsets.x;
+    const device uint *indices = meshes.indices + instance.offsets.y + hit.primitive_id * 3;
+    Vertex a = vertices[indices[0]], b = vertices[indices[1]], c = vertices[indices[2]];
+    float2 uv = hit.triangle_barycentric_coord;
+    float3 weights = float3(1.0f - uv.x - uv.y, uv);
+    float3 normal = normalize(instance.normal * (a.normal * weights.x + b.normal * weights.y + c.normal * weights.z));
+    float3 geometric = normalize(instance.normal * cross(b.position - a.position, c.position - a.position));
+    // The raster shader clamps the vertex light before the rasterizer interpolates it.
+    float3 vertexLight = saturate(float3(dot(instance.normal * a.normal, light),
+                                         dot(instance.normal * b.normal, light),
+                                         dot(instance.normal * c.normal, light)));
+    uint material = face.material + instance.offsets.w;
+    float diffuse = dot(weights, vertexLight);
+    if (meshes.materials[material].twoSided) {
+        if (dot(r.direction, geometric) > 0.0f) {
+            normal = -normal;
+            geometric = -geometric;
+        }
+        diffuse = abs(dot(normal, light));
+    }
+    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.sampledEmitter != 0};
+}
+
+static ray secondaryRay(float3 point, float3 normal, float3 direction) {
+    ray r;
+    r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * 0.002f;
+    r.direction = direction;
+    r.min_distance = 0.0f;
+    r.max_distance = 64.0f;
+    return r;
+}
+
+static uint blocker(float3 point, float3 normal, float3 light, instance_acceleration_structure scene, Meshes meshes) {
+    intersector<triangle_data, instancing> query;
+    query.assume_geometry_type(geometry_type::triangle);
+    query.accept_any_intersection(true);
+    auto hit = query.intersect(secondaryRay(point, normal, light), scene, 0xff);
+    if (hit.type == intersection_type::none) return 0;
+    Geometry instance = meshes.instances[hit.instance_id];
+    uint tag = meshes.faces[instance.offsets.z + hit.primitive_id].tag;
+    return (tag | instance.identity.x) >> 8;
+}
+
+static float direct(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene, Meshes meshes,
+                    thread uint &occluder, thread bool &shadowRay) {
+    float3 light = lighting.direction;
+    shadowRay = mode >= 2 && hit.tag && hit.diffuse > 0.0f && dot(hit.geometricNormal, light) > 0.0f;
+    occluder = shadowRay ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes) : 0;
+    return lighting.diagnosticAmbient + lighting.directional.r * (occluder ? 0.0f : hit.diffuse);
+}
+
+static float3 environment(float3 direction, constant Lighting &lighting) {
+    return mix(lighting.skyLow, lighting.skyHigh, saturate(direction.y));
+}
+
+static float4 resolveInput(float3 radiance, float3 pigment) {
+    constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float illumination = max(0.001f, saturate(dot(radiance, luma) / max(0.000001f, dot(pigment, luma))));
+    return float4(radiance / illumination, illumination);
+}
+
+static uint hash(uint n) {
+    n ^= n >> 16;
+    n *= 0x7feb352du;
+    n ^= n >> 15;
+    n *= 0x846ca68bu;
+    return n ^ (n >> 16);
+}
+
+static float random(thread uint &state) {
+    state = hash(state + 0x9e3779b9u);
+    return float(state >> 8) * (1.0f / 16777216.0f);
+}
+
+static float3 cosineDirection(float3 normal, thread uint &state) {
+    float radius = sqrt(random(state));
+    float theta = 6.28318530718f * random(state);
+    float3 axis = abs(normal.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0);
+    float3 tangent = normalize(cross(axis, normal));
+    return tangent * (radius * cos(theta)) + cross(normal, tangent) * (radius * sin(theta))
+        + normal * sqrt(1.0f - radius * radius);
+}
+
+static float3 mirrorDirection(Hit hit, float3 incoming) {
+    float3 direction = reflect(incoming, hit.normal);
+    return dot(direction, hit.geometricNormal) > 0.0f ? direction : reflect(incoming, hit.geometricNormal);
+}
+
+static float reflectionProbability(Material m, Hit hit, ray r, constant Lighting &lighting) {
+    if (!m.variableGloss) return m.reflectivity;
+    float grazing = 1.0f - saturate(dot(hit.normal, -r.direction));
+    float fresnel = 0.035f + 0.965f * grazing * grazing * grazing * grazing * grazing;
+    return lighting.glossCoverage * fresnel;
+}
+
+static float3 diffusePigment(Material m, constant Lighting &lighting) {
+    return m.variableGloss ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
+}
+
+static float3 glossyDirection(float3 axis, float roughness, thread uint &state) {
+    float exponent = 2.0f / (roughness * roughness) - 2.0f;
+    float z = pow(random(state), 1.0f / (exponent + 1.0f));
+    float radius = sqrt(max(0.0f, 1.0f - z * z));
+    float theta = 2.0f * M_PI_F * random(state);
+    float3 tangent = normalize(cross(abs(axis.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0), axis));
+    return tangent * (radius * cos(theta)) + cross(axis, tangent) * (radius * sin(theta)) + axis * z;
+}
+
+static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene,
+                         Meshes meshes, thread uint &occluder, thread uint &shadowCount) {
+    float3 light = lighting.direction;
+    Material material = meshes.materials[hit.material];
+    float cosLight = dot(hit.normal, light);
+    if (cosLight <= 0.0f || dot(hit.geometricNormal, light) <= 0.0f) return float3(0.0f);
+    shadowCount++;
+    occluder = blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes);
+    return occluder ? float3(0.0f) : diffusePigment(material, lighting) * (lighting.directional * cosLight * (1.0f - reflectionProbability(material, hit, r, lighting)));
+}
+
+static float3 emission(Material material, constant Lighting &lighting, float instanceGain = 1.0f) {
+    if (!material.emissionChannel) return float3(0.0f);
+    float3 emitted = material.pigment * lighting.emissionScale[material.emissionChannel - 1];
+    return material.instanceEmission ? emitted * instanceGain : emitted;
+}
+
+static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
+                          constant Lighting &lighting, thread uint &state, thread uint &shadowCount) {
+    if (!lighting.lightCount) return float3(0.0f);
+    float totalArea = meshes.lights[lighting.lightCount - 1].cumulativeArea;
+    float pick = random(state) * totalArea;
+    uint lo = 0, hi = lighting.lightCount - 1;
+    while (lo < hi) {
+        uint mid = (lo + hi) / 2;
+        if (pick < meshes.lights[mid].cumulativeArea) hi = mid;
+        else lo = mid + 1;
+    }
+    AreaLight light = meshes.lights[lo];
+    float u = sqrt(random(state)), v = random(state);
+    float3 target = mix(light.a, mix(light.b, light.c, v), u);
+    float3 point = r.origin + r.direction * hit.distance;
+    float3 offset = target - point;
+    float distanceSquared = dot(offset, offset);
+    if (distanceSquared < 0.000004f) return float3(0.0f);
+    float3 direction = offset * rsqrt(distanceSquared);
+    float surfaceCos = dot(hit.normal, direction);
+    float lightCos = dot(normalize(cross(light.b - light.a, light.c - light.a)), -direction);
+    if (surfaceCos <= 0.0f || lightCos <= 0.0f || dot(hit.geometricNormal, direction) <= 0.0f) return float3(0.0f);
+    ray shadow = secondaryRay(point, hit.geometricNormal, direction);
+    float3 segment = target - shadow.origin;
+    float distance = length(segment);
+    shadow.direction = segment / distance;
+    shadow.max_distance = max(0.0f, distance - 0.001f);
+    intersector<triangle_data, instancing> query;
+    query.assume_geometry_type(geometry_type::triangle);
+    query.accept_any_intersection(true);
+    shadowCount++;
+    if (query.intersect(shadow, scene, 0xff).type != intersection_type::none) return float3(0.0f);
+    Material material = meshes.materials[hit.material];
+    return emission(meshes.materials[light.material], lighting) * diffusePigment(material, lighting)
+        * (totalArea * surfaceCos * lightCos * (1.0f - reflectionProbability(material, hit, r, lighting)) / (M_PI_F * distanceSquared));
+}
+
+static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
+                       constant Lighting &lighting, uint depth, thread uint &state,
+                       thread uint &pathCount, thread uint &shadowCount) {
+    float3 total = float3(0.0f), throughput = float3(1.0f);
+    for (uint bounce = 0; bounce < depth; ++bounce) {
+        total += throughput * sampleLight(hit, r, scene, meshes, lighting, state, shadowCount);
+        float3 direction;
+        Material material = meshes.materials[hit.material];
+        bool specular = random(state) < reflectionProbability(material, hit, r, lighting);
+        if (specular) {
+            direction = mirrorDirection(hit, r.direction);
+            if (material.variableGloss) {
+                float roughness = mix(lighting.dryRoughness, lighting.glossRoughness, lighting.glossCoverage);
+                direction = glossyDirection(direction, roughness, state);
+                // A cosine-power BRDF divided by max(cosIn, cosOut) stays reciprocal
+                // and keeps the sampled geometric weight at most one.
+                if (dot(direction, hit.geometricNormal) <= 0.0f) break;
+                float cosIn = saturate(dot(-r.direction, hit.normal));
+                float cosOut = saturate(dot(direction, hit.normal));
+                throughput *= cosOut / max(0.000001f, max(cosIn, cosOut));
+            }
+        } else {
+            direction = cosineDirection(hit.normal, state);
+            if (dot(direction, hit.geometricNormal) <= 0.0f) break;
+            throughput *= diffusePigment(material, lighting);
+        }
+        r = secondaryRay(r.origin + r.direction * hit.distance, hit.geometricNormal, direction);
+        pathCount++;
+        hit = surface(r, scene, meshes, lighting.direction);
+        if (!hit.tag) {
+            total += throughput * environment(direction, lighting);
+            break;
+        }
+        if (dot(hit.geometricNormal, r.direction) >= 0.0f) break;
+        material = meshes.materials[hit.material];
+        if (lighting.emissionTransport && material.emissionChannel && (specular || !hit.sampledEmitter)) {
+            total += throughput * emission(material, lighting, as_type<float>(meshes.instances[hit.slot].identity.w));
+        }
+        uint occluder = 0;
+        total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount);
+        if (bounce + 1 == depth)
+            total += throughput * sampleLight(hit, r, scene, meshes, lighting, state, shadowCount);
+    }
+    return total;
+}
+
+kernel void path_trace(
+    instance_acceleration_structure scene [[buffer(0)]],
+    const device Vertex *vertices [[buffer(1)]], const device uint *indices [[buffer(2)]],
+    const device Face *faces [[buffer(3)]], const device Geometry *instances [[buffer(4)]],
+    const device Material *materials [[buffer(5)]],
+    constant CameraRay &cam [[buffer(6)]], constant Lighting &lighting [[buffer(7)]],
+    constant Sampling &sampling [[buffer(8), function_constant(pathTracing)]],
+    device float4 *accumulation [[buffer(9), function_constant(progressive)]],
+    const device AreaLight *lights [[buffer(10)]],
+    texture2d<float, access::write> attributes [[texture(0)]],
+    texture2d<uint, access::write> tags [[texture(1)]],
+    texture2d<float, access::write> diagnostics [[texture(2)]],
+    texture2d<float, access::write> effects [[texture(3)]],
+    texture2d<float, access::write> scatter [[texture(4)]],
+    texture2d<uint, access::write> materialSlots [[texture(5)]],
+    texture2d<uint, access::write> historyGuide [[texture(6), function_constant(reflectionHistory)]],
+    uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= attributes.get_width() || p.y >= attributes.get_height()) return;
+
+    float3 displacement = cam.firstCell.xyz + float(p.x) * cam.stepX.xyz + float(p.y) * cam.stepY.xyz;
+    bool ortho = cam.firstCell.w != 0.0f;
+    ray primary;
+    primary.origin = cam.positionAndNear.xyz + (ortho ? displacement : float3(0.0f));
+    primary.direction = ortho ? cam.forwardAndFar.xyz : normalize(cam.forwardAndFar.xyz + displacement);
+    float forward = dot(primary.direction, cam.forwardAndFar.xyz);
+    primary.min_distance = cam.positionAndNear.w / forward;
+    primary.max_distance = cam.forwardAndFar.w / forward;
+
+    Meshes meshes = {vertices, indices, faces, instances, materials, lights};
+    Hit hit = surface(primary, scene, meshes, lighting.direction);
+    uint occluder = 0, reflectionObject = 0;
+    bool shadowRay = false, reflectionShadow = false;
+    uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
+    float4 value = float4(0.0f), indirectLight = float4(0.0f);
+    if (pathTracing && hit.tag && dot(hit.geometricNormal, primary.direction) < 0.0f) {
+        float3 pigment = meshes.materials[hit.material].pigment;
+        uint cell = p.x + p.y * attributes.get_width();
+        float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows);
+        sun += emission(meshes.materials[hit.material], lighting, as_type<float>(instances[hit.slot].identity.w));
+        float3 total = float3(0.0f);
+        for (uint sample = 0; sample < sampling.samples; ++sample) {
+            uint rng = hash(cell ^ hash(sampling.seed) ^ hash(sampling.firstSample + sample));
+            total += indirect(hit, primary, scene, meshes, lighting, sampling.bounces,
+                              rng, pathCount, pathShadows);
+        }
+        uint count = sampling.samples;
+        if (progressive) {
+            if (sampling.history > 0) total += accumulation[cell].rgb;
+            accumulation[cell] = float4(total, 0.0f);
+            count += sampling.history;
+        }
+        float3 indirect = total / float(count);
+        value = resolveInput(sun + indirect, pigment);
+        indirectLight = float4(indirect, 0.0f);
+    } else if (!pathTracing && hit.tag) {
+        float3 pigment = meshes.materials[hit.material].pigment;
+        float illumination = direct(hit, primary, lighting, scene, meshes, occluder, shadowRay);
+        value = float4(pigment, illumination);
+        if (meshes.materials[hit.material].emissionChannel)
+            value = resolveInput(emission(meshes.materials[hit.material], lighting, as_type<float>(instances[hit.slot].identity.w)), pigment);
+        float specular = reflectionProbability(meshes.materials[hit.material], hit, primary, lighting);
+        if (mode == 3 && specular > 0.0f) {
+            float3 direction = mirrorDirection(hit, primary.direction);
+            ray bounce = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
+            Hit reflection = surface(bounce, scene, meshes, lighting.direction);
+            reflectionObject = (reflection.tag >> 8) + 1;
+            float3 reflected = environment(direction, lighting);
+            if (reflection.tag) {
+                uint blockerObject;
+                reflected = meshes.materials[reflection.material].pigment
+                    * direct(reflection, bounce, lighting, scene, meshes, blockerObject, reflectionShadow);
+                reflected += emission(meshes.materials[reflection.material], lighting, as_type<float>(instances[reflection.slot].identity.w));
+            }
+            value = resolveInput(mix(pigment * illumination, reflected, specular), pigment);
+        }
+    }
+    if (reflectionHistory) {
+        uint reflected = 0;
+        if (hit.tag && meshes.materials[hit.material].variableGloss && lighting.glossCoverage > 0.0f) {
+            float3 direction = mirrorDirection(hit, primary.direction);
+            ray probe = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
+            Hit guide = surface(probe, scene, meshes, lighting.direction);
+            if (guide.tag) {
+                uint4 id = instances[guide.slot].identity;
+                uint range = uint(guide.distance * 4.0f);
+                reflected = hash(guide.tag ^ hash(id.y) ^ hash(id.z) ^ hash(guide.material) ^ hash(range));
+            }
+        }
+        historyGuide.write(reflected, p);
+    }
+    uint tag = hit.tag;
+    materialSlots.write((hit.slot << 16) | hit.material, p);
+    attributes.write(value, p);
+    tags.write(tag, p);
+    if (!is_null_texture(scatter)) scatter.write(indirectLight, p);
+    if (!is_null_texture(effects)) {
+        float4 info = pathTracing
+            ? float4(float(occluder), float(primaryShadows), float(pathCount), float(pathShadows))
+            : float4(float(occluder), float(shadowRay), float(reflectionObject), float(reflectionShadow));
+        effects.write(info, p);
+    }
+    if (!is_null_texture(diagnostics)) diagnostics.write(float4(hit.normal, hit.distance * forward), p);
+}
+
+constant bool stabilize [[function_constant(2)]];
+constant bool adaptStabilization [[function_constant(3)]];
+constant bool filterIndirect [[function_constant(4)]];
+
+static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
+                         constant CameraRay &camera, constant float4x4 &priorView) {
+    float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
+    float3 hit = camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz;
+    // The diagnostic stores forward depth, so the perspective ray uses an unnormalized direction.
+    hit += camera.firstCell.w != 0.0f ? displacement : displacement * depth;
+    float4 clip = priorView * float4(hit + priorOffset, 1.0f);
+    if (clip.z < camera.positionAndNear.w) return 0.0f;
+    float2 clipXY = clip.xy / clip.w;
+    float2 priorCell = (clipXY * float2(0.5f, -0.5f) + 0.5f) * float2(size);
+    if (any(priorCell < 0.0f) || any(priorCell >= float2(size))) return 0.0f;
+    float movement = distance(priorCell, float2(p) + 0.5f);
+    return 0.18f * (1.0f - saturate((movement - 0.25f) / 0.75f));
+}
+
+struct GlyphHistory {
+    float4 surface;
+    uint4 identity;
+    uint2 objectID;
+    uint reflection;
+    float directLuma;
+};
+static_assert(sizeof(GlyphHistory) == 48, "Match the host glyph history stride");
+
+kernel void path_resolve(
+    texture2d<float, access::write> cells [[texture(0)]],
+    texture2d<float, access::write> glow [[texture(1)]],
+    texture2d<float, access::write> attributes [[texture(2), function_constant(filterIndirect)]],
+    texture2d<uint, access::read> tags [[texture(3)]],
+    texture2d<float, access::read> scatter [[texture(4), function_constant(filterIndirect)]],
+    texture2d<float, access::read> geometry [[texture(5), function_constant(filterIndirect)]],
+    texture2d<float, access::read> effects [[texture(6), function_constant(filterIndirect)]],
+    texture2d<uint, access::read> materialSlots [[texture(7)]],
+    texture2d<float, access::read> raw [[texture(8)]],
+    texture2d<uint, access::read> historyGuide [[texture(9), function_constant(reflectionHistory)]],
+    device GlyphHistory *history [[buffer(0), function_constant(stabilize)]],
+    constant uint &hasHistory [[buffer(1), function_constant(stabilize)]],
+    const device Material *materials [[buffer(2)]],
+    constant CameraRay &camera [[buffer(3), function_constant(adaptStabilization)]],
+    constant float4x4 &priorView [[buffer(4), function_constant(adaptStabilization)]],
+    constant float4 *priorOffsets [[buffer(5), function_constant(adaptStabilization)]],
+    constant Lighting &lighting [[buffer(6)]],
+    const device Geometry *instances [[buffer(7), function_constant(stabilize)]],
+    uint2 p [[thread_position_in_grid]]) {
+    uint2 size = uint2(cells.get_width(), cells.get_height());
+    if (any(p >= size)) return;
+
+    uint tag = tags.read(p).x;
+    uint cellIndex = p.x + size.x * p.y;
+    Cell cell = {' ', float3(0.0f)};
+    if (!tag) {
+        if (filterIndirect) attributes.write(float4(0.0f), p);
+        if (stabilize) history[cellIndex] = {};
+        storeCell(cell, p, cells, glow);
+        return;
+    }
+
+    uint guide = materialSlots.read(p).x;
+    Material material = materials[guide & 0xffff];
+    float4 result;
+    float4 surface = float4(0.0f);
+    uint blocker = 0;
+    float directLuma = 0.0f;
+    if (filterIndirect) {
+        float4 center = scatter.read(p);
+        surface = geometry.read(p);
+        blocker = uint(effects.read(p).x);
+        float3 sum = 2.0f * center.rgb;
+        float weightSum = 2.0f;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                if (x == 0 && y == 0) continue;
+                int2 q = int2(p) + int2(x, y);
+                if (any(q < 0) || any(q >= int2(size))) continue;
+                uint2 tap = uint2(q);
+                if (tags.read(tap).x != tag || materialSlots.read(tap).x != guide || uint(effects.read(tap).x) != blocker) continue;
+                float4 neighbor = geometry.read(tap);
+                if (abs(neighbor.w - surface.w) > 0.18f || dot(surface.xyz, neighbor.xyz) < 0.94f) continue;
+                float3 indirect = scatter.read(tap).rgb;
+                float3 delta = indirect - center.rgb;
+                float weight = (x != 0 && y != 0 ? 0.65f : 1.0f) / (1.0f + 4.0f * dot(delta, delta));
+                sum += indirect * weight;
+                weightSum += weight;
+            }
+        }
+
+        float3 pigment = material.pigment;
+        float4 source = raw.read(p);
+        float3 direct = source.rgb * source.w - center.rgb;
+        directLuma = dot(direct, float3(0.2126f, 0.7152f, 0.0722f));
+        cell.color = max(float3(0.0f), direct + sum / weightSum);
+        result = resolveInput(cell.color, pigment);
+        attributes.write(result, p);
+    } else {
+        result = raw.read(p);
+        cell.color = result.rgb * result.w;
+    }
+    float level = result.w * 8.0f;
+    if (material.highlightGlyph) {
+        // Keep a sparse ramp at low radiance and allocate its higher glyphs to highlights.
+        float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
+        level = saturate((peak - 0.035f) / 0.40f) * 8.0f;
+    }
+    uint glyph = uint(level);
+    if (stabilize) {
+        uint2 objectID = instances[guide >> 16].identity.yz;
+        uint reflection = reflectionHistory ? historyGuide.read(p).x : 0;
+        if (!material.glyph && hasHistory) {
+            // History stays in this cell. Reprojection only estimates how far the surface moved.
+            GlyphHistory prior = history[cellIndex];
+            bool sameLighting = !reflectionHistory
+                || (prior.reflection == reflection && abs(prior.directLuma - directLuma) < 0.05f);
+            if (sameLighting && prior.identity.x == tag && prior.identity.y == blocker && prior.identity.w == (guide & 0xffff) && all(prior.objectID == objectID)
+                && abs(prior.surface.w - surface.w) < 0.12f && dot(prior.surface.xyz, surface.xyz) > 0.985f) {
+                float last = float(prior.identity.z);
+                float margin = adaptStabilization
+                    ? glyphMargin(p, size, surface.w, priorOffsets[guide >> 16].xyz, camera, priorView)
+                    : 0.18f;
+                if (margin > 0.0f && level >= last - margin && level < last + (1.0f + margin)) {
+                    glyph = prior.identity.z;
+                }
+            }
+        }
+        history[cellIndex] = {surface, uint4(tag, blocker, glyph, guide & 0xffff), objectID, reflection, directLuma};
+    }
+    constexpr char ramp[] = ".:-=+*#%@";
+    cell.glyph = material.glyph ? uchar(material.glyph) : uchar(ramp[glyph]);
+    if (lighting.bloomThreshold > 0.0f) {
+        writeGlyph(cell, p, cells);
+        float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
+        float gain = material.emissionChannel ? smoothstep(lighting.bloomThreshold, 1.0f, peak) : 0.0f;
+        glow.write(float4(cell.color * gain, 0), p);
+    } else {
+        storeCell(cell, p, cells, glow);
+    }
+}

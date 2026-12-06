@@ -11,7 +11,7 @@ let testTargets: [Target] = [
         name: "AsciineBenchmark",
         dependencies: ["AsciineEngine"],
         path: "Tools",
-        exclude: ["asciine", "config", "dmg", "host", "lifecycle-check", "render", "testing"],
+        exclude: ["asciine", "config", "dmg", "host", "lifecycle-check", "raytrace", "render", "testing"],
         sources: ["benchmark", "cli"]),
     .systemLibrary(name: "AsciineShaderConstants", path: "Tests/AsciineShaderConstants"),
     .testTarget(
@@ -34,6 +34,7 @@ let renderExcludes = [
     "Tests/layouts", "Tests/visual", "Tools/asciine", "Tools/benchmark", "Tools/cli", "Tools/config",
     "Tools/dmg",
     "Tools/host", "Tools/lifecycle-check", "Tools/testing",
+    "Tools/raytrace/benchmark.sh", "Tools/raytrace/denoise_metrics.py",
 ].filter { FileManager.default.fileExists(atPath: checkout.appendingPathComponent($0).path) }
 
 let package = Package(
@@ -55,6 +56,7 @@ let package = Package(
                 "Spheres/Rendering/Shaders/Spheres.metal",
                 "OceanDrive/Rendering/Shaders/OceanDrive.metal",
                 "OceanDrive/Rendering/Shaders/OceanDriveConstants.h",
+                "OceanDrive/Rendering/TraceShaders",
             ],
             swiftSettings: instrumentedSaver ? [.define("ASCIINE_ENERGY_BENCHMARK")] : [])
     ] + (buildMode == nil ? testTargets : [])
@@ -65,6 +67,6 @@ let package = Package(
                     dependencies: ["AsciineEngine"],
                     path: ".",
                     exclude: renderExcludes,
-                    sources: ["Tools/render", "Tests/AsciineMetalTests/RenderToolSupport"])
+                    sources: ["Tools/render", "Tools/raytrace", "Tests/AsciineMetalTests/RenderToolSupport"])
             ] : []),
     swiftLanguageModes: [.v5])

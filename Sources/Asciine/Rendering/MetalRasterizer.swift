@@ -31,18 +31,18 @@ func gridPipeline(_ name: String, device: MTLDevice, library: MTLLibrary) throws
     return try device.makeRenderPipelineState(descriptor: raster)
 }
 
-protocol GridFrame {
+protocol RasterGridFrame {
     var resolve: MTLComputePipelineState { get }
     func draw(on raster: MTLRenderCommandEncoder)
     func bindResolve(_ encoder: MTLComputeCommandEncoder)
     var hudCounter: HUDCounter<MTLBuffer>? { get }
 }
 
-extension GridFrame {
+extension RasterGridFrame {
     var hudCounter: HUDCounter<MTLBuffer>? { nil }
 }
 
-final class GPURenderer {
+final class MetalRasterizer {
     private let hud: MTLComputePipelineState
     private let staging: MTLBuffer
     private let blur: MTLComputePipelineState
@@ -108,7 +108,7 @@ final class GPURenderer {
     private struct SetupError: Error {}
 
     func encode(
-        _ frame: GridFrame, layout: HUDLayout<MTLBuffer>, compactGlow: Bool, command: MTLCommandBuffer,
+        _ frame: RasterGridFrame, layout: HUDLayout<MTLBuffer>, compactGlow: Bool, command: MTLCommandBuffer,
         timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?
     ) -> Bool {
         rasterPass.sampleBufferAttachments[0]?.sampleBuffer = nil
@@ -158,30 +158,15 @@ final class GPURenderer {
                 })
         else { return false }
 
-        func blurPass(
-            _ directionAndRadius: SIMD2<Int32>, from source: MTLTexture, to dest: MTLTexture,
-            start: Bool = false, end: Bool = false
-        ) -> Bool {
-            var step = directionAndRadius
-            return dispatch(
-                .postProcessing, pipeline: blur, width: cells.width, height: cells.height,
-                start: start, end: end
-            ) { enc in
-                enc.setBytes(&step, length: MemoryLayout<SIMD2<Int32>>.size, index: 0)
-                enc.setTexture(source, index: 0)
-                enc.setTexture(dest, index: 1)
-            }
-        }
-        let endAtBlur = layout.height == 0
-        if compactGlow {
-            guard blurPass(SIMD2(2, 0), from: glowA, to: glowB, start: true),
-                blurPass(SIMD2(0, -1), from: glowB, to: glow, end: endAtBlur)
-            else { return false }
-        } else {
-            guard blurPass(SIMD2(3, 0), from: glowA, to: glowB, start: true),
-                blurPass(SIMD2(2, 0), from: glowB, to: glowA),
-                blurPass(SIMD2(0, 1), from: glowA, to: glowB),
-                blurPass(SIMD2(0, -1), from: glowB, to: glow, end: endAtBlur)
+        let glowTextures = MetalGridGlow(seed: glowA, scratch: glowB, output: glow)
+        let glowSteps = MetalGridGlow.steps(compact: compactGlow)
+        for (index, step) in glowSteps.enumerated() {
+            let final = index == glowSteps.count - 1
+            guard
+                dispatch(
+                    .postProcessing, pipeline: blur, width: cells.width, height: cells.height,
+                    start: index == 0, end: final && layout.height == 0,
+                    bind: { glowTextures.bind(step, index: index, final: final, on: $0) })
             else { return false }
         }
         if layout.height > 0 {

@@ -24,7 +24,7 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
 
     startCPUFrame(view, renderer: renderer)
     weak var scene: RenderScene?
-    weak var scratch: SceneCPU?
+    weak var scratch: CPURasterAdapter?
     scene = renderer.cpuScene
     scratch = renderer.cpu
     view.stopAnimation()
@@ -43,14 +43,20 @@ guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"
     URL(fileURLWithPath: isolatedHome).lastPathComponent.hasPrefix("lifecycle.")
 else { fail("Run lifecycle checks through make test-host to isolate settings.") }
 NSApplication.shared.setActivationPolicy(.prohibited)
+if CommandLine.arguments.dropFirst().first == "--path-tracing" {
+    checkPathTracingLifetime()
+    checkOptionsPreview(pathTracing: true)
+    exit(0)
+}
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
 print("CPU stop and same-size restart passed for full-size and thumbnail views.")
 
-private func checkOptionsPreview() {
+private func checkOptionsPreview(pathTracing: Bool = false) {
     NSApp.setActivationPolicy(.accessory)
-    Settings.scene = .aquarium
-    Settings.backend = .cpu
+    Settings.scene = pathTracing ? .spheres : .aquarium
+    Settings.backend = pathTracing ? .gpu : .cpu
+    Settings.technique = .rasterization
     Settings.denser = false
     let sheet = SettingsSheet()
     let window = sheet.prepare()
@@ -72,11 +78,13 @@ private func checkOptionsPreview() {
             guard Date() < deadline else { fail("Options preview failed to draw or update density") }
             if let expectedPitch {
                 guard preview.renderer?.metrics.cellW == expectedPitch else { return }
+                if pathTracing && preview.renderedTechnique != RenderTechnique.pathTracing.rawValue { return }
                 timer.invalidate()
                 parent.endSheet(window)
                 window.orderOut(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    guard !preview.isAnimating else { fail("Hidden Options kept the preview running") }
+                    guard !preview.isAnimating, preview.renderer?.pathTracer == nil
+                    else { fail("Hidden Options kept its animation or trace history alive") }
                     parent.close()
                     NSApp.stop(nil)
                     if let wake = NSEvent.otherEvent(
@@ -96,12 +104,23 @@ private func checkOptionsPreview() {
                 expectedPitch = (before + 1) / 2
                 density.selectItem(at: 1)
                 NSApp.sendAction(action, to: density.target, from: density)
+                if pathTracing {
+                    guard
+                        let technique = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
+                            .flatMap(\.arrangedSubviews).compactMap({ $0 as? NSPopUpButton })
+                            .first(where: { $0.itemTitles == RenderTechnique.allCases.map(\.title) }),
+                        let action = technique.action, technique.item(at: 1)?.isEnabled == true
+                    else { fail("Missing supported technique control in Options") }
+                    technique.selectItem(at: 1)
+                    NSApp.sendAction(action, to: technique.target, from: technique)
+                }
             }
         }
     }
     withExtendedLifetime(sheet) { NSApp.run() }
     NSApp.setActivationPolicy(.prohibited)
     Settings.denser = false
+    Settings.technique = .rasterization
 }
 
 checkOptionsPreview()
@@ -343,3 +362,93 @@ private func checkStreetReframe() {
 }
 
 checkStreetReframe()
+
+private func checkPathTracingLifetime() {
+    Settings.scene = .spheres
+    Settings.backend = .gpu
+    Settings.technique = .pathTracing
+    guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), isPreview: true),
+        let renderer = view.renderer
+    else { fail("Path tracing lifecycle requires a Metal device.") }
+    if let reason = PathTracingUnavailable.check(renderer.device) { fail(reason.message) }
+
+    func frame(_ view: AsciineView, expect technique: RenderTechnique) {
+        let before = view.framesDrawn
+        view.animateOneFrame()
+        guard view.framesDrawn > before, view.renderedTechnique == technique.rawValue
+        else { fail("The expected \(technique.title) frame did not reach the layer.") }
+    }
+
+    view.startAnimation()
+    frame(view, expect: .pathTracing)
+    for index in 0..<6 {
+        weak var previous: PathTracer?
+        previous = renderer.pathTracer
+        Settings.denser = index.isMultiple(of: 2)
+        view.reloadOptions()
+        view.setFrameSize(CGSize(width: 320 + 16 * index, height: 210))
+        frame(view, expect: .pathTracing)
+        guard previous == nil, renderer.pathTracer != nil else { fail("Trace resize retained its old viewport.") }
+
+        weak var inactive: PathTracer?
+        inactive = renderer.pathTracer
+        Settings.technique = .rasterization
+        view.reloadOptions()
+        frame(view, expect: .rasterization)
+        guard inactive == nil, renderer.rasterTextures != nil else { fail("Inactive path tracer was retained.") }
+
+        Settings.technique = .pathTracing
+        view.reloadOptions()
+        frame(view, expect: .pathTracing)
+        guard renderer.rasterTextures == nil else { fail("Inactive Metal raster grid was retained.") }
+    }
+    Settings.backend = .cpu
+    view.reloadOptions()
+    frame(view, expect: .rasterization)
+    guard renderer.selection.fallbackReason == .backend, Settings.technique == .pathTracing
+    else { fail("CPU fallback did not preserve and report the path-tracing request.") }
+    Settings.backend = .gpu
+    Settings.scene = .aquarium
+    view.reloadOptions()
+    frame(view, expect: .rasterization)
+    guard renderer.selection.fallbackReason == .scene
+    else { fail("Unsupported scene did not report its rasterization fallback.") }
+    Settings.scene = .oceanDrive
+    view.reloadOptions()
+    frame(view, expect: .pathTracing)
+    weak var stopped: PathTracer?
+    stopped = renderer.pathTracer
+    view.stopAnimation()
+    guard stopped == nil else { fail("A retained thumbnail kept its trace history alive after stopping.") }
+    view.startAnimation()
+    frame(view, expect: .pathTracing)
+    view.stopAnimation()
+
+    func join(_ id: String) -> AsciineView {
+        guard let participant = AsciineView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), isPreview: false)
+        else { fail("Could not create a shared path tracing view.") }
+        participant.configureVirtualLayout("Tests/layouts/horizontal.json", displayID: id)
+        participant.startAnimation()
+        frame(participant, expect: .pathTracing)
+        return participant
+    }
+    let first = join("display-1")
+    let second = join("display-2")
+    guard let world = first.session?.world as? SpheresWorld, first.session === second.session,
+        let firstHistory = first.renderer?.pathTracer, let secondHistory = second.renderer?.pathTracer,
+        firstHistory !== secondHistory
+    else { fail("Spanning reused viewport state or created a second world.") }
+    let tick = world.tick
+    frame(first, expect: .pathTracing)
+    frame(second, expect: .pathTracing)
+    guard world.tick == tick else { fail("Rendering advanced the shared world.") }
+    first.stopAnimation()
+    guard first.renderer?.pathTracer == nil, second.renderer?.pathTracer === secondHistory
+    else { fail("Removing one viewport affected the other tracer.") }
+    second.configureVirtualLayout("Tests/layouts/portrait.json", displayID: "display-2")
+    frame(second, expect: .pathTracing)
+    guard second.renderer?.pathTracer !== secondHistory, second.session?.world === world, world.tick == tick
+    else { fail("Layout changes kept stale tracing resources or reset the shared world.") }
+    second.stopAnimation()
+    print("Path tracing preview, reconfiguration, scene and backend fallback, and shared viewport lifetime passed.")
+}

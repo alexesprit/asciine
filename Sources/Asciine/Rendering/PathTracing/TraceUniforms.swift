@@ -1,0 +1,92 @@
+import simd
+
+// These layouts mirror Material and Lighting in PathTrace.metal.
+struct TraceMaterialUniforms {
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let pigment: V3
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let reflectivity: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let glyph: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let emissionChannel: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let instanceEmission: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let twoSided: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let variableGloss: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let highlightGlyph: UInt8
+
+    init(_ material: TraceMaterial) {
+        pigment = material.pigment
+        switch material.reflection {
+        case .mirror(let probability):
+            reflectivity = probability
+            variableGloss = 0
+        case .variableGloss:
+            reflectivity = 0
+            variableGloss = 1
+        }
+        switch material.glyph {
+        case .ramp:
+            glyph = 0
+            highlightGlyph = 0
+        case .fixed(let character):
+            glyph = character
+            highlightGlyph = 0
+        case .highlights:
+            glyph = 0
+            highlightGlyph = 1
+        }
+        emissionChannel = material.emission?.channel ?? 0
+        instanceEmission = material.emission?.usesInstanceGain == true ? 1 : 0
+        twoSided = material.twoSided ? 1 : 0
+    }
+}
+
+struct TraceFrameUniforms {
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let direction: V3
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let skyLow: V3
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let skyHigh: V3
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let directional: V3
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let emissionScale: SIMD4<Float>
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let diagnosticAmbient: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let bloomThreshold: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let lightCount: UInt32
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let emissionTransport: UInt32
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let glossCoverage: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let glossRoughness: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let dryRoughness: Float
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let glossDarkening: Float
+
+    init(_ lighting: TraceLighting, lightCount: Int, bloomThreshold: Float) {
+        direction = lighting.direction
+        skyLow = lighting.skyLow
+        skyHigh = lighting.skyHigh
+        directional = lighting.directional
+        emissionScale = lighting.emissionScale
+        diagnosticAmbient = lighting.diagnosticAmbient
+        self.bloomThreshold = bloomThreshold
+        self.lightCount = UInt32(lightCount)
+        emissionTransport = lighting.emissionTransport ? 1 : 0
+        glossCoverage = lighting.gloss.coverage
+        glossRoughness = lighting.gloss.roughness
+        dryRoughness = lighting.gloss.dryRoughness
+        glossDarkening = lighting.gloss.darkening
+    }
+}

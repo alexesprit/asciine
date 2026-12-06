@@ -37,15 +37,15 @@ final class SpheresIndependentScene: SpheresScene, IndependentScene {
     func advance(_ dt: Float) { localTime += dt }
 }
 
-extension SpheresScene: RenderScene, CPUScene, GPUScene {
-    var cpuBackend: CPUScene? { self }
-    var gpuBackend: GPUScene? { self }
+extension SpheresScene: RenderScene, CPURasterScene, MetalRasterScene {
+    var cpuBackend: CPURasterScene? { self }
+    var gpuBackend: MetalRasterScene? { self }
     var style: ASCIICompositeStyle {
         ASCIICompositeStyle(top: V3(0.025, 0.025, 0.032), bottom: V3(0.008, 0.008, 0.012), glowStrength: 0.22)
     }
     var debugDescription: String { String(format: "t=%.1f, three spheres", time) }
-    func makeCPU() -> SceneCPU { SpheresCPU(scene: self) }
-    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+    func makeCPU() -> CPURasterAdapter { SpheresCPU(scene: self) }
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
         try SpheresGPU(scene: self, device: device, library: library)
     }
 }

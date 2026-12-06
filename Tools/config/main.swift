@@ -1,9 +1,10 @@
 import Foundation
+import Metal
 
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--density normal|denser] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         FPS is a positive integer.
     """
 
@@ -11,16 +12,19 @@ private func configure(_ arguments: ArraySlice<String>) throws {
     let flags = arguments.dropFirst()
     let path: URL
     var configuration: [String: Any]
-    var oceanTime: String?
+    let saved: [String: Any]
     switch arguments.first {
     case "show" where flags.isEmpty:
         path = try settingsPath()
-        let saved = try readSettings(path)
+        saved = try readSettings(path)
         configuration = effectiveSettings(saved)
-        oceanTime = saved["oceanTime"] as? String
     case "set":
         let parsed = try options(
-            flags, values: ["--scene", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time"])
+            flags,
+            values: [
+                "--scene", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time", "--technique",
+            ]
+        )
         var changes: [String: Any] = [:]
         for (option, value) in parsed {
             switch (option, value) {
@@ -36,6 +40,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
             case ("--hud", "on"), ("--hud", "off"): changes["hud"] = value == "on"
             case ("--scene", _) where SceneChoice(rawValue: value) != nil: changes["scene"] = value
             case ("--backend", _) where RenderBackend(rawValue: value) != nil: changes["backend"] = value
+            case ("--technique", _) where RenderTechnique(rawValue: value) != nil: changes["technique"] = value
             default: throw CommandError("Invalid value \(value) for \(option).")
             }
         }
@@ -44,11 +49,21 @@ private func configure(_ arguments: ArraySlice<String>) throws {
         let lock = try acquireBenchmarkLock()
         defer { try? lock.close() }
         configuration = try updateSettings(path, changes)
-        oceanTime = try readSettings(path)["oceanTime"] as? String
+        saved = try readSettings(path)
     default:
         throw CommandError(usage)
     }
-    configuration["oceanTime"] = oceanTime.flatMap { OceanDriveClock(argument: $0) == nil ? nil : $0 } ?? "local"
+    configuration["oceanTime"] =
+        (saved["oceanTime"] as? String).flatMap { OceanDriveClock(argument: $0) == nil ? nil : $0 } ?? "local"
+    let technique = (saved["technique"] as? String).flatMap(RenderTechnique.init(rawValue:)) ?? .rasterization
+    let scene = (configuration["scene"] as? String).flatMap(SceneChoice.init(rawValue:)) ?? .aquarium
+    let backend = (configuration["backend"] as? String).flatMap(RenderBackend.init(rawValue:)) ?? .cpu
+    let selection = RenderConfiguration(technique: technique, backend: backend).resolve(
+        sceneSupportsPathTracing: scene.supportsPathTracing,
+        device: technique == .pathTracing ? MTLCreateSystemDefaultDevice() : nil)
+    configuration["technique"] = selection.effective.technique.rawValue
+    configuration["requestedTechnique"] = technique.rawValue
+    configuration["renderFallback"] = selection.fallbackReason?.message
     configuration["path"] = path.path
     FileHandle.standardOutput.write(try json(configuration))
 }

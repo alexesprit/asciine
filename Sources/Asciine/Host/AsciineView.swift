@@ -43,6 +43,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     private var sceneChoice = SceneChoice.aquarium
+    private var renderConfiguration = RenderConfiguration(backend: .cpu)
     private var lastFrame: CFTimeInterval = 0
     private var stopped = false
     private var showHUD = true
@@ -69,6 +70,9 @@ public final class AsciineView: ScreenSaverView {
     /// Successful layer updates (the test host reads this).
     @objc public private(set) dynamic var framesDrawn = 0
     @objc var renderedBackend: String? { renderer?.backend.rawValue }
+    @objc private(set) var renderedTechnique: String?
+    @objc var renderFallbackReason: String? { renderer?.selection.fallbackReason?.rawValue }
+    @objc var renderSetupFailure: String? { renderer?.traceSetupFailure }
 
     // Views and render callbacks are confined to the AppKit main thread.
     private struct ProcessPerformance {
@@ -138,6 +142,7 @@ public final class AsciineView: ScreenSaverView {
         var scene: FrameTimings?
         var cpuProfile: CPUFrameProfile?
         var backend: RenderBackend = .cpu
+        var technique: RenderTechnique = .rasterization
         var wait: CFTimeInterval = 0
         var waitCPU: CFTimeInterval = 0
         var gpu: CFTimeInterval?
@@ -291,7 +296,14 @@ public final class AsciineView: ScreenSaverView {
                     String(format: "Wall outside wait %.2f ms   Metal wait wall %.2f ms", ms(outsideWait), ms(wait)),
                     gpuLine,
                 ]
-            let expectedStages = frame.backend == .gpu ? GPUStageTimings.Stage.allCases : [.composite]
+            let expectedStages: [GPUStageTimings.Stage]
+            if frame.technique == .pathTracing {
+                expectedStages = [.geometry, .trace, .resolve, .postProcessing, .composite]
+            } else {
+                expectedStages =
+                    frame.backend == .gpu
+                    ? [.geometry, .lighting, .raster, .resolve, .postProcessing, .composite] : [.composite]
+            }
             for stage in expectedStages {
                 if let sample = gpuStages[stage] {
                     report.append(
@@ -301,12 +313,14 @@ public final class AsciineView: ScreenSaverView {
                 }
             }
             let cpuLabels =
-                frame.backend == .gpu
-                ? ["CPU camera update", "CPU scene preparation"]
-                : [
-                    "CPU geometry generation", "CPU geometry prep + uploads",
-                    "CPU software rasterization", "CPU ASCII resolve", "CPU glow blur",
-                ]
+                frame.technique == .pathTracing
+                ? []
+                : frame.backend == .gpu
+                    ? ["CPU camera update", "CPU scene preparation"]
+                    : [
+                        "CPU geometry generation", "CPU geometry prep + uploads",
+                        "CPU software rasterization", "CPU ASCII resolve", "CPU glow blur",
+                    ]
             for (label, total) in zip(cpuLabels, cpuStages) {
                 report.append(String(format: "%@ %.3f ms", label, ms(total)))
             }
@@ -406,7 +420,8 @@ public final class AsciineView: ScreenSaverView {
             discardScene()
         }
         (scene as? IndependentScene)?.configure(Settings.sceneOptions)
-        renderer?.selectBackend(Settings.backend)
+        renderConfiguration = Settings.renderConfiguration
+        renderer?.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
     }
 
     private func discardScene() {
@@ -424,7 +439,11 @@ public final class AsciineView: ScreenSaverView {
         if isOptionsPreview { showPerformance = false }
         sheet?.closePanel()
         hudOverlay.layer.isHidden = true
-        if !isThumbnail || session != nil { discardScene() }
+        if !isThumbnail || session != nil {
+            discardScene()
+        } else {
+            renderer?.discardPathTracing()
+        }
     }
 
     /// System Settings loads the saver into the same kind of host process
@@ -647,7 +666,7 @@ public final class AsciineView: ScreenSaverView {
         return [
             displayLine,
             "Preview \(preview)  Visibility \(visibility)",
-            "\(renderer?.backend.title ?? "CPU")  \(denser ? "Denser" : "Normal")  Limit \(frameLimit.title)  \(Int(size.width))x\(Int(size.height)) px  \(renderer?.cols ?? 0)x\(renderer?.rows ?? 0) cells",
+            "\(renderer?.technique.title ?? "Rasterization") · \(renderer?.backend.title ?? "CPU")  \(denser ? "Denser" : "Normal")  Limit \(frameLimit.title)  \(Int(size.width))x\(Int(size.height)) px  \(renderer?.cols ?? 0)x\(renderer?.rows ?? 0) cells",
         ]
     }
 
@@ -748,6 +767,9 @@ public final class AsciineView: ScreenSaverView {
             }
         }
         guard let scene = scene else { return false }
+        if renderConfiguration.technique == .pathTracing {
+            renderer.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene.pathTracing != nil)
+        }
 
         let now = CACurrentMediaTime()
         let dt = lastFrame == 0 ? animationTimeInterval : now - lastFrame
@@ -755,6 +777,7 @@ public final class AsciineView: ScreenSaverView {
         let showStatus = showHUD && !isThumbnail
         (scene as? IndependentScene)?.advanceLive(elapsed: dt)
         timing?.backend = renderer.backend
+        timing?.technique = renderer.technique
         timing?.cpuProfile = cpuProfile
         if renderer.backend == .cpu {
             let sceneTiming = renderer.renderCPU(scene, measure: measureEnergy, profile: cpuProfile)
@@ -762,9 +785,9 @@ public final class AsciineView: ScreenSaverView {
         }
 
         // draw into the surface that is not on screen, then swap
-        front = 1 - front
+        let nextSurface = 1 - front
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = targets[front]
+        pass.colorAttachments[0].texture = targets[nextSurface]
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -773,7 +796,16 @@ public final class AsciineView: ScreenSaverView {
                 scene: scene, pass: pass, present: nil,
                 profileStages: profileStages, measureGeometry: measureEnergy,
                 cpuProfile: cpuProfile, collectOverlayStatus: showStatus)
-        else { return false }
+        else {
+            if let failure = renderer.traceSetupFailure {
+                hudOverlay.update(
+                    HUDLayout(
+                        fields: "Path tracing setup failed",
+                        performance: [HUDOverlay.fittingLine(failure, in: bounds)][...]),
+                    backingScale: backingScale, bounds: canvas.bounds)
+            }
+            return false
+        }
         if measureEnergy && renderer.backend == .gpu {
             timing?.scene = FrameTimings(
                 geometry: renderer.gpuScenePreparationTime, resolve: 0, glow: 0, packing: 0)
@@ -790,13 +822,23 @@ public final class AsciineView: ScreenSaverView {
             }
         }
         guard cmd.status == .completed else { return false }
+        front = nextSurface
+        renderedTechnique = renderer.technique.rawValue
         if profileStages { timing?.gpuStages = renderer.gpuStages(for: cmd) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         canvas.layer?.contents = surfaces[front]
+        var status = showStatus ? scene.status?.text ?? "" : ""
+        if showStatus {
+            if let fallback = renderer.selection.fallbackReason {
+                status = "Rasterization · \(renderer.backend.title)\n\(fallback.message)"
+            } else if renderer.technique == .pathTracing {
+                status = "Path tracing · \(renderer.backend.title)"
+            }
+        }
         hudOverlay.update(
             HUDLayout(
-                fields: showStatus ? scene.status?.text ?? "" : "",
+                fields: status,
                 counter: showStatus ? renderer.overlayStatusCounter(for: cmd) : nil,
                 performance: profileStages ? ArraySlice(Self.processPerformance.lines + performance.lines) : []),
             backingScale: backingScale, bounds: canvas.bounds)
@@ -820,7 +862,7 @@ public final class AsciineView: ScreenSaverView {
     func reloadOptions() {
         showHUD = Settings.hud
         if showPerformance != Settings.showPerformance || denser != Settings.denser
-            || renderer?.backend != Settings.backend
+            || renderConfiguration != Settings.renderConfiguration
         {
             showPerformance = Settings.showPerformance
             performance = PerformanceSample()

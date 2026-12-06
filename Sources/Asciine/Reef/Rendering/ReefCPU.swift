@@ -2,7 +2,7 @@ import Foundation
 import QuartzCore
 import simd
 
-final class ReefCPU: SceneCPU {
+final class ReefCPU: CPURasterAdapter {
     let scene: ReefScene
     var buf: CellBuffer { output.buf }
     var world: ReefWorld { scene.world }

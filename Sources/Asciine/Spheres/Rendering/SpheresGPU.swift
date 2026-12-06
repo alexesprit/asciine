@@ -1,7 +1,7 @@
 import Metal
 import QuartzCore
 
-final class SpheresGPU: SceneGPU, GridFrame {
+final class SpheresGPU: MetalRasterAdapter, RasterGridFrame {
     let scene: SpheresScene
     let draws: SphereDraws
     let raster: MTLRenderPipelineState
@@ -20,7 +20,7 @@ final class SpheresGPU: SceneGPU, GridFrame {
     func prepare(
         command _: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry _: Bool, collectStatus _: Bool,
         cpuProfile _: CPUFrameProfile?
-    ) -> GridFrame? { self }
+    ) -> RasterGridFrame? { self }
 
     func draw(on encoder: MTLRenderCommandEncoder) {
         encoder.setRenderPipelineState(raster)

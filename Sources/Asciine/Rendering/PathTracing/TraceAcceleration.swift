@@ -1,0 +1,337 @@
+import Metal
+import QuartzCore
+import simd
+
+final class TraceAcceleration {
+    private struct Geometry {
+        // periphery:ignore - Read by the trace and resolve kernels.
+        let offsets: SIMD4<UInt32>
+        // periphery:ignore - Read by the trace and resolve kernels.
+        let normal: simd_float3x3
+        // periphery:ignore - Read by the trace and resolve kernels.
+        let identity: SIMD4<UInt32>
+    }
+
+    private struct Deformer {
+        let mesh: Int
+        let count, offset: Int
+        let pipeline: MTLComputePipelineState
+        let rest, parameters: MTLBuffer
+        let pose: () -> SIMD4<Float>
+
+        func encode(
+            _ value: SIMD4<Float>, into vertices: MTLBuffer, command: MTLCommandBuffer, timings: GPUStageTimings?
+        ) throws {
+            let encoder =
+                timings?.atStageBoundary == true
+                ? timings?.makeEncoder(command, stage: .geometry, start: true, end: true)
+                : command.makeComputeCommandEncoder()
+            guard let encoder else { throw PathTracingError("Could not encode dynamic vertex preparation.") }
+            encoder.label = "Deform trace vertices"
+            encoder.setComputePipelineState(pipeline)
+            encoder.setBuffer(rest, offset: 0, index: 0)
+            encoder.setBuffer(vertices, offset: offset, index: 1)
+            encoder.setBuffer(parameters, offset: 0, index: 2)
+            var value = value
+            encoder.setBytes(&value, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+            timings?.sampleCompute(encoder, stage: .geometry, end: false)
+            encoder.dispatchThreads(
+                MTLSize(width: count, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: pipeline.threadExecutionWidth, height: 1, depth: 1))
+            timings?.sampleCompute(encoder, stage: .geometry, end: true)
+            encoder.endEncoding()
+        }
+    }
+
+    private let descriptors: [MTLPrimitiveAccelerationStructureDescriptor]
+    private let deformer: Deformer?
+    private var lastPose: SIMD4<Float>?
+    private(set) var deformRefits = 0
+    private let vertices, indices, faces, geometry, materials, areaLights: MTLBuffer
+    private let primitives: [MTLAccelerationStructure]
+    private let instances: MTLInstanceAccelerationStructureDescriptor
+    private let transforms: MTLBuffer
+    private let scratch: MTLBuffer
+    let structure: MTLAccelerationStructure
+    let buildGPU, buildWall: Double
+    let persistentBytes, buildScratchBytes: Int
+    let triangleCount: Int
+    var instanceCount: Int { current.count }
+    let capacity: Int
+    private(set) var rebuilds = 0, refits = 0
+    private let materialCount: Int
+    private let meshMaterialLimits: [UInt32]
+    private let needsInstanceTag: [Bool]
+    private let offsets: [SIMD3<UInt32>]
+    private var current: [TraceInstance]
+
+    init(device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene) throws {
+        let start = CACurrentMediaTime()
+        precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
+        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 80)
+        precondition(MemoryLayout<TraceAreaLight>.stride == 64)
+        let initial = scene.instances()
+        let capacity = scene.instanceCapacity ?? initial.count
+        let materialCount = scene.materials.count
+        let meshMaterialLimits = scene.meshes.map { $0.faces.map(\.material).max() ?? 0 }
+        let needsInstanceTag = scene.meshes.map { $0.faces.contains { $0.tag >> 8 == 0 } }
+        guard (1...255).contains(capacity), (1...65535).contains(materialCount),
+            !scene.meshes.isEmpty, scene.meshes.allSatisfy(Self.validMesh),
+            scene.materials.allSatisfy({ $0.emission.map { (1...4).contains($0.channel) } ?? true }),
+            Self.valid(
+                initial, capacity: capacity, materialCount: materialCount,
+                limits: meshMaterialLimits, needsTag: needsInstanceTag)
+        else { throw PathTracingError("Invalid path tracing geometry, instances or materials.") }
+        self.capacity = capacity
+        self.materialCount = materialCount
+        self.meshMaterialLimits = meshMaterialLimits
+        self.needsInstanceTag = needsInstanceTag
+        func upload<T>(_ values: [T]) throws -> MTLBuffer {
+            guard
+                let buffer = values.withUnsafeBytes({ bytes in
+                    device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+                })
+            else { throw PathTracingError("Could not allocate scene data.") }
+            return buffer
+        }
+        let vertices = try upload(scene.meshes.flatMap(\.vertices))
+        let indices = try upload(scene.meshes.flatMap(\.indices))
+        self.vertices = vertices
+        self.indices = indices
+        faces = try upload(scene.meshes.flatMap(\.faces))
+        materials = try upload(scene.materials.map(TraceMaterialUniforms.init))
+        areaLights = try upload(
+            scene.areaLights.isEmpty
+                ? [TraceAreaLight(a: .zero, b: .zero, c: .zero, cumulativeArea: 0, material: 0)]
+                : scene.areaLights)
+        var cursor = SIMD3<UInt32>.zero
+        let offsets = scene.meshes.map { mesh in
+            defer {
+                cursor &+= SIMD3(UInt32(mesh.vertices.count), UInt32(mesh.indices.count), UInt32(mesh.faces.count))
+            }
+            return cursor
+        }
+        self.offsets = offsets
+        triangleCount = Int(cursor.z)
+        let descriptors = scene.meshes.enumerated().map { index, mesh in
+            let offset = offsets[index]
+            let triangle = MTLAccelerationStructureTriangleGeometryDescriptor()
+            triangle.vertexBuffer = vertices
+            triangle.vertexBufferOffset = Int(offset.x) * MemoryLayout<TraceVertex>.stride
+            triangle.vertexStride = MemoryLayout<TraceVertex>.stride
+            triangle.indexBuffer = indices
+            triangle.indexBufferOffset = Int(offset.y) * MemoryLayout<UInt32>.stride
+            triangle.indexType = .uint32
+            triangle.triangleCount = mesh.faces.count
+            triangle.opaque = true
+            let descriptor = MTLPrimitiveAccelerationStructureDescriptor()
+            if index == scene.deformation?.mesh { descriptor.usage = .refit }
+            descriptor.geometryDescriptors = [triangle]
+            return descriptor
+        }
+        self.descriptors = descriptors
+        if let motion = scene.deformation {
+            guard scene.meshes.indices.contains(motion.mesh) else {
+                throw PathTracingError("Invalid dynamic mesh index.")
+            }
+            let mesh = scene.meshes[motion.mesh]
+            deformer = Deformer(
+                mesh: motion.mesh, count: mesh.vertices.count,
+                offset: Int(offsets[motion.mesh].x) * MemoryLayout<TraceVertex>.stride,
+                pipeline: motion.pipeline, rest: try upload(mesh.vertices), parameters: motion.parameters,
+                pose: motion.pose)
+        } else {
+            deformer = nil
+        }
+        let sizes = descriptors.map { device.accelerationStructureSizes(descriptor: $0) }
+        let primitives = try sizes.map { size in
+            guard let structure = device.makeAccelerationStructure(size: size.accelerationStructureSize)
+            else { throw PathTracingError("Could not allocate a mesh acceleration structure.") }
+            return structure
+        }
+        self.primitives = primitives
+
+        let instances = MTLInstanceAccelerationStructureDescriptor()
+        instances.instancedAccelerationStructures = primitives
+        instances.usage = .refit
+        instances.instanceCount = initial.count
+        let transformBytes = capacity * MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
+        guard let transforms = device.makeBuffer(length: transformBytes, options: .storageModeShared),
+            let geometry = device.makeBuffer(
+                length: capacity * MemoryLayout<Geometry>.stride, options: .storageModeShared)
+        else { throw PathTracingError("Could not allocate instance data.") }
+        self.geometry = geometry
+        instances.instanceDescriptorBuffer = transforms
+        let topSizes = (1...capacity).map { count in
+            instances.instanceCount = count
+            return device.accelerationStructureSizes(descriptor: instances)
+        }
+        instances.instanceCount = initial.count
+        let topBytes = topSizes.map(\.accelerationStructureSize).max() ?? 0
+        let topBuildScratch = topSizes.map(\.buildScratchBufferSize).max() ?? 0
+        let topRefitScratch = topSizes.map(\.refitScratchBufferSize).max() ?? 0
+        let updatesMayRebuild = scene.instanceCapacity != nil
+        guard let structure = device.makeAccelerationStructure(size: topBytes),
+            let scratch = device.makeBuffer(
+                length: max(
+                    1, topRefitScratch, sizes.map(\.refitScratchBufferSize).max() ?? 0,
+                    updatesMayRebuild ? topBuildScratch : 0), options: .storageModePrivate),
+            let command = queue.makeCommandBuffer()
+        else { throw PathTracingError("Could not initialize the instance acceleration structure.") }
+        let buildBytes = max(sizes.map(\.buildScratchBufferSize).max() ?? 0, topBuildScratch, 1)
+        guard let temporary = device.makeBuffer(length: buildBytes, options: .storageModePrivate)
+        else { throw PathTracingError("Could not allocate acceleration structure build scratch.") }
+
+        self.instances = instances
+        self.transforms = transforms
+        self.structure = structure
+        self.scratch = scratch
+        persistentBytes =
+            primitives.reduce(structure.size, { $0 + $1.size })
+            + [scratch, transforms, geometry, vertices, indices, faces, materials, areaLights].reduce(0) {
+                $0 + $1.length
+            }
+            + (deformer.map { $0.rest.length + $0.parameters.length } ?? 0)
+        buildScratchBytes = buildBytes
+        Self.write(initial, offsets: offsets, transforms: transforms, geometry: geometry)
+        if let deformer {
+            let pose = deformer.pose()
+            try deformer.encode(pose, into: vertices, command: command, timings: nil)
+            lastPose = pose
+        }
+        guard let encoder = command.makeAccelerationStructureCommandEncoder() else {
+            throw PathTracingError("Could not encode acceleration structure construction.")
+        }
+        for (index, primitive) in primitives.enumerated() {
+            encoder.build(
+                accelerationStructure: primitive, descriptor: descriptors[index], scratchBuffer: temporary,
+                scratchBufferOffset: 0)
+        }
+        encoder.build(
+            accelerationStructure: structure, descriptor: instances, scratchBuffer: temporary, scratchBufferOffset: 0)
+        encoder.endEncoding()
+        command.commit()
+        try waitForRaytrace(command)
+        buildGPU = command.gpuEndTime - command.gpuStartTime
+        buildWall = CACurrentMediaTime() - start
+        current = initial
+    }
+
+    private static func validMesh(_ mesh: TraceMesh) -> Bool {
+        !mesh.faces.isEmpty && mesh.indices.count == mesh.faces.count * 3
+            && mesh.indices.allSatisfy { $0 < mesh.vertices.count }
+            && mesh.vertices.allSatisfy { finite($0.position) && finite($0.normal) }
+    }
+
+    private static func finite(_ v: V3) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
+
+    private static func valid(
+        _ instances: [TraceInstance], capacity: Int, materialCount: Int, limits: [UInt32], needsTag: [Bool]
+    ) -> Bool {
+        guard (1...capacity).contains(instances.count), Set(instances.map(\.id)).count == instances.count else {
+            return false
+        }
+        return instances.allSatisfy { instance in
+            limits.indices.contains(instance.mesh) && (!needsTag[instance.mesh] || instance.tag >> 8 != 0)
+                && UInt64(limits[instance.mesh]) + UInt64(instance.materialBase) < materialCount
+                && finite(instance.translation) && instance.linear.determinant.isFinite
+                && abs(instance.linear.determinant) > 0 && instance.emissionGain.isFinite
+        }
+    }
+
+    private static func write(
+        _ instances: [TraceInstance], offsets: [SIMD3<UInt32>], transforms: MTLBuffer, geometry: MTLBuffer
+    ) {
+        let data = transforms.contents().assumingMemoryBound(to: MTLAccelerationStructureInstanceDescriptor.self)
+        let tables = geometry.contents().assumingMemoryBound(to: Geometry.self)
+        func packed(_ v: V3) -> MTLPackedFloat3 { MTLPackedFloat3Make(v.x, v.y, v.z) }
+        for (index, instance) in instances.enumerated() {
+            var descriptor = MTLAccelerationStructureInstanceDescriptor()
+            let (x, y, z) = instance.linear.columns
+            descriptor.transformationMatrix = MTLPackedFloat4x3(
+                columns: (packed(x), packed(y), packed(z), packed(instance.translation)))
+            descriptor.options = .opaque
+            descriptor.mask = 0xff
+            descriptor.accelerationStructureIndex = UInt32(instance.mesh)
+            data[index] = descriptor
+            let offset = offsets[instance.mesh]
+            tables[index] = Geometry(
+                offsets: SIMD4(offset.x, offset.y, offset.z, instance.materialBase),
+                normal: instance.normal,
+                identity: SIMD4(
+                    instance.tag, UInt32(truncatingIfNeeded: instance.id),
+                    UInt32(instance.id >> 32), instance.emissionGain.bitPattern))
+        }
+    }
+
+    @discardableResult
+    func update(
+        _ next: [TraceInstance], command: MTLCommandBuffer, timings: GPUStageTimings? = nil
+    ) throws -> Bool {
+        let pose = deformer?.pose()
+        let deformed = pose != lastPose
+        guard current != next || deformed else { return false }
+        guard
+            Self.valid(
+                next, capacity: capacity, materialCount: materialCount, limits: meshMaterialLimits,
+                needsTag: needsInstanceTag)
+        else { throw PathTracingError("Invalid path tracing instance update.") }
+        let sameMembership = next.count == current.count && zip(next, current).allSatisfy { $0.sameMember(as: $1) }
+        let moved =
+            !sameMembership
+            || zip(next, current).contains {
+                $0.translation != $1.translation || $0.linear != $1.linear
+            }
+        Self.write(next, offsets: offsets, transforms: transforms, geometry: geometry)
+        if let deformer, let pose, deformed {
+            try deformer.encode(pose, into: vertices, command: command, timings: timings)
+        }
+        if moved || deformed {
+            guard let encoder = command.makeAccelerationStructureCommandEncoder()
+            else { throw PathTracingError("Could not encode the instance update.") }
+            if deformed, let mesh = deformer?.mesh {
+                encoder.refit(
+                    sourceAccelerationStructure: primitives[mesh], descriptor: descriptors[mesh],
+                    destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+                deformRefits += 1
+            }
+            if sameMembership {
+                encoder.refit(
+                    sourceAccelerationStructure: structure, descriptor: instances,
+                    destinationAccelerationStructure: nil,
+                    scratchBuffer: scratch, scratchBufferOffset: 0)
+                refits += 1
+            } else {
+                instances.instanceCount = next.count
+                encoder.build(
+                    accelerationStructure: structure, descriptor: instances, scratchBuffer: scratch,
+                    scratchBufferOffset: 0)
+                rebuilds += 1
+            }
+            encoder.endEncoding()
+        }
+        current = next
+        lastPose = pose
+        return true
+    }
+
+    func bind(_ encoder: MTLComputeCommandEncoder) {
+        encoder.setAccelerationStructure(structure, bufferIndex: 0)
+        for primitive in primitives { encoder.useResource(primitive, usage: .read) }
+        for (index, buffer) in [vertices, indices, faces, geometry, materials].enumerated() {
+            encoder.setBuffer(buffer, offset: 0, index: index + 1)
+        }
+    }
+
+    func bindLights(_ encoder: MTLComputeCommandEncoder) {
+        encoder.setBuffer(areaLights, offset: 0, index: 10)
+    }
+
+    func bindGeometry(_ encoder: MTLComputeCommandEncoder, index: Int) {
+        encoder.setBuffer(geometry, offset: 0, index: index)
+    }
+
+    func bindMaterials(_ encoder: MTLComputeCommandEncoder, index: Int) {
+        encoder.setBuffer(materials, offset: 0, index: index)
+    }
+}

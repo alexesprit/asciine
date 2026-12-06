@@ -10,13 +10,17 @@ final class SceneRenderer {
     private var cellTex: MTLTexture?
     private var glowTex: MTLTexture?
     private var cpuCoverage: MTLTexture?
-    private(set) var cpu: SceneCPU?
+    private(set) var cpu: CPURasterAdapter?
     private(set) weak var cpuScene: RenderScene?
     private weak var gpuScene: RenderScene?
     private var compiledProgram: GridProgram?
-    private var gpu: (adapter: SceneGPU, grid: GPURenderer)?
+    private var gpu: (adapter: MetalRasterAdapter, grid: MetalRasterizer)?
     private var gpuLibrary: MTLLibrary?
     private var gpuSetupFailed = false
+    private(set) var pathTracer: PathTracer?
+    private weak var tracedScene: RenderScene?
+    private(set) var traceSetupFailure: String?
+    private var sceneSupportsPathTracing = false
     private var stageTimings: GPUStageTimings?
     private var attemptedStageTimings = false
     private var lastCommand: MTLCommandBuffer?
@@ -24,9 +28,14 @@ final class SceneRenderer {
     private var overlayCountBuffer: MTLBuffer?
     private var overlayCountLabel: String?
 
-    var gpuScenePreparationTime: CFTimeInterval { gpu?.adapter.scenePreparationTime ?? 0 }
+    var gpuScenePreparationTime: CFTimeInterval {
+        pathTracer?.updateCPU ?? gpu?.adapter.scenePreparationTime ?? 0
+    }
 
-    private(set) var backend: RenderBackend = .cpu
+    private(set) var selection = RenderSelection(
+        requested: RenderConfiguration(backend: .cpu), fallbackReason: nil)
+    var backend: RenderBackend { selection.effective.backend }
+    var technique: RenderTechnique { selection.effective.technique }
 
     var gridTextures: ASCIIGridTextures? {
         if backend == .gpu, let gpu { return ASCIIGridTextures(cells: gpu.grid.cells, glow: gpu.grid.glow) }
@@ -40,10 +49,35 @@ final class SceneRenderer {
     }
 
     func selectBackend(_ requested: RenderBackend) {
-        guard requested != backend else { return }
-        if requested == .gpu { cpu = nil }
-        backend = requested
+        selectConfiguration(RenderConfiguration(backend: requested), sceneSupportsPathTracing: false)
+    }
+
+    func selectConfiguration(_ requested: RenderConfiguration, sceneSupportsPathTracing: Bool) {
+        guard requested != selection.requested || self.sceneSupportsPathTracing != sceneSupportsPathTracing
+        else { return }
+        let previous = selection.effective
+        self.sceneSupportsPathTracing = sceneSupportsPathTracing
+        selection = requested.resolve(sceneSupportsPathTracing: sceneSupportsPathTracing, device: device)
+        guard previous != selection.effective else { return }
+        if backend == .gpu { cpu = nil }
+        if technique == .pathTracing {
+            cpuScene = nil
+            cellTex = nil
+            glowTex = nil
+            cpuCoverage = nil
+            gpu = nil
+            gpuScene = nil
+            gpuLibrary = nil
+            compiledProgram = nil
+        }
+        discardPathTracing()
         gpuSetupFailed = false
+    }
+
+    func discardPathTracing() {
+        pathTracer = nil
+        tracedScene = nil
+        traceSetupFailure = nil
     }
 
     func gpuStages(for command: MTLCommandBuffer) -> [GPUStageTimings.Stage: Double] {
@@ -93,10 +127,16 @@ final class SceneRenderer {
     @discardableResult
     func layout(pixels: CGSize, scale: CGFloat, denser: Bool = false) -> Bool {
         guard Self.supports(pixels: pixels) else { return false }
-        let cw = GridMetrics.cellWidth(pixels: pixels, scale: scale, denser: denser)
-        if pixels == targetSize && cw == cellW && presenter.atlas != nil { return false }
-        let grid = GridMetrics(pixels: pixels, cellWidth: cw)
-        targetSize = pixels
+        return layout(
+            GridMetrics(
+                pixels: pixels, cellWidth: GridMetrics.cellWidth(pixels: pixels, scale: scale, denser: denser)))
+    }
+
+    @discardableResult
+    func layout(_ grid: GridMetrics) -> Bool {
+        let cw = grid.cellW
+        if grid.targetSize == targetSize && cw == cellW && presenter.atlas != nil { return false }
+        targetSize = grid.targetSize
         let changed = cw != cellW || presenter.atlas == nil
         cellW = cw
         cellH = grid.cellH
@@ -112,6 +152,7 @@ final class SceneRenderer {
         cpuCoverage = nil
         gpu = nil
         gpuSetupFailed = false
+        discardPathTracing()
         return true
     }
 
@@ -132,7 +173,7 @@ final class SceneRenderer {
                     if let library = gpuLibrary {
                         gpu = try (
                             adapter.makeGPU(device: device, library: library),
-                            GPURenderer(device: device, width: cols, height: rows, library: library)
+                            MetalRasterizer(device: device, width: cols, height: rows, library: library)
                         )
                     }
                 } catch {
@@ -151,7 +192,13 @@ final class SceneRenderer {
         return gridTextures != nil
     }
 
-    func discardScene() { cpu = nil; gpu = nil; gpuScene = nil; cpuScene = nil }
+    func discardScene() {
+        cpu = nil
+        gpu = nil
+        gpuScene = nil
+        cpuScene = nil
+        discardPathTracing()
+    }
 
     @discardableResult
     func renderCPU(_ scene: RenderScene, measure: Bool = false, profile: CPUFrameProfile? = nil) -> FrameTimings? {
@@ -175,29 +222,15 @@ final class SceneRenderer {
         profileStages: Bool = false, measureGeometry: Bool = false,
         cpuProfile: CPUFrameProfile? = nil, collectOverlayStatus: Bool = false
     ) -> MTLCommandBuffer? {
+        if technique == .pathTracing {
+            return drawPathTracing(
+                scene: scene, pass: pass, present: drawable, profileStages: profileStages, cpuProfile: cpuProfile)
+        }
         guard presenter.atlas != nil, scene.cols == cols, scene.rows == rows, prepareGrid(scene),
-            let grid = gridTextures, let cmd = queue.makeCommandBuffer()
+            let grid = gridTextures,
+            let (cmd, timings) = makeFrame(profileStages: profileStages, cpuProfile: cpuProfile)
         else { return nil }
 
-        // Each view already waits before handing its IOSurface to Core Animation.
-        // Keep the reusable CPU-writable inputs safe for offscreen callers as well.
-        if let previous = lastCommand, previous.status.rawValue < MTLCommandBufferStatus.completed.rawValue {
-            let wallStart = cpuProfile != nil ? CACurrentMediaTime() : 0
-            let cpuStart = cpuProfile != nil ? threadCPUTime() : 0
-            previous.waitUntilCompleted()
-            if let cpuProfile {
-                cpuProfile.previousWaitCPU += threadCPUTime() - cpuStart
-                cpuProfile.previousWait += CACurrentMediaTime() - wallStart
-            }
-        }
-        sampledStages = false
-        overlayCountLabel = nil
-        if profileStages && !attemptedStageTimings {
-            stageTimings = GPUStageTimings(device: device)
-            attemptedStageTimings = true
-        }
-        let timings = profileStages ? stageTimings : nil
-        timings?.begin()
         let style = scene.style
         var coverage: MTLTexture?
         if backend == .gpu, let gpu {
@@ -242,6 +275,103 @@ final class SceneRenderer {
             if let cpuProfile { cpuProfile.preparation += threadCPUTime() - uploadStart }
         }
 
+        return finish(
+            grid, style: style, coverage: coverage, command: cmd, pass: pass, drawable: drawable, timings: timings)
+    }
+
+    private func drawPathTracing(
+        scene: RenderScene, pass: MTLRenderPassDescriptor, present drawable: MTLDrawable?,
+        profileStages: Bool, cpuProfile: CPUFrameProfile?
+    ) -> MTLCommandBuffer? {
+        guard scene.cols == cols, scene.rows == rows, let adapter = scene.pathTracing else { return nil }
+        if let previous = lastCommand, previous.status == .error {
+            NSLog("Asciine: Prior Metal command failed: %@", previous.error?.localizedDescription ?? "Unknown error")
+            lastCommand = nil
+            discardPathTracing()
+        }
+        if tracedScene !== scene {
+            discardPathTracing()
+            tracedScene = scene
+        }
+        guard traceSetupFailure == nil else { return nil }
+        if pathTracer == nil {
+            do {
+                pathTracer = try makePathTracer(
+                    input: adapter.makeTraceInput(device: device), settings: PathTracingSettings())
+            } catch {
+                traceSetupFailure = error.localizedDescription
+                NSLog("Asciine: Path tracing setup failed: %@", error.localizedDescription)
+            }
+        }
+        guard let pathTracer else { return nil }
+        do {
+            return try drawTrace(
+                pathTracer, camera: scene.cam, style: scene.style, pass: pass, present: drawable,
+                profileStages: profileStages, cpuProfile: cpuProfile)
+        } catch {
+            discardPathTracing()
+            NSLog("Asciine: Path tracing frame failed: %@", error.localizedDescription)
+            return nil
+        }
+    }
+
+    func makePathTracer(input: TraceScene, settings: PathTracingSettings) throws -> PathTracer {
+        try PathTracer(device: device, queue: queue, input: input, metrics: metrics, settings: settings)
+    }
+
+    func drawTrace(
+        _ tracer: PathTracer, camera: Camera, style fallbackStyle: @autoclosure () -> ASCIICompositeStyle,
+        pass: MTLRenderPassDescriptor,
+        present drawable: MTLDrawable?, profileStages: Bool = false, cpuProfile: CPUFrameProfile? = nil,
+        samples: UInt32? = nil
+    ) throws -> MTLCommandBuffer {
+        guard presenter.atlas != nil,
+            let (cmd, timings) = makeFrame(profileStages: profileStages, cpuProfile: cpuProfile)
+        else { throw PathTracingError("Could not begin a path tracing frame.") }
+        // A previous command can fail while makeFrame waits for it.
+        if let previous = lastCommand, previous.status == .error {
+            lastCommand = nil
+            throw previous.error ?? PathTracingError("Prior Metal path tracing command failed.")
+        }
+        let style = tracer.compositeStyle ?? fallbackStyle()
+        try tracer.encode(camera: camera, style: style, command: cmd, timings: timings, samples: samples)
+        guard
+            let frame = finish(
+                tracer.grid, style: style, coverage: style.surfaceBacking.w > 0 ? tracer.coverage : nil,
+                command: cmd, pass: pass, drawable: drawable, timings: timings)
+        else { throw PathTracingError("Could not encode the ASCII presentation.") }
+        return frame
+    }
+
+    private func makeFrame(profileStages: Bool, cpuProfile: CPUFrameProfile?) -> (MTLCommandBuffer, GPUStageTimings?)? {
+        guard let cmd = queue.makeCommandBuffer() else { return nil }
+
+        // Each view already waits before handing its IOSurface to Core Animation.
+        // Keep the reusable CPU-writable inputs safe for offscreen callers as well.
+        if let previous = lastCommand, previous.status.rawValue < MTLCommandBufferStatus.completed.rawValue {
+            let wallStart = cpuProfile != nil ? CACurrentMediaTime() : 0
+            let cpuStart = cpuProfile != nil ? threadCPUTime() : 0
+            previous.waitUntilCompleted()
+            if let cpuProfile {
+                cpuProfile.previousWaitCPU += threadCPUTime() - cpuStart
+                cpuProfile.previousWait += CACurrentMediaTime() - wallStart
+            }
+        }
+        sampledStages = false
+        overlayCountLabel = nil
+        if profileStages && !attemptedStageTimings {
+            stageTimings = GPUStageTimings(device: device)
+            attemptedStageTimings = true
+        }
+        let timings = profileStages ? stageTimings : nil
+        timings?.begin()
+        return (cmd, timings)
+    }
+
+    private func finish(
+        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?, command cmd: MTLCommandBuffer,
+        pass: MTLRenderPassDescriptor, drawable: MTLDrawable?, timings: GPUStageTimings?
+    ) -> MTLCommandBuffer? {
         guard
             presenter.encode(
                 grid, style: style, coverage: coverage,

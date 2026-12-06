@@ -23,6 +23,11 @@ enum Settings {
         var oceanRain = RainMode.off
         var oceanTime = "local"
         var backend = RenderBackend.cpu
+        var technique = RenderTechnique.rasterization
+
+        var effectiveBackend: RenderBackend {
+            scene.supportedBackends.contains(backend) ? backend : scene.supportedBackends[0]
+        }
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
             oceanRain = RainMode(saved: source("oceanRain"))
@@ -34,6 +39,9 @@ enum Settings {
             if let v = source("denser") as? Bool { denser = v }
             if let v = source("frameLimit") as? Int, let limit = FrameLimit(rawValue: v) { frameLimit = limit }
             if let v = source("backend") as? String, let backend = RenderBackend(rawValue: v) { self.backend = backend }
+            if let v = source("technique") as? String, let technique = RenderTechnique(rawValue: v) {
+                self.technique = technique
+            }
         }
     }
 
@@ -90,6 +98,7 @@ enum Settings {
             "showPerformance": values.showPerformance,
             "spanning": values.spanning, "denser": values.denser,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
+            "technique": values.technique.rawValue,
         ]
         if let data = try? PropertyListSerialization.data(fromPropertyList: saved, format: .xml, options: 0) {
             try? FileManager.default.createDirectory(
@@ -143,11 +152,18 @@ enum Settings {
     }
 
     static var backend: RenderBackend {
-        get {
-            let v = current();
-            return v.scene.supportedBackends.contains(v.backend) ? v.backend : v.scene.supportedBackends[0]
-        }
+        get { current().effectiveBackend }
         set { var v = current(); v.backend = newValue; save(v) }
+    }
+
+    static var renderConfiguration: RenderConfiguration {
+        let values = current()
+        return RenderConfiguration(technique: values.technique, backend: values.effectiveBackend)
+    }
+
+    static var technique: RenderTechnique {
+        get { current().technique }
+        set { var v = current(); v.technique = newValue; save(v) }
     }
 
     static var frameLimit: FrameLimit {
@@ -173,11 +189,13 @@ final class SettingsSheet: NSObject {
     private let oceanRow = NSStackView()
     private let scenePopup = NSPopUpButton()
     private let backendPopup = NSPopUpButton()
+    private let techniquePopup = NSPopUpButton()
+    private let techniqueNote = NSTextField(wrappingLabelWithString: "")
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 805, height: 440)
-        let previewRect = NSRect(x: 0, y: 0, width: 520, height: 400)
+        let contentRect = NSRect(x: 0, y: 0, width: 805, height: 490)
+        let previewRect = NSRect(x: 0, y: 0, width: 520, height: 450)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled], backing: .buffered, defer: true)
@@ -191,6 +209,7 @@ final class SettingsSheet: NSObject {
         title.font = .boldSystemFont(ofSize: 14)
         let densityLabel = NSTextField(labelWithString: "ASCII density")
         let backendLabel = NSTextField(labelWithString: "Rendering backend")
+        let techniqueLabel = NSTextField(labelWithString: "Technique")
         let frameLimitLabel = NSTextField(labelWithString: "FPS limit")
         let done = NSButton(title: "Done", target: self, action: #selector(close))
         done.keyEquivalent = "\r"
@@ -231,6 +250,13 @@ final class SettingsSheet: NSObject {
         backendPopup.setAccessibilityLabel(backendLabel.stringValue)
         backendPopup.target = self
         backendPopup.action = #selector(changed)
+        techniquePopup.addItems(withTitles: RenderTechnique.allCases.map(\.title))
+        techniquePopup.setAccessibilityLabel(techniqueLabel.stringValue)
+        techniquePopup.menu?.autoenablesItems = false
+        techniquePopup.target = self
+        techniquePopup.action = #selector(techniqueChanged)
+        techniqueNote.textColor = .secondaryLabelColor
+        techniqueNote.preferredMaxLayoutWidth = 220
         let densityRow = NSStackView(views: [densityLabel, densityPopup])
         densityRow.orientation = .horizontal
         densityRow.spacing = 10
@@ -239,11 +265,14 @@ final class SettingsSheet: NSObject {
         frameLimitRow.spacing = 10
         let backendRow = NSStackView(views: [backendLabel, backendPopup])
         backendRow.spacing = 10
+        let techniqueRow = NSStackView(views: [techniqueLabel, techniquePopup])
+        techniqueRow.spacing = 10
         let doneRow = NSStackView(views: [NSView(), done])
         doneRow.orientation = .horizontal
 
         let stack = NSStackView(views: [
-            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow, backendRow, doneRow,
+            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, densityRow, frameLimitRow,
+            backendRow, techniqueRow, techniqueNote, doneRow,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -256,6 +285,7 @@ final class SettingsSheet: NSObject {
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             doneRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -44),
+            techniqueNote.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
         ])
         if let preview {
             preview.translatesAutoresizingMaskIntoConstraints = false
@@ -300,6 +330,23 @@ final class SettingsSheet: NSObject {
         backendPopup.removeAllItems()
         backendPopup.addItems(withTitles: Settings.scene.supportedBackends.map(\.title))
         backendPopup.selectItem(withTitle: Settings.backend.title)
+        let requested = Settings.renderConfiguration
+        let device = preview?.renderer?.device
+        let supportsPathTracing = Settings.scene.supportsPathTracing
+        let selection = requested.resolve(sceneSupportsPathTracing: supportsPathTracing, device: device)
+        let unavailable = RenderConfiguration(technique: .pathTracing, backend: requested.backend)
+            .resolve(sceneSupportsPathTracing: supportsPathTracing, device: device).fallbackReason
+        techniquePopup.selectItem(withTitle: selection.effective.technique.title)
+        techniquePopup.item(withTitle: RenderTechnique.pathTracing.title)?.isEnabled = unavailable == nil
+        techniquePopup.toolTip = unavailable?.message
+        techniqueNote.stringValue = selection.fallbackReason?.message ?? ""
+        techniqueNote.isHidden = techniqueNote.stringValue.isEmpty
+    }
+
+    @objc private func techniqueChanged() {
+        guard RenderTechnique.allCases.indices.contains(techniquePopup.indexOfSelectedItem) else { return }
+        Settings.technique = RenderTechnique.allCases[techniquePopup.indexOfSelectedItem]
+        changed()
     }
 
     @objc private func changed() {

@@ -1,7 +1,7 @@
 import Metal
 import simd
 
-final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
+final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene {
     let cols, rows: Int
     private let lens: OceanDriveLens
     let cam: Camera
@@ -45,8 +45,8 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
             top: environment.skyTop, bottom: environment.skyBottom, compactGlow: true, glowStrength: 0.30,
             surfaceBacking: SIMD4(rgb(14, 16, 22), environment.backingOpacity))
     }
-    var cpuBackend: CPUScene? { self }
-    var gpuBackend: GPUScene? { self }
+    var cpuBackend: CPURasterScene? { self }
+    var gpuBackend: MetalRasterScene? { self }
 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: OceanDriveLens = OceanDriveLens(),
@@ -116,8 +116,8 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
         if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
         if trafficEnabled { traffic.advance(to: Int(seconds * Double(OceanDriveTraffic.hz))) }
     }
-    func makeCPU() -> SceneCPU { OceanDriveCPU(scene: self) }
-    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {
+    func makeCPU() -> CPURasterAdapter { OceanDriveCPU(scene: self) }
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
         try OceanDriveGPU(scene: self, device: device, library: library)
     }
 }

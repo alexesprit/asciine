@@ -2,7 +2,7 @@ import Metal
 import QuartzCore
 import simd
 
-final class OceanDriveGPU: SceneGPU, GridFrame {
+final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private let scene: OceanDriveScene
     private let buffers: IndexedBuffers
     private let faces, parts: MTLBuffer
@@ -72,7 +72,7 @@ final class OceanDriveGPU: SceneGPU, GridFrame {
     func prepare(
         command _: MTLCommandBuffer, timings _: GPUStageTimings?, measureGeometry: Bool,
         collectStatus _: Bool, cpuProfile: CPUFrameProfile?
-    ) -> GridFrame? {
+    ) -> RasterGridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
         let cpuStart = cpuProfile != nil ? threadCPUTime() : 0
         cars.removeAll(keepingCapacity: true)
@@ -115,22 +115,13 @@ final class OceanDriveGPU: SceneGPU, GridFrame {
     }
 
     func bindResolve(_ encoder: MTLComputeCommandEncoder) {
-        let tile = RainGeneration.tile(rows: scene.rows, aspect: scene.cam.aspect)
+        var rain = OceanDriveMetalRain(scene)
         var weather = SIMD4(
-            scene.weather.seed, UInt32(tile.x), UInt32(tile.y),
-            scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)
+            rain.grid.x, rain.grid.y, rain.grid.z, scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)
         var wetness = scene.weather.wetness
         encoder.setBytes(&wetness, length: 4, index: 2)
-        var count = UInt32(scene.weather.hasDrops ? scene.weather.births.count : 0)
-        encoder.setBytes(&count, length: 4, index: 3)
-        var samples = simd_float4x4()
-        if count > 0 {
-            let right = SIMD2(scene.cam.right.x, scene.cam.right.z)
-            for (i, birth) in scene.weather.births.enumerated() {
-                samples[i] = RainGeneration(birth, weather: scene.weather, right: right).sample
-            }
-        }
-        encoder.setBytes(&samples, length: MemoryLayout.size(ofValue: samples), index: 4)
+        encoder.setBytes(&rain.count, length: 4, index: 3)
+        encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 4)
         encoder.setBytes(&weather, length: 16, index: 0)
         // Eight hotel emitters plus four lamps for each of at most sixteen cars fit in inline Metal constants.
         if scene.weather.wetness > 0 && !footprints.isEmpty {

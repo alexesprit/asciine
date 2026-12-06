@@ -145,3 +145,29 @@ The group follows a smooth path between display centers in fixture order, with i
 Native membership is process-local. Identifiable active full-sized views on different screens can start a group during a saver activation. Subsequent views join the group, and a remaining view can continue after a peer leaves. Detached or unidentified screens, isolated hosts and preview views use independent scenes. AppKit screen-change notifications refresh layout metadata. The final participating view releases the timer when it stops or leaves. Host diagnostics and observed processes do not establish a fixed macOS process-per-display contract.
 
 A future aquarium world could use the supplied region list to select visible habitat tiles, seed those tiles with stable reef and fish identities, and retain fish traveling through uncovered space. Layout updates could add newly visible habitat without regenerating established tiles. Each aquarium adapter would then project that common state with its own lens and manage its own render buffers. Population, persistence and reef placement belong in the aquarium scene.
+
+## Select Metal path tracing
+
+In Options, select **GPU** and **Path tracing** for Spheres or Ocean Drive.
+The path-tracing preset uses four samples per cell, two bounces and adaptive
+glyph stabilization. The saver uses the existing density and frame limit.
+
+```sh
+Tools/asciine config set --scene spheres --backend gpu --technique path-tracing
+Tools/asciine config show
+make build/asciine-render
+build/asciine-render --scene ocean-drive --backend gpu --technique path-tracing \
+  --rain-mode on --ocean-time 00:00 --times 7.25 --out build/ocean-trace.png
+```
+
+Path tracing requires macOS 14 or later, Metal ray tracing and an Apple9
+GPU family. When a stored request is unavailable, the saver uses
+rasterization on the selected backend and reports the reason. The Options
+pane and config CLI show the effective technique. The capture tool reports
+an unsupported request as an error. Older settings default to rasterization.
+
+Run `make check-raytrace` for deterministic captures and real Metal fixture
+checks, and `make check-raytrace-host` for packaged saver and Options
+coverage on a supported Mac with an awake display. The `raytrace` subcommand
+uses the same engine for intermediate captures, sampling controls and
+benchmarks.

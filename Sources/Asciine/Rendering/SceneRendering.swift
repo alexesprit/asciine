@@ -8,18 +8,18 @@ struct FrameTimings {
     let packing: CFTimeInterval
 }
 
-protocol SceneCPU: AnyObject {
+protocol CPURasterAdapter: AnyObject {
     var output: CPUGrid { get }
     var hudCounter: HUDCounter<UInt32>? { get }
     func render(measure: Bool, profile: CPUFrameProfile?) -> (geometry: Double, resolve: Double)
 }
 
-protocol SceneGPU {
+protocol MetalRasterAdapter {
     var scenePreparationTime: CFTimeInterval { get }
     func prepare(
         command: MTLCommandBuffer, timings: GPUStageTimings?, measureGeometry: Bool, collectStatus: Bool,
         cpuProfile: CPUFrameProfile?
-    ) -> GridFrame?
+    ) -> RasterGridFrame?
 }
 
 protocol RenderScene: AnyObject {
@@ -30,8 +30,9 @@ protocol RenderScene: AnyObject {
     var style: ASCIICompositeStyle { get }
     var debugDescription: String { get }
     var status: SceneStatus? { get }
-    var cpuBackend: CPUScene? { get }
-    var gpuBackend: GPUScene? { get }
+    var cpuBackend: CPURasterScene? { get }
+    var gpuBackend: MetalRasterScene? { get }
+    var pathTracing: PathTracingScene? { get }
 }
 
 enum LiveStep {
@@ -59,13 +60,17 @@ protocol IndependentScene: RenderScene {
     func advance(_ dt: Float)
 }
 
-protocol CPUScene {
-    func makeCPU() -> SceneCPU
+protocol CPURasterScene {
+    func makeCPU() -> CPURasterAdapter
 }
 
-protocol GPUScene {
+protocol MetalRasterScene {
     var program: GridProgram { get }
-    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU
+    func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter
+}
+
+protocol PathTracingScene {
+    func makeTraceInput(device: MTLDevice) throws -> TraceScene
 }
 
 final class GridProgram {
@@ -81,8 +86,9 @@ final class GridProgram {
 
 extension RenderScene {
     var status: SceneStatus? { nil }
+    var pathTracing: PathTracingScene? { nil }
 }
 
-extension SceneCPU {
+extension CPURasterAdapter {
     var hudCounter: HUDCounter<UInt32>? { nil }
 }

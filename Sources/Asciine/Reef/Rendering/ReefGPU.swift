@@ -35,7 +35,7 @@ struct GridDrawBuffers {
     let surfaces, indices, details, drawLayout: MTLBuffer
 }
 
-final class ReefGPU: SceneGPU, GridFrame {
+final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
     let scene: ReefScene
     private let surfacePipeline, detailPipeline: MTLRenderPipelineState
     private let pose, generate: MTLComputePipelineState
@@ -110,7 +110,7 @@ final class ReefGPU: SceneGPU, GridFrame {
     func prepare(
         command: MTLCommandBuffer, timings: GPUStageTimings?,
         measureGeometry: Bool, collectStatus: Bool, cpuProfile: CPUFrameProfile?
-    ) -> GridFrame? {
+    ) -> RasterGridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
         let geometryStart = cpuProfile != nil ? threadCPUTime() : 0
         let preparationStart = cpuProfile != nil ? threadCPUTime() : 0

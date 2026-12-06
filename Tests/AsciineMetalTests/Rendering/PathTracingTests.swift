@@ -1,0 +1,32 @@
+import Foundation
+import Metal
+import Testing
+
+@testable import AsciineEngine
+
+@MainActor
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RUN_METAL"] == "1", "Run make test-metal to enable this suite")
+)
+struct PathTracingTests {
+    @Test func supportedDeviceRunsTheProductionFixtures() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice(), "Path tracing requires a real Metal device.")
+        if let reason = PathTracingUnavailable.check(device) { throw PathTracingError(reason.message) }
+        let selection = RenderConfiguration(technique: .pathTracing, backend: .gpu).resolve(
+            sceneSupportsPathTracing: true, device: device)
+        #expect(selection.effective.technique == .pathTracing)
+        try checkPathTrace()
+    }
+
+    @Test func shaderUploadLayoutsMatch() {
+        #expect(MemoryLayout<TraceMaterialUniforms>.stride == 32)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.reflectivity) == 16)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionChannel) == 21)
+        #expect(MemoryLayout<TraceFrameUniforms>.stride == 112)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.emissionScale) == 64)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.lightCount) == 88)
+        #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.glossCoverage) == 96)
+    }
+}
