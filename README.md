@@ -9,10 +9,13 @@ Asciine originated from [ASCII Reef by a0s](https://github.com/a0s/ascii-reef). 
 Asciine runs on macOS 13 or newer. Build it with full Xcode and the Metal toolchain installed. Make uses SwiftPM to compile the saver and render CLI, and handles native Metal compilation, bundle linking, and signing. If Command Line Tools is selected globally, select Xcode for the current shell before running the build. See the [build instructions](docs/scene-organization.md#developing-metal-shaders).
 
 ```sh
-make saver       # builds the universal, ad-hoc signed build/Asciine.saver
-make run         # preview in a window
-make install     # installs into ~/Library/Screen Savers/
+make saver            # builds the ad-hoc signed build/Asciine.saver for Apple Silicon
+make run-standalone   # opens a preview window (also make run)
+make run-screensaver  # installs, selects, and starts Asciine in macOS
+make install          # installs into ~/Library/Screen Savers/
 ```
+
+To build for both Apple Silicon and Intel, pass `ARCHS="arm64 x86_64"` to Make. Use `ARCHS=x86_64` for an Intel-only build.
 
 Choose **Asciine** in System Settings → Screen Saver. Open Options to see a live preview while choosing the scene, rendering backend, ASCII density, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
 

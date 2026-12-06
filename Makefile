@@ -1,8 +1,9 @@
 NAME      := Asciine
 BUILD_DIR ?= build
 SAVER     := $(BUILD_DIR)/$(NAME).saver
+SAVER_BINARY := $(SAVER)/Contents/MacOS/$(NAME)
 MIN_OS    := 13.0
-ARCHS     := arm64 x86_64
+ARCHS     ?= arm64
 SWIFTC    := xcrun swiftc -package-name AsciineTests
 SWIFT_BUILD := xcrun swift build $(SWIFTPM_FLAGS)
 SAVER_BUILD_MODE ?= saver
@@ -21,7 +22,7 @@ SWIFTFORMAT := xcrun swift-format
 SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/swiftc}" swiftlint
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
-.PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
+.PHONY: all saver install uninstall run run-standalone run-screensaver check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
 .PHONY: test test-metal test-host test-all shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 .PHONY: swiftpm-refresh
@@ -180,10 +181,16 @@ $(foreach arch,$(ARCHS),$(BUILD_DIR)/$(arch)/$(NAME)): $(BUILD_DIR)/%/$(NAME): s
 			mv "$@.tmp" "$@"; \
 		fi
 
+# Switching architectures can change the bundle even when the slices are up to date.
+ifneq ($(sort $(ARCHS)),$(sort $(shell lipo -archs "$(SAVER_BINARY)" 2>/dev/null)))
+.PHONY: saver-archs-changed
+$(SAVER): saver-archs-changed
+endif
+
 $(SAVER): $(SHADER_LIBS) $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) Resources/Info.plist Resources/thumbnail.png Resources/thumbnail@2x.png LICENSE Makefile
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS $@/Contents/Resources
-	lipo -create $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) -output $@/Contents/MacOS/$(NAME)
+	lipo -create $(foreach a,$(ARCHS),$(BUILD_DIR)/$(a)/$(NAME)) -output $(SAVER_BINARY)
 	mkdir -p $@/Contents/Resources/Shaders
 	cp $(SHADER_LIBS) $@/Contents/Resources/Shaders/
 	cp Resources/Info.plist $@/Contents/Info.plist
@@ -209,8 +216,14 @@ build/asciine-host: $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/Disp
 	$(SWIFTC) -O -swift-version 5 -module-cache-path build/asciine-host-module-cache $^ -o $@
 
 # look at it in a window
-run: $(SAVER) build/asciine-host
+run: run-standalone
+
+run-standalone: $(SAVER) build/asciine-host
 	build/asciine-host $(SAVER)
+
+run-screensaver: install
+	Tools/asciine use "$(INSTALL_DIR)/$(NAME).saver"
+	Tools/asciine start
 
 build/asciine-lifecycle-check: Makefile $(LIFECYCLE_SOURCES) Tools/lifecycle-check/main.swift | $(TOOL_SHADERS)
 	@mkdir -p build
