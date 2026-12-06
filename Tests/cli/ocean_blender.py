@@ -41,6 +41,7 @@ def main():
         root = Path(directory)
         subprocess.run(
             [*blender_command(args.blender), "--python", "Tests/cli/blender_mesh.py",
+             "--python", "Tests/cli/blender_mesh_audit.py",
              "--python", "Tests/cli/make_ocean_fixtures.py", "--", str(root)],
             check=True,
         )

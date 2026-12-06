@@ -40,6 +40,20 @@ The first command exports one asset. The second exports all Ocean Drive assets. 
 
 If the validator is already built, use `python3 -B -m Tools.blender.cli ocean-drive [SOURCE ...]`. Pass `--check` to compare bytes or `--output PATH` to export one explicit source to another destination.
 
+### Audit an asset
+
+With `build/asciine-render` built, run the read-only audit on a single Blender file.
+
+```sh
+Tools/asciine mesh-audit Sources/Asciine/OceanDrive/Assets/Sources/Vehicles/Hatchback.blend
+```
+
+The command exports to a temporary directory and runs the runtime validator. Review findings exit successfully. Invalid input, export or validation failures exit with an error. Face indices refer to the evaluated mesh, so modifiers can change their correspondence to Edit Mode.
+
+The default report flags a flat shading normal more than 30° from an exported triangle and skips smooth or custom normals. For vehicles it also samples open mirror boundaries at corners and edge midpoints. It reports a mount when samples are both inside and outside one closed painted body with window glass. This check recognizes a painted housing with a material whose name contains both “mirror” and “glass”. Other naming conventions and openings between samples can escape detection.
+
+Add `--inspect` to list thin triangles, component boundary counts and pairs of touching or intersecting components during a modeling session. These measurements are informational.
+
 For automatic export, run `make build/asciine-render` once. Then run the following in Blender's Python Console, substituting the absolute path to your checkout.
 
 ```python

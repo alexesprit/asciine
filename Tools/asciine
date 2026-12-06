@@ -15,6 +15,7 @@
 #   Tools/asciine settings            open System Settings at the screen saver
 #   Tools/asciine options             the Options sheet in a window of its own (build/asciine-host)
 #   Tools/asciine log [minutes]       what the saver and its hosts logged (default: follow live)
+#   Tools/asciine mesh-audit FILE.blend [--inspect]   audit an Ocean Drive asset without saving it
 set -euo pipefail
 
 NAME=Asciine
@@ -39,6 +40,12 @@ hosts() {
 }
 
 case "${1:-status}" in
+mesh-audit)
+    shift
+    exec "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}" --background --factory-startup \
+        --disable-autoexec --python-exit-code 1 --python "$ROOT/Tools/blender/mesh_audit.py" -- "$@"
+    ;;
+
 status)
     python3 -I - "$STORE" <<'EOF'
 import plistlib, sys
