@@ -45,5 +45,6 @@ let package = Package(
         .testTarget(name: "AsciineBenchmarkTests", dependencies: ["AsciineBenchmark", "AsciineEngine"]),
         .testTarget(name: "AsciineCLITests"),
         .testTarget(name: "AsciineMetalTests", dependencies: ["AsciineEngine"]),
+        .testTarget(name: "AsciineHostTests", dependencies: ["AsciineEngine"]),
     ],
     swiftLanguageModes: [.v5])

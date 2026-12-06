@@ -23,7 +23,7 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: test test-metal shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
+.PHONY: test test-metal test-host shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
@@ -203,12 +203,12 @@ build/asciine-lifecycle-check: Makefile $(SOURCES) Tools/lifecycle-check/main.sw
 
 check: check-selection check-host
 
-# Exercise scene lifetime, then smoke-test the packaged saver in both host sizes.
+# Keep native preferences, the shared-world registry and bundle loading in subprocesses.
 check-host: $(SAVER) build/asciine-host build/asciine-lifecycle-check
-	@home=$$(mktemp -d build/lifecycle.XXXXXX); CFFIXED_USER_HOME="$$PWD/$$home" build/asciine-lifecycle-check
-	build/asciine-host $(SAVER) --preview --frames 30
-	build/asciine-host $(SAVER) --frames 30
-	build/asciine-host $(SAVER) --layout Tests/layouts/laptop.json --frames 8
+	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))"
+
+test-host: check-host
+	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)"
 
 # the off-screen renderer: `make frame` writes build/frame.png
 build/asciine-render: Makefile $(RENDER_SOURCES) | $(TOOL_SHADERS)

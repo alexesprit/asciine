@@ -38,6 +38,10 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
     view.stopAnimation()
 }
 
+guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+    Settings.file.path.hasPrefix(isolatedHome + "/"),
+    URL(fileURLWithPath: isolatedHome).lastPathComponent.hasPrefix("lifecycle.")
+else { fail("Run lifecycle checks through make test-host to isolate settings.") }
 NSApplication.shared.setActivationPolicy(.prohibited)
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
@@ -55,22 +59,40 @@ private func checkSharedLifetime() {
     }
 
     let first = start("display-1")
-    guard let a = first.renderer?.cpuScene else { fail("Missing first view") }
+    guard let a = first.renderer?.cpuScene as? SpheresScene,
+        let world = first.session?.world as? SpheresWorld
+    else { fail("Missing first shared view or world") }
+    weak var live: LiveWorld?
+    live = first.session
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
     let second = start("display-2")
-    guard let b = second.renderer?.cpuScene, a !== b, a.time > 0, a.time == b.time else {
+    guard let b = second.renderer?.cpuScene as? SpheresScene, a !== b, a.time > 0, a.time == b.time,
+        live != nil, first.session === live, second.session === live,
+        (0..<3).map(a.center(at:)) == world.centers, (0..<3).map(b.center(at:)) == world.centers
+    else {
         fail("Late join did not consume the live world revision")
     }
     let time = a.time
+    let centers = world.centers
     for _ in 0..<4 { first.animateOneFrame(); second.animateOneFrame() }
-    guard a.time == time, b.time == time else { fail("A render callback advanced the world") }
+    guard a.time == time, b.time == time, world.centers == centers
+    else { fail("A render callback advanced the world") }
     first.stopAnimation()
+    guard first.session == nil, live != nil, second.session === live else {
+        fail("Stopping one participant dropped the remaining view's world")
+    }
     second.configureVirtualLayout("Tests/layouts/portrait.json", displayID: "display-2")
     second.animateOneFrame()
-    guard let portrait = second.renderer?.cpuScene, portrait !== b, portrait.time == time else {
+    guard let portrait = second.renderer?.cpuScene as? SpheresScene, portrait !== b, portrait.time == time,
+        second.session === live, (0..<3).map(portrait.center(at:)) == centers
+    else {
         fail("Layout change reset the clock or reused stale projection")
     }
     second.stopAnimation()
+    guard live == nil, second.session == nil else { fail("Final participant retained the live session") }
+    let stoppedTick = world.tick
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+    guard world.tick == stoppedTick else { fail("A stopped live timer kept advancing the world") }
 }
 
 checkSharedLifetime()
@@ -101,40 +123,24 @@ private func checkSmallTargets() {
                 view.framesDrawn > frames
             else { fail("Small preview failed to reuse and publish its scene") }
         }
+        for width in [15, 17] {
+            let before = view.framesDrawn
+            view.setFrameSize(CGSize(width: CGFloat(width) / scale, height: 20 / scale))
+            view.animateOneFrame()
+            view.animateOneFrame()
+            guard (view.framesDrawn > before) == (width >= 16) else {
+                fail("A supported/unsupported resize disagreed with frame publication")
+            }
+        }
         view.stopAnimation()
     }
 }
 
-guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
-    Settings.file.path.hasPrefix(isolatedHome + "/"),
-    URL(fileURLWithPath: isolatedHome).lastPathComponent.hasPrefix("lifecycle.")
-else { fail("Run lifecycle checks through make check to isolate settings.") }
 checkSmallTargets()
 
 private final class RetinaHUDWindow: NSWindow {
     override var backingScaleFactor: CGFloat { 2 }
 }
-
-private func checkHUDDisplayName() {
-    let bounds = CGRect(x: 0, y: 0, width: 520, height: 340)
-    let prefix = "View 1  Display 1234567890 "
-    let shortLine = prefix + "Studio Display"
-    let longLine = prefix + String(repeating: "External Display ", count: 8)
-    let shortened = HUDOverlay.fittingLine(longLine, in: bounds)
-    guard HUDOverlay.fittingLine(shortLine, in: bounds) == shortLine,
-        shortened.hasPrefix(prefix + "External Display"), shortened.hasSuffix("…"),
-        longLine.hasPrefix(String(shortened.dropLast()))
-    else { fail("HUD display name did not truncate with an ellipsis at 520 points.") }
-    let overlay = HUDOverlay()
-    overlay.update(HUDLayout(performance: [shortened]), backingScale: 2, bounds: bounds)
-    guard let textLayer = overlay.layer.sublayers?.first as? CATextLayer,
-        overlay.layer.bounds.contains(textLayer.frame),
-        let label = textLayer.string as? NSAttributedString, label.string == shortened
-    else { fail("Ellipsized display name did not fit the HUD panel at 520 points.") }
-}
-
-checkHUDDisplayName()
-print("Long display names fit the 520-point HUD with an ellipsis.")
 
 private func checkNativeHUD() {
     Settings.scene = .aquarium
@@ -263,6 +269,16 @@ private func checkStreetReframe() {
         resized.traffic.tick >= initial.traffic.tick, resized.clock == initial.clock,
         resized.weather.seed == initial.weather.seed
     else { fail("Live reframe reset the street") }
+    let frames = view.framesDrawn
+    let identities = Set(resized.traffic.cars.map(\.id))
+    renderer.selectBackend(.gpu)
+    view.animateOneFrame()
+    guard view.framesDrawn > frames, renderer.rasterTextures != nil, resized.traffic.tick >= initial.traffic.tick
+    else { fail("Switching to GPU did not render and advance the running street") }
+    renderer.selectBackend(.cpu)
+    view.animateOneFrame()
+    guard renderer.cpuScene === resized, !identities.isDisjoint(with: resized.traffic.cars.map(\.id))
+    else { fail("Switching back to CPU replaced the running fleet") }
     view.stopAnimation()
 }
 

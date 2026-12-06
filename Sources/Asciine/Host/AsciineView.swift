@@ -28,7 +28,7 @@ public final class AsciineView: ScreenSaverView {
     private var front = 0
     private(set) var renderer: SceneRenderer?
     private var scene: RenderScene?
-    private var session: LiveWorld?
+    private(set) var session: LiveWorld?
     private var projectedLayout: DisplayLayout?
     private var projectedDisplay: DisplayRegion?
     private var virtualLayout: DisplayLayout?
