@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import AsciineEngine
+#endif
 import Foundation
 
 func scenarioSettings(_ path: URL, denser: Bool, fps: Int, reefs: [BenchmarkReef], backend: String) throws -> [String:

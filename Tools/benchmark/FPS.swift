@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import AsciineEngine
+#endif
 import Foundation
 
 private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL) throws -> (

@@ -1,7 +1,7 @@
 import Testing
 import simd
 
-@testable import AsciineCore
+@testable import AsciineEngine
 
 struct WeatherTests {
     @Test func readsStoredRainModes() {

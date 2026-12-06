@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import AsciineBenchmark
+@testable import AsciineEngine
 
 struct BenchmarkTests {
     private func makeOutputDirectory() throws -> URL {

@@ -3,7 +3,7 @@ BUILD_DIR ?= build
 SAVER     := $(BUILD_DIR)/$(NAME).saver
 MIN_OS    := 13.0
 ARCHS     := arm64 x86_64
-SWIFTC    := xcrun swiftc
+SWIFTC    := xcrun swiftc -package-name AsciineTests
 SWIFTFLAGS := -O -wmo -swift-version 5 -parse-as-library -module-name $(NAME)
 
 ASCIINE_SRC  := Sources/Asciine

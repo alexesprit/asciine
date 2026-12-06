@@ -1,6 +1,6 @@
 import Testing
 
-@testable import AsciineCore
+@testable import AsciineEngine
 
 struct TrafficTests {
     private struct Failure: Error, CustomStringConvertible {
