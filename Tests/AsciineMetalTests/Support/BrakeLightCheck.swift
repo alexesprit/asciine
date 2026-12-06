@@ -1,5 +1,9 @@
 import Metal
 
+#if SWIFT_PACKAGE
+@testable import AsciineEngine
+#endif
+
 /// Compare resolved red rear-lamp cells on the same trip before, during and after braking.
 /// Determine each phase from observed speed changes, independently of lamp shading.
 func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue) throws {
@@ -11,7 +15,7 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
         let longest = settings.vehicleLengths.indices.max(by: {
             settings.vehicleLengths[$0] < settings.vehicleLengths[$1]
         })
-    else { throw snapshotError("No traffic appearances for the brake-light check.") }
+    else { throw offscreenFailure("No traffic appearances for the brake-light check.") }
     let follower = StreetCar(
         id: 8, lane: 0, appearance: longest, length: settings.vehicleLengths[longest], desiredSpeed: 8, distance: 10,
         speed: 8)
@@ -28,7 +32,7 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
             let command = try drawOffscreen(renderer, scene, into: target)
             command.waitUntilCompleted()
             guard command.status == .completed, let grid = renderer.gridTextures else {
-                throw snapshotError("Brake-light draw failed on \(backend).")
+                throw command.error ?? offscreenFailure("Brake-light draw failed on \(backend).")
             }
             let cells: [UInt8]
             var lampCells: [Int] = []
@@ -49,13 +53,13 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
                     }
                 }
             } else {
-                throw snapshotError("Missing brake-light readback on \(backend).")
+                throw offscreenFailure("Missing brake-light readback on \(backend).")
             }
             let reds = lampCells.compactMap { i -> UInt8? in
                 let red = cells[4 * i]
                 return Int(red) > 2 * Int(cells[4 * i + 1]) ? red : nil
             }
-            guard let red = reds.max() else { throw snapshotError("No visible follower rear lamp on \(backend).") }
+            guard let red = reds.max() else { throw offscreenFailure("No visible follower rear lamp on \(backend).") }
             samples[index] = Int(red)
         }
         return samples
@@ -78,7 +82,7 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
             let recovered = try sample()
             for i in 0..<2 {
                 guard braking[i] > cruising[i] + 1, abs(recovered[i] - cruising[i]) <= 1 else {
-                    throw snapshotError(
+                    throw offscreenFailure(
                         "Rear-lamp levels (CPU, Metal): cruise \(cruising), brake \(braking), recovered \(recovered)."
                     )
                 }
@@ -87,5 +91,5 @@ func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCom
             return
         }
     }
-    throw snapshotError("Follower did not cruise, brake and recover while visible.")
+    throw offscreenFailure("Follower did not cruise, brake and recover while visible.")
 }

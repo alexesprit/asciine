@@ -1,0 +1,300 @@
+import Foundation
+import Metal
+import Testing
+
+@testable import AsciineEngine
+
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ASCIINE_RUN_METAL"] == "1"))
+struct MetalTests {
+    let device: MTLDevice
+
+    init() throws {
+        device = try #require(MTLCreateSystemDefaultDevice(), "A real Metal device is required")
+    }
+
+    @Test func namedProductionLibrariesExportTheRequiredPipelines() throws {
+        print("Metal device: \(device.name), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        let ascii = try ShaderLibrary.load("ASCII", device: device)
+        #expect(ascii.makeFunction(name: "ascii_vertex")?.functionType == .vertex)
+        #expect(ascii.makeFunction(name: "ascii_fragment")?.functionType == .fragment)
+        _ = try ASCIIPresenter(device: device, pixelFormat: .bgra8Unorm)
+        let scenes = [
+            ("Spheres", ["sphere"], ["sphere_resolve"]),
+            ("Reef", ["reef_surface", "reef_detail"], ["reef_resolve", "reef_pose", "reef_geometry"]),
+            ("OceanDrive", ["oceanDrive"], ["oceanDrive_resolve"]),
+        ]
+        for (scene, raster, compute) in scenes {
+            for variant in [scene, scene + "-legacy"] {
+                let library = try ShaderLibrary.load(variant, device: device)
+                for name in raster {
+                    _ = try gridPipeline(name, device: device, library: library)
+                }
+                for name in ["grid_hud", "grid_blur"] + compute {
+                    _ = try library.computePipeline(name)
+                }
+            }
+        }
+        #expect(MemoryLayout<SphereMesh.Vertex>.stride == 32)
+        #expect(MemoryLayout<SphereMesh.Vertex>.alignment == 16)
+        #expect(MemoryLayout<SphereMesh.Vertex>.offset(of: \.normal) == 16)
+        #expect(MemoryLayout<VehiclePose>.stride == 64)
+        #expect(MemoryLayout<VehiclePose>.alignment == 16)
+        #expect(MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16)
+    }
+
+    @Test func nonzeroIndexRangeReadsAsymmetricConstantsAndKeepsNearerSurface() throws {
+        let library = try ShaderLibrary.load(SpheresScene.shaders.libraryName, device: device)
+        let frame = try IndexedSphereFixture(device: device, library: library)
+        let grid = try GPURenderer(device: device, width: 8, height: 8, library: library)
+        let queue = try #require(device.makeCommandQueue())
+        func render() throws -> [[UInt8]] {
+            let command = try #require(queue.makeCommandBuffer())
+            try #require(
+                grid.encode(
+                    frame, layout: HUDLayout(), compactGlow: true, command: command, timings: nil,
+                    cpuProfile: nil))
+            command.commit()
+            try complete(command)
+            return try readOffscreen([grid.tags, grid.depth, grid.attributes, grid.cells, grid.glow], queue: queue)
+        }
+        let layers = try render()
+        let interior = 4 * 8 + 3
+        let outside = 7
+        let tag = layers[0].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4 * interior, as: UInt32.self) }
+        let depth = layers[1].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4 * interior, as: Float.self) }
+        let channels = layers[2].withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 16 * interior, as: SIMD4<Float>.self)
+        }
+        #expect(tag == (211 << 8) | 2)
+        #expect(depth.isFinite && abs(depth - 4.0 / 64.0) < 0.000001)
+        #expect(channels == SIMD4(0.25, 0.5, 0.75, 1))
+        #expect(Array(layers[3][4 * interior..<4 * interior + 4]) == [63, 127, 191, 32])
+        #expect(Array(layers[3][4 * outside..<4 * outside + 4]) == [0, 0, 0, 0])
+        #expect(layers[4][4 * interior] > 0 && layers[4][4 * interior + 3] == 255)
+
+        // Uncovered attributes are undefined, but resolve must ignore them after clearing tags.
+        frame.visible = false
+        let cleared = try render()
+        #expect(cleared[0].allSatisfy { $0 == 0 })
+        #expect(cleared[3].allSatisfy { $0 == 0 })
+        #expect(cleared[4].enumerated().allSatisfy { $0.offset % 4 == 3 ? $0.element == 255 : $0.element == 0 })
+    }
+
+    @Test func hudRemainsVisibleWithoutBloom() throws {
+        try checkHUDCounters(device: device)
+    }
+
+    @Test func brakeLampsRespondToTrafficDecelerationAndRecover() throws {
+        let (renderer, target, queue) = try offscreen(width: 960, height: 600)
+        try checkBrakeLights(renderer: renderer, target: target, queue: queue)
+    }
+
+    private func offscreen(width: Int, height: Int) throws -> (SceneRenderer, MTLTexture, MTLCommandQueue) {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        desc.usage = .renderTarget
+        let renderer = try #require(SceneRenderer(device: device, pixelFormat: desc.pixelFormat))
+        renderer.layout(pixels: CGSize(width: width, height: height), scale: 1)
+        return (renderer, try #require(device.makeTexture(descriptor: desc)), try #require(device.makeCommandQueue()))
+    }
+
+    func complete(_ command: MTLCommandBuffer) throws {
+        command.waitUntilCompleted()
+        if let error = command.error { throw error }
+        try #require(command.status == .completed)
+    }
+}
+
+private final class IndexedSphereFixture: GridFrame {
+    let resolve: MTLComputePipelineState
+    let pipeline: MTLRenderPipelineState
+    let mesh: IndexedBuffers
+    var visible = true
+
+    init(device: MTLDevice, library: MTLLibrary) throws {
+        resolve = try library.computePipeline("sphere_resolve")
+        pipeline = try gridPipeline("sphere", device: device, library: library)
+        let positions = [
+            V3(20, -2, 0), V3(24, -2, 0), V3(20, 2, 0),
+            V3(-2, -2, 0), V3(2, -2, 0), V3(-2, 2, 0),
+        ]
+        let vertices = positions.map { SphereMesh.Vertex(position: $0, normal: V3(0, 1, 0)) }
+        mesh = try #require(IndexedBuffers(device: device, vertices: vertices, indices: [0, 1, 2, 3, 4, 5]))
+    }
+
+    func draw(on encoder: MTLRenderCommandEncoder) {
+        guard visible else { return }
+        let camera = Camera(pos: .zero, focal: 1, aspect: 1, cx: 4, cy: 4, orthographic: true)
+        var projection = gridProjection(camera, cols: 8, rows: 8)
+        var light = V3(0, 1, 0)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&projection, length: MemoryLayout.size(ofValue: projection), index: 0)
+        encoder.setVertexBuffer(mesh.vertices, offset: 0, index: 1)
+        encoder.setVertexBytes(&light, length: MemoryLayout<V3>.stride, index: 3)
+        var object = (SIMD4<Float>(0.5, 0.25, -4, 2), SIMD4<Float>(0.25, 0.5, 0.75, 211))
+        encoder.setVertexBytes(&object, length: MemoryLayout.size(ofValue: object), index: 2)
+        mesh.draw(3..<6, on: encoder)
+        object = (SIMD4<Float>(0.5, 0.25, -8, 2), SIMD4<Float>(0.75, 0.25, 0.5, 119))
+        encoder.setVertexBytes(&object, length: MemoryLayout.size(ofValue: object), index: 2)
+        mesh.draw(3..<6, on: encoder)
+    }
+
+    func bindResolve(_: MTLComputeCommandEncoder) {}
+}
+
+extension MetalTests {
+    @Test func blurUsesClampedEdgesAndTheSuppliedRadius() throws {
+        let library = try ShaderLibrary.load(SpheresScene.shaders.libraryName, device: device)
+        let blur = try library.computePipeline("grid_blur")
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba32Float, width: 5, height: 1, mipmapped: false)
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        desc.usage = .shaderRead
+        let source = try #require(device.makeTexture(descriptor: desc))
+        let impulse: [SIMD4<Float>] = [SIMD4(1, 0.5, 0, 1), .zero, .zero, .zero, .zero]
+        impulse.withUnsafeBytes { bytes in
+            source.replace(
+                region: MTLRegionMake2D(0, 0, 5, 1), mipmapLevel: 0, withBytes: bytes.baseAddress!,
+                bytesPerRow: bytes.count)
+        }
+        desc.storageMode = .private
+        desc.usage = .shaderWrite
+        let dest = try #require(device.makeTexture(descriptor: desc))
+        let queue = try #require(device.makeCommandQueue())
+        let command = try #require(queue.makeCommandBuffer())
+        let encoder = try #require(command.makeComputeCommandEncoder())
+        var step = SIMD2<Int32>(2, 0)
+        encoder.setBytes(&step, length: MemoryLayout.size(ofValue: step), index: 0)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(dest, index: 1)
+        encoder.setComputePipelineState(blur)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: 1, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 5, height: 1, depth: 1))
+        encoder.endEncoding()
+        command.commit()
+        try complete(command)
+        let bytes = try readOffscreen([dest], queue: queue)[0]
+        let expected = [
+            SIMD4<Float>(0.6, 0.3, 0, 1), SIMD4(0.4, 0.2, 0, 1),
+            SIMD4(0.2, 0.1, 0, 1), SIMD4(0, 0, 0, 1), SIMD4(0, 0, 0, 1),
+        ]
+        for (i, value) in expected.enumerated() {
+            let actual = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 16, as: SIMD4<Float>.self) }
+            try #require(actual.x.isFinite && actual.y.isFinite && actual.z.isFinite && actual.w.isFinite)
+            #expect(abs(actual.x - value.x) < 0.000001 && abs(actual.y - value.y) < 0.000001)
+            #expect(actual.z == value.z && actual.w == value.w)
+        }
+    }
+
+    @Test func reefGPUUpdatesFishPoseWithoutChangingWorldState() throws {
+        let (renderer, target, queue) = try offscreen(width: 480, height: 320)
+        let scene = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        scene.advance(2)
+        let position = scene.world.fish.pos
+        let camera = scene.cam
+        let projected = camera.project(position)
+        func pose() throws -> (cells: [Int], depth: [Float]) {
+            renderer.selectBackend(.gpu)
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let raster = try #require(renderer.rasterTextures)
+            let layers = try readOffscreen([raster.tags, raster.depth], queue: queue)
+            let tags = words(layers[0])
+            let cells = tags.indices.filter { tags[$0] & 0xffff == 258 }
+            try #require(cells.count > 5)
+            try #require(cells.contains { abs(Float($0 % scene.cols) - projected.x) < 2 })
+            let depths = words(layers[1]).map { Float(bitPattern: $0) * 64 }
+            for i in cells {
+                try #require(depths[i].isFinite && abs(depths[i] - projected.z) < 1.3)
+            }
+            return (cells, cells.map { depths[$0] })
+        }
+
+        let initial = try pose()
+        scene.world.fish.phase += .pi / 2
+        let final = try pose()
+        #expect(initial.cells != final.cells || initial.depth != final.depth)
+        let phase = scene.world.fish.phase
+        renderer.selectBackend(.cpu)
+        try complete(drawOffscreen(renderer, scene, into: target))
+        let replay = try pose()
+        #expect(replay.cells == final.cells && replay.depth == final.depth)
+        #expect(scene.world.fish.pos == position && scene.world.fish.phase == phase && scene.cam == camera)
+    }
+
+    @Test func oceanPalmsBendWhileRigidAttachmentsStayFixedAndRainRespectsCoverage() throws {
+        let (renderer, target, queue) = try offscreen(width: 640, height: 400)
+        func street(rain: RainMode) -> OceanDriveScene {
+            let scene = OceanDriveScene(
+                cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
+                seed: 7, trafficEnabled: false)
+            scene.rainMode = rain
+            scene.advance(4)
+            scene.windIntensity = 0
+            return scene
+        }
+        func sample(_ scene: OceanDriveScene) throws -> (tags: [UInt32], cells: [UInt8]) {
+            renderer.selectBackend(.gpu)
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let raster = try #require(renderer.rasterTextures)
+            let grid = try #require(renderer.gridTextures)
+            let layers = try readOffscreen([raster.tags, grid.cells], queue: queue)
+            return (words(layers[0]), layers[1])
+        }
+        let dry = street(rain: .off)
+        let still = try sample(dry)
+        dry.windIntensity = 2
+        let windy = try sample(dry)
+        let palmChanges = still.tags.indices.filter { i in
+            still.tags[i] != windy.tags[i]
+                && [still.tags[i] >> 8, windy.tags[i] >> 8].contains { (30...34).contains($0) }
+        }
+        #expect(!palmChanges.isEmpty)
+        let pavementInterior = still.tags.indices.filter { still.tags[$0] == (1 << 8) | 2 && windy.tags[$0] >> 8 == 1 }
+        try #require(!pavementInterior.isEmpty)
+        #expect(pavementInterior.allSatisfy { windy.tags[$0] == still.tags[$0] })
+
+        let rain = try sample(street(rain: .on))
+        #expect(rain.tags == still.tags)
+        let streaks = rain.tags.indices.filter { [UInt8(15), 60, 92].contains(rain.cells[$0 * 4 + 3]) }
+        try #require(!streaks.isEmpty)
+        #expect(streaks.allSatisfy { rain.tags[$0] == 0 || rain.tags[$0] & 255 == 2 })
+    }
+
+    @Test func alternateSceneDensityAndBackendReleasesOldGridAndKeepsWorldRevision() throws {
+        let width = 320, height = 192
+        let (renderer, target, queue) = try offscreen(width: width, height: height)
+        let front = SpheresIndependentScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
+        front.advance(3)
+        let centers = (0..<3).map(front.center(at:))
+        renderer.selectBackend(.gpu)
+        try complete(drawOffscreen(renderer, front, into: target))
+        let grid = try #require(renderer.gridTextures)
+        let image = try readOffscreen([target], queue: queue)[0]
+        #expect(image.enumerated().allSatisfy { $0.offset % 4 != 3 || $0.element == 255 })
+        #expect(Set(image.enumerated().filter { $0.offset % 4 == 0 }.map(\.element)).count > 16)
+        let size = CGSize(width: width, height: height)
+        #expect(!renderer.layout(pixels: size, scale: 1))
+        try complete(drawOffscreen(renderer, front, into: target))
+        #expect(renderer.gridTextures?.cells === grid.cells)
+
+        renderer.layout(pixels: size, scale: 1, denser: true)
+        let reef = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        try complete(drawOffscreen(renderer, reef, into: target))
+        let dense = try #require(renderer.gridTextures)
+        #expect(dense.cells.width == grid.cells.width * 2 && dense.cells !== grid.cells)
+        renderer.selectBackend(.cpu)
+        try complete(drawOffscreen(renderer, reef, into: target))
+        #expect(renderer.rasterTextures == nil)
+        renderer.layout(pixels: size, scale: 1)
+        try complete(drawOffscreen(renderer, front, into: target))
+        #expect((0..<3).map(front.center(at:)) == centers)
+    }
+
+    func words(_ bytes: [UInt8]) -> [UInt32] {
+        bytes.withUnsafeBytes { raw in
+            stride(from: 0, to: raw.count, by: 4).map { raw.loadUnaligned(fromByteOffset: $0, as: UInt32.self) }
+        }
+    }
+}

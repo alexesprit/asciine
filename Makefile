@@ -10,18 +10,20 @@ ASCIINE_SRC  := Sources/Asciine
 SCENE_SOURCES := $(shell find $(addprefix $(ASCIINE_SRC)/,Reef Spheres OceanDrive) -name '*.swift' | sort)
 CORE      := $(SCENE_SOURCES) $(wildcard $(ASCIINE_SRC)/Rendering/*.swift $(ASCIINE_SRC)/ASCII/*.swift)
 SOURCES   := $(CORE) $(wildcard $(ASCIINE_SRC)/Host/*.swift)
-RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift)
+RENDER_SOURCES := $(CORE) $(wildcard Tools/render/*.swift Tests/AsciineMetalTests/Support/*.swift)
 CLI_SOURCES := $(wildcard Tools/cli/*.swift) $(ASCIINE_SRC)/Host/FrameLimit.swift $(ASCIINE_SRC)/Rendering/RenderBackend.swift
 CONFIG_SOURCES := $(CLI_SOURCES) $(ASCIINE_SRC)/OceanDrive/World/OceanDriveClock.swift Tools/config/main.swift
 BENCHMARK_SOURCES := $(CLI_SOURCES) $(wildcard Tools/benchmark/*.swift) $(ASCIINE_SRC)/Host/BenchmarkReef.swift
 SWIFT_PATHS := Sources Tools Package.swift $(wildcard Tests/*Tests)
-SWIFT_TEST := xcrun swift test --scratch-path build/swift-tests -c release
+SWIFT_TEST_PATH := build/swift-tests
+SWIFT_TEST_CONFIGURATION := release
+SWIFT_TEST := xcrun swift test --scratch-path $(SWIFT_TEST_PATH) -c $(SWIFT_TEST_CONFIGURATION)
 SWIFTFORMAT := xcrun swift-format
 SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/swiftc}" swiftlint
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
 .PHONY: all saver install uninstall run check thumbnail frame promo zip dmg clean benchmark-saver benchmark-tool check-benchmark check-visual
-.PHONY: test check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
+.PHONY: test test-metal shaders check-host check-selection check-weather check-traffic check-reef fps-snapshot check-fps check-spheres check-ocean-drive check-snapshot-inspect
 .PHONY: ci lint lint\:fix format format\:fix unused hooks
 
 all: saver
@@ -30,6 +32,12 @@ ci: lint format unused test check-host check-reef check-visual check-spheres che
 
 test:
 	$(SWIFT_TEST)
+
+shaders: $(SHADER_LIBS)
+
+METAL_TEST_SHADERS ?= $(abspath $(SHADER_DIR))
+test-metal: shaders
+	sh Tools/testing/run-integration.sh AsciineMetalTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
 
 check-benchmark:
 	$(SWIFT_TEST) --filter BenchmarkTests

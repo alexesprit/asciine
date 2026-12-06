@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+suite=$1
+scratch=$2
+configuration=$3
+shaders=${4:-}
+report=$(mktemp -d "${TMPDIR:-/tmp}/asciine-testing.XXXXXX")
+staged=
+cleanup() {
+    if [ -n "$staged" ]; then rm "$staged"; fi
+    rm -r "$report"
+}
+trap cleanup EXIT
+
+run_tests() {
+    xcrun swift test --scratch-path "$scratch" -c "$configuration" "$@"
+}
+
+if ! run_tests list >"$report/discovered" 2>&1; then
+    cat "$report/discovered"
+    exit 1
+fi
+selected=$(awk -v suite="$suite" 'index($0, suite ".") == 1 { count++ } END { print count+0 }' "$report/discovered")
+if [ "$selected" -eq 0 ]; then
+    printf 'No required tests discovered for %s\n' "$suite" >&2
+    exit 1
+fi
+
+case "$suite" in
+    AsciineMetalTests)
+        case "$shaders" in /*) ;; *) printf 'Expected an absolute shader directory\n' >&2; exit 1 ;; esac
+        bin=$(xcrun swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
+        runner="$bin/$suite.xctest/Contents/MacOS"
+        test -x "$runner/$suite" || { printf 'Missing SwiftPM test executable in %s\n' "$runner" >&2; exit 1; }
+        ln -sh "$shaders" "$runner/Shaders"
+        staged="$runner/Shaders"
+        export ASCIINE_RUN_METAL=1
+        ;;
+    AsciineHostTests)
+        export ASCIINE_RUN_HOST=1
+        ;;
+esac
+
+status=0
+run_tests --skip-build --disable-xctest --filter "^$suite\\." >"$report/executed" 2>&1 || status=$?
+cat "$report/executed"
+executed=$(awk '/^◇ Test .* started\.$/ && !/^◇ Test (case |run started)/ { count++ } END { print count+0 }' "$report/executed")
+printf '%s selected %s, executed %s\n' "$suite" "$selected" "$executed"
+test "$status" -eq 0 && test "$selected" -eq "$executed"

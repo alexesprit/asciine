@@ -1,5 +1,9 @@
 import Metal
 
+#if SWIFT_PACKAGE
+@testable import AsciineEngine
+#endif
+
 // Empty grid with a fixed field so leftover counter labels and digits are observable.
 private final class CounterFixture: RenderScene, CPUScene, GPUScene, SceneCPU {
     let cols, rows: Int
@@ -41,7 +45,7 @@ private final class CounterFrame: SceneGPU, GridFrame {
     init(_ fixture: CounterFixture, device: MTLDevice, library: MTLLibrary) throws {
         self.fixture = fixture
         guard let buffer = device.makeBuffer(length: 4, options: .storageModeShared)
-        else { throw snapshotError("Could not allocate counter fixture.") }
+        else { throw offscreenFailure("Could not allocate counter fixture.") }
         self.buffer = buffer
         resolve = try library.computePipeline("sphere_resolve")
     }
@@ -70,7 +74,7 @@ func checkHUDCounters(device: MTLDevice) throws {
     desc.usage = .renderTarget
     guard let renderer = SceneRenderer(device: device, pixelFormat: desc.pixelFormat),
         let target = device.makeTexture(descriptor: desc), let queue = device.makeCommandQueue()
-    else { throw snapshotError("HUD counter check setup failed.") }
+    else { throw offscreenFailure("HUD counter check setup failed.") }
     renderer.layout(pixels: size, scale: 1)
     let fixture = CounterFixture(cols: renderer.cols, rows: renderer.rows)
     let cases: [(UInt32?, String)] = [(42, "speed 1   cells 42"), (0, "speed 1   cells 0"), (nil, "speed 1")]
@@ -82,17 +86,17 @@ func checkHUDCounters(device: MTLDevice) throws {
             let command = try drawOffscreen(renderer, fixture, into: target)
             command.waitUntilCompleted()
             guard command.status == .completed, let grid = renderer.gridTextures else {
-                throw snapshotError("HUD counter frame failed.")
+                throw command.error ?? offscreenFailure("HUD counter frame failed.")
             }
             let layers = try readOffscreen([grid.cells, grid.glow], queue: queue)
             let pixels = layers[0]
             guard !layers[1].enumerated().contains(where: { $0.offset % 4 != 3 && $0.element != 0 }) else {
-                throw snapshotError("\(backend.title) HUD text contributed to bloom on an empty scene.")
+                throw offscreenFailure("\(backend.title) HUD text contributed to bloom on an empty scene.")
             }
             let row = (0..<fixture.cols).map { pixels[(2 * fixture.cols + $0) * 4 + 3] + 32 }
             let actual = String(decoding: row, as: UTF8.self).trimmingCharacters(in: .whitespaces)
             guard actual == expected else {
-                throw snapshotError("\(backend.title) HUD counter expected '\(expected)', received '\(actual)'.")
+                throw offscreenFailure("\(backend.title) HUD counter expected '\(expected)', received '\(actual)'.")
             }
         }
     }
