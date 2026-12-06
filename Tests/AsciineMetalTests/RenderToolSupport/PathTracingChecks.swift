@@ -365,7 +365,7 @@ private func checkAreaLight(device: MTLDevice) throws {
             TraceMaterial(pigment: V3(repeating: 1), emission: TraceEmission(channel: 4)),
         ],
         areaLights: [TraceAreaLight(a: corners[0], b: corners[1], c: corners[2], cumulativeArea: 0.72, material: 1)],
-        instances: { [instance] }, lighting: { light })
+        exportsSpotlightIrradiance: true, instances: { [instance] }, lighting: { light })
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(input: input, settings: settings)
     let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
@@ -409,19 +409,41 @@ private func checkAreaLight(device: MTLDevice) throws {
     try traceCheck(off.rgb(center) == .zero, "Lighting change invalidates progressive history")
 
     // The downward-facing triangle at y=2 blocks the higher spotlight.
-    func centerUnderSpot(height: Float) throws -> Float {
+    guard let irradiance = tracer.spotlightIrradiance, let queue = device.makeCommandQueue() else {
+        throw offscreenFailure("Missing spotlight irradiance fixture resources.")
+    }
+    func centerUnderSpot(height: Float, exportedCount: Int = 1) throws -> (radiance: V3, irradiance: V3) {
         light.spotLights = [
             TraceSpotLight(
                 positionAndRange: SIMD4(-0.1, height, -0.1, 8),
                 directionAndOuterCos: SIMD4(0, -1, 0, 0.95),
-                intensityAndInnerCos: SIMD4(1, 1, 1, 0.98))
+                intensityAndInnerCos: SIMD4(1, 0, 0, 0.98)),
+            TraceSpotLight(
+                positionAndRange: SIMD4(-0.1, 1.5, -0.1, 8),
+                directionAndOuterCos: SIMD4(0, -1, 0, 0.95),
+                intensityAndInnerCos: SIMD4(0, 0, 1, 0.98)),
         ]
+        light.exportedSpotlightCount = exportedCount
         try draw()
-        return try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device)).rgb(center).x
+        let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+        try traceCheck(result.tag(center) == 0x102, "The spotlight shadow leaves the camera hit visible")
+        let exported = try readOffscreen([irradiance], queue: queue)[0].withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self)
+        }
+        return (result.rgb(center), V3(exported.x, exported.y, exported.z))
     }
     let clear = try centerUnderSpot(height: 1.5)
     let blocked = try centerUnderSpot(height: 3)
-    try traceCheck(clear > 0.3 && blocked < 0.001, "Moving spotlight respects finite visibility and resets history")
+    let clearAgain = try centerUnderSpot(height: 1.5)
+    let noExport = try centerUnderSpot(height: 1.5, exportedCount: 0)
+    try traceCheck(
+        clear.radiance.x > 0.3 && blocked.radiance.x < 0.001 && blocked.radiance.z > 0.3,
+        "Moving spotlight respects finite visibility and resets history")
+    try traceCheck(
+        clear.irradiance.x > 0.3 && clear.irradiance.z == 0 && blocked.irradiance == .zero
+            && clearAgain.irradiance == clear.irradiance && noExport.irradiance == .zero
+            && noExport.radiance == clearAgain.radiance,
+        "The primary irradiance export shares shadow visibility and only includes the selected spotlights")
 }
 
 private func checkTracedBrakes(device: MTLDevice) throws {

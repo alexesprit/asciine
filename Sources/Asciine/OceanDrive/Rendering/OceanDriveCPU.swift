@@ -191,7 +191,7 @@ final class OceanDriveCPU: CPURasterAdapter {
         }
         let resolve = measure ? CACurrentMediaTime() : 0
         let resolveCPU = profile != nil ? threadCPUTime() : 0
-        let lamps = scene.vehicleSpotLights()
+        let (lamps, headlightCount) = scene.vehicleSpotLights()
         let road = RasterRoadLighting(scene: scene, lightCount: lamps.count)
         for i in 0..<buf.count where buf.mat[i] != 0 {
             if buf.mat[i] & Self.perspectiveLight != 0 {
@@ -206,7 +206,8 @@ final class OceanDriveCPU: CPURasterAdapter {
                 buf.glyph[i] = ch(".")
                 if !lamps.isEmpty {
                     let reflected = road.reflectedLight(
-                        x: i % scene.cols, y: i / scene.cols, depth: buf.depth[i], albedo: buf.par[i], lamps: lamps)
+                        x: i % scene.cols, y: i / scene.cols, depth: buf.depth[i], albedo: buf.par[i], lamps: lamps[...]
+                    )
                     buf.color[i] += reflected
                     buf.glyph[i] = Self.ramp[Int(clamp01(reflected.max() / 0.85) * 7)]
                 }
@@ -217,7 +218,7 @@ final class OceanDriveCPU: CPURasterAdapter {
             default: buf.glyph[i] = Self.ramp[Int(clamp01(light) * 8)]
             }
         }
-        if scene.weather.wetness > 0 || scene.weather.hasDrops { scene.shadeWeather(buf) }
+        scene.shadeWeather(buf, headlights: lamps.prefix(headlightCount))
         if let profile {
             profile.softwareRaster += resolveCPU - cpuStart
             profile.resolve += threadCPUTime() - resolveCPU

@@ -62,22 +62,36 @@ struct WeatherTests {
         #expect(changing.wetness == 0)
     }
 
+    @Test func dynamicShowerSurgesTwiceBeforeDrying() {
+        var weather = OceanDriveWeather(seed: 7, mode: .dynamic)
+        let samples = [54, 63, 75, 87, 96, 108, 120].map { second in
+            weather.advance(to: second * OceanDriveWeather.hz)
+            return weather.intensity
+        }
+        #expect(samples[0] == 0 && samples[6] == 0)
+        #expect(samples[1] > 0 && samples[1] < 0.3)
+        #expect(samples[2] == 1 && samples[4] > 0.9)
+        #expect((0.3...0.6).contains(samples[3]))
+        #expect(samples[5] > 0 && samples[5] < 0.3)
+    }
+
     @Test func keepsRainTrajectoriesWithinTiles() throws {
         // Every tile contributes at most one trajectory per live generation, regardless of session length.
         var storm = OceanDriveWeather(seed: 7, mode: .on)
         var minLength = Int.max, maxLength = 0
         var slowest = Int.max, fastest = 0
-        for tick in stride(from: 30, through: 7200, by: 30) {
+        for tick in stride(from: OceanDriveWeather.birthTicks, through: 7200, by: OceanDriveWeather.birthTicks) {
             storm.advance(to: tick)
             let birth = try #require(storm.births.last)
             let right = SIMD2<Float>(1, 0)
             let tile = SIMD2(48, 32)
             var start = storm
-            start.advance(to: tick + 18)
+            start.advance(to: tick + 9)
             var end = start
-            end.advance(to: tick + 30)
+            end.advance(to: tick + OceanDriveWeather.birthTicks)
             let first = RainGeneration(birth, weather: start, right: right)
             let next = RainGeneration(birth, weather: end, right: right)
+            try #require(abs(first.sample.x - 0.30) < 0.0001)
             for x in 0..<20 {
                 guard let a = first.drop(tileX: x, tileY: 1, tile: tile, seed: storm.seed),
                     let b = next.drop(tileX: x, tileY: 1, tile: tile, seed: storm.seed)
@@ -113,10 +127,10 @@ extension WeatherTests {
         let expected = SIMD2<Double>(weather.wind) * Double(Float(1) / 60)
         #expect(abs(weather.displacement.x - before.x - expected.x) < 1e-12)
         #expect(abs(weather.displacement.y - before.y - expected.y) < 1e-12)
-        weather.advance(to: 149)
-        #expect(weather.births.map(\.tick) == [30, 60, 90, 120])
-        weather.advance(to: 150)
-        #expect(weather.births.map(\.tick) == [60, 90, 120, 150])
+        weather.advance(to: 74)
+        #expect(weather.births.map(\.tick) == [15, 30, 45, 60])
+        weather.advance(to: 75)
+        #expect(weather.births.map(\.tick) == [30, 45, 60, 75])
         #expect(weather.births.last?.displacement == weather.displacement)
     }
 }

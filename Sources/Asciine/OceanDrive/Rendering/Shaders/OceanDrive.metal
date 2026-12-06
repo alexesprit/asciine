@@ -4,6 +4,7 @@
 
 #include "OceanDrivePalm.h"
 #include "OceanDriveRain.h"
+#include "OceanDriveRoadLighting.h"
 
 struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintFactor; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
@@ -53,39 +54,6 @@ fragment StreetSample oceanDrive_v2_fragment(SurfaceVaryings v [[stage_in]]) {
     return {v.attributes, v.tag, 1.0f / (64.0f * v.position.w)};
 }
 
-struct RoadSpot { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
-struct RasterRoadLighting {
-    float4 eyeAndExposure;
-    float3 firstRay, stepX, stepY;
-    uint lightCount;
-    float crest, grade;
-};
-static_assert(sizeof(RasterRoadLighting) == 80 && sizeof(RoadSpot) == 48, "Match the Swift light buffers");
-
-static float3 vehicleLightOnRoad(uint2 cell, float depth, float3 albedo,
-                                 constant RasterRoadLighting &road, const device RoadSpot *spots) {
-    float3 ray = road.firstRay + float(cell.x) * road.stepX + float(cell.y) * road.stepY;
-    float3 point = road.eyeAndExposure.xyz + depth * ray;
-    float3 normal = point.x > road.crest ? normalize(float3(road.grade, 1, 0)) : float3(0, 1, 0);
-    float3 incoming = 0.0f;
-    for (uint i = 0; i < road.lightCount; ++i) {
-        RoadSpot spot = spots[i];
-        float3 offset = spot.positionAndRange.xyz - point;
-        float distanceSquared = dot(offset, offset);
-        float rangeSquared = spot.positionAndRange.w * spot.positionAndRange.w;
-        if (distanceSquared < 0.000004f || distanceSquared >= rangeSquared) continue;
-        float3 toward = offset * rsqrt(distanceSquared);
-        float cosine = dot(-toward, spot.directionAndOuterCos.xyz);
-        if (cosine <= spot.directionAndOuterCos.w) continue;
-        float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, cosine);
-        float fade = 1.0f - distanceSquared / rangeSquared;
-        float weight = max(0.0f, dot(normal, toward)) * cone * fade * fade / max(distanceSquared, 0.01f);
-        incoming += spot.intensityAndInnerCos.rgb * weight;
-    }
-    float3 reflected = albedo * incoming;
-    return reflected * (road.eyeAndExposure.w / (1.0f + max(reflected.r, max(reflected.g, reflected.b))));
-}
-
 struct WetFootprint { float4 ellipse; float4 color; };
 kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0)]],
                              texture2d<float, access::write> glow [[texture(1)]],
@@ -94,7 +62,8 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              constant uint4 &weather [[buffer(0)]], constant WetFootprint *lights [[buffer(1)]],
                              constant float &wetness [[buffer(2)]], constant uint &count [[buffer(3)]],
                              constant float4 *births [[buffer(4)]], constant RasterRoadLighting &road [[buffer(5)]],
-                             const device RoadSpot *spots [[buffer(6)]], depth2d<float, access::read> depth [[texture(4)]],
+                             const device RoadSpot *spots [[buffer(6)]], constant uint2 &splash [[buffer(7)]],
+                             depth2d<float, access::read> depth [[texture(4)]],
                              uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     float4 a = attrs.read(p);
@@ -112,7 +81,7 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
     }
     float3 color = finish ? a.rgb * a.w : float3(0);
     if (road.lightCount && finish == 2u) {
-        float3 reflected = vehicleLightOnRoad(p, 64.0f * depth.read(p), a.rgb, road, spots);
+        float3 reflected = vehicleLightOnRoad(p, 64.0f * depth.read(p), a.rgb, road, spots, road.lightCount);
         color += reflected;
         float peak = max(reflected.r, max(reflected.g, reflected.b));
         glyph = ramp[uint(saturate(peak / 0.85f) * 7)];
@@ -136,11 +105,18 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
         color = color * (1 - 0.34f * wetness) + reflected * (wetness * (0.22f + grain * 0.67f));
         if (wetness * max(reflected.r, max(reflected.g, reflected.b)) > 0.13f) glyph = grain > 0.55f ? '=' : '-';
     }
-    if (finish == 0u || finish == 2u) {
-        addOceanRain(p, weather.xyz, count, births, color, glyph);
+    if (splash.y && road.headlightCount && finish == 2u) {
+        uint age = oceanSplashAge(p, weather.x, splash);
+        if (age < 5) {
+            float3 beam = vehicleLightOnRoad(p, 64.0f * depth.read(p), float3(1), road, spots, road.headlightCount);
+            addOceanSplash(beam, age, color, glyph);
+        }
+    }
+    bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
+    if (!emissive && count) {
+        addOceanRain(p, weather.xyz, count, births, finish == 0u || finish == 2u, color, glyph);
     }
     writeGlyph({glyph, color}, p, cells);
-    bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
     float weight = emissive ? smoothstep(OCEAN_BLOOM_THRESHOLD, 1.0f, max(color.r, max(color.g, color.b))) : 0.0f;
     glow.write(float4(color * weight, 0), p);
 }

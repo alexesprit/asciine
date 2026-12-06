@@ -23,7 +23,9 @@ struct WeatherRates {
 /// Fixed simulation ticks and a finite history of birth conditions. No per-drop state.
 struct OceanDriveWeather {
     static let hz = 60
-    static let birthTicks = 30
+    static let fallSpeedMultiplier = 2
+    // Shorter-lived streaks need proportionally more births to keep the same density.
+    static let birthTicks = hz / (2 * fallSpeedMultiplier)
     static let historyCount = 4
     struct Birth: Equatable {
         let tick: Int
@@ -56,7 +58,7 @@ struct OceanDriveWeather {
         var rng = RNG(seed)
         phases = SIMD4(rng.uni(), rng.uni(), rng.uni(), rng.uni())
         // Seed live drops for a scene opened in the middle of a shower.
-        tick = -Self.birthTicks * Self.historyCount
+        tick = -2 * Self.hz
         intensity = target(at: Float(tick) / Float(Self.hz))
         wetness = 0.55 * intensity
         advance(to: 0)
@@ -70,9 +72,11 @@ struct OceanDriveWeather {
         let cycles = time / rates.episodeSeconds + phases.z
         let cycle = floor(cycles)
         let phase = cycles - cycle
-        let end = 0.60 + 0.18 * hash01(Int(cycle), Int(seed))
+        let episode = hash01(Int(cycle), Int(seed))
+        let end = 0.60 + 0.18 * episode
         let envelope = smooth(0, 0.18, phase) * (1 - smooth(end - 0.20, end, phase))
-        return envelope * (0.48 + 0.52 * smooth(0.1, 0.85, wave))
+        let swell = 0.5 + 0.5 * cos(TAU * (3 * phase / end - 0.95 + 0.14 * (episode - 0.5)))
+        return envelope * (0.43 + 0.57 * smooth(0.08, 0.90, 0.80 * swell + 0.20 * wave))
     }
 
     mutating func advance(to targetTick: Int) {

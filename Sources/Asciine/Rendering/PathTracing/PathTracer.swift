@@ -46,6 +46,7 @@ final class PathTracer {
     private let trace, resolve, blur: MTLComputePipelineState
     private let attributes, rawAttributes, tags, materialSlots, glowA, glowB: MTLTexture
     private let diagnostics, effects, indirect: MTLTexture?
+    let spotlightIrradiance: MTLTexture?
     private let glyphHistory: MTLBuffer?
     private let historyGuide: MTLTexture?
     private var hasGlyphHistory = false
@@ -87,6 +88,7 @@ final class PathTracer {
             accumulation = nil
         }
         precondition(MemoryLayout<CameraRay>.stride == 80 && MemoryLayout<TraceFrameUniforms>.stride == 128)
+        precondition(MemoryLayout<TraceFrameUniforms>.offset(of: \.exportedSpotlightCount) == 120)
         let library = try ShaderLibrary.load("PathTrace", device: device)
         let constants = MTLFunctionConstantValues()
         var mode = stage
@@ -127,6 +129,9 @@ final class PathTracer {
         diagnostics = needsGuides ? try texture(.rgba32Float) : nil
         effects = needsGuides ? try texture(.rgba32Float) : nil
         indirect = settings.denoise != .off ? try texture(.rgba32Float) : nil
+        spotlightIrradiance =
+            input.exportsSpotlightIrradiance && settings.pass == .transport
+            ? try texture(.rgba32Float) : nil
         if settings.denoise == .stable || adaptiveGlyphs {
             let length = metrics.cols * metrics.rows * 48
             guard let history = device.makeBuffer(length: length, options: .storageModePrivate)
@@ -156,6 +161,7 @@ final class PathTracer {
         // Tone compression only affects ASCII resolve. Keep the accumulated linear radiance.
         var transportLighting = lighting
         transportLighting.toneCompression = 0
+        transportLighting.exportedSpotlightCount = 0
         if moved || frameProjection != lastProjection || transportLighting != lastTransportLighting
             || sampling.history >= 1 << 24
         {
@@ -164,7 +170,8 @@ final class PathTracer {
         lastTransportLighting = transportLighting
         lastProjection = frameProjection
         var uniforms = TraceFrameUniforms(
-            lighting, lightCount: input.areaLights.count, bloomThreshold: input.bloomThreshold)
+            lighting, lightCount: input.areaLights.count, bloomThreshold: input.bloomThreshold,
+            exportsSpotlightIrradiance: spotlightIrradiance != nil)
         // Metal copies up to 4 KiB of inline data. Larger scenes need a dedicated buffer.
         let spotBuffer = try lighting.spotLights.withUnsafeBytes { bytes -> MTLBuffer? in
             guard bytes.count > 4096 else { return nil }
@@ -228,6 +235,7 @@ final class PathTracer {
             encoder.setTexture(effects, index: 3)
             encoder.setTexture(indirect, index: 4)
             encoder.setTexture(materialSlots, index: 5)
+            encoder.setTexture(spotlightIrradiance, index: 7)
             if let historyGuide { encoder.setTexture(historyGuide, index: 6) }
         }
         try dispatch(resolve, stage: .resolve) { encoder in
@@ -271,6 +279,7 @@ final class PathTracer {
             encoder.setTexture(grid.cells, index: 0)
             encoder.setTexture(attributes, index: 1)
             encoder.setTexture(tags, index: 2)
+            encoder.setTexture(spotlightIrradiance, index: 3)
             overlay.bind(encoder)
             let width = overlay.pipeline.threadExecutionWidth
             encoder.dispatchThreads(

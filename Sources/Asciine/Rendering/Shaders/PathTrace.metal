@@ -49,9 +49,11 @@ struct Lighting {
     float glossCoverage, glossRoughness, dryRoughness, glossDarkening;
     uint spotCount;
     float toneCompression;
+    uint exportedSpotlightCount;
 };
 
 static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 128, "Match the Swift trace uniforms");
+static_assert(__builtin_offsetof(Lighting, exportedSpotlightCount) == 120, "Match the Swift spotlight export count");
 
 struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
 struct AreaLight { float3 a, b, c; float cumulativeArea; uint material; };
@@ -199,7 +201,8 @@ static bool visibleSource(float3 point, float3 normal, float3 direction, float3 
 }
 
 static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene,
-                         Meshes meshes, thread uint &occluder, thread uint &shadowCount) {
+                         Meshes meshes, thread uint &occluder, thread uint &shadowCount,
+                         uint exportedSpotlightCount, thread float3 &spotlightIrradiance) {
     float3 light = lighting.direction;
     Material material = meshes.materials[hit.material];
     float cosLight = dot(hit.normal, light);
@@ -223,7 +226,9 @@ static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_a
         if (!visibleSource(point, hit.geometricNormal, toward, spot.positionAndRange.xyz, scene, shadowCount)) continue;
         float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, angle);
         float fade = 1.0f - d2 / (range * range);
-        irradiance += spot.intensityAndInnerCos.rgb * (cosine * cone * fade * fade / max(d2, 0.01f));
+        float3 contribution = spot.intensityAndInnerCos.rgb * (cosine * cone * fade * fade / max(d2, 0.01f));
+        irradiance += contribution;
+        if (i < exportedSpotlightCount) spotlightIrradiance += contribution;
     }
     return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
@@ -301,7 +306,8 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
             total += throughput * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
         }
         uint occluder = 0;
-        total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount);
+        float3 unusedIrradiance = 0.0f;
+        total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount, 0, unusedIrradiance);
         if (bounce + 1 == depth)
             total += throughput * sampleLight(hit, r, scene, meshes, lighting, state, shadowCount);
     }
@@ -325,6 +331,7 @@ kernel void path_trace_v2(
     texture2d<float, access::write> scatter [[texture(4)]],
     texture2d<uint, access::write> materialSlots [[texture(5)]],
     texture2d<uint, access::write> historyGuide [[texture(6), function_constant(reflectionHistory)]],
+    texture2d<float, access::write> spotlightIrradiance [[texture(7)]],
     uint2 p [[thread_position_in_grid]]) {
     if (p.x >= attributes.get_width() || p.y >= attributes.get_height()) return;
 
@@ -343,10 +350,12 @@ kernel void path_trace_v2(
     bool shadowRay = false, reflectionShadow = false;
     uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
     float4 value = float4(0.0f), indirectLight = float4(0.0f);
+    float3 exportedIrradiance = 0.0f;
     if (pathTracing && hit.tag && dot(hit.geometricNormal, primary.direction) < 0.0f) {
         float3 pigment = meshes.materials[hit.material].pigment;
         uint cell = p.x + p.y * attributes.get_width();
-        float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows);
+        float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows,
+                                lighting.exportedSpotlightCount, exportedIrradiance);
         sun += emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
         float3 total = float3(0.0f);
         for (uint sample = 0; sample < sampling.samples; ++sample) {
@@ -403,6 +412,7 @@ kernel void path_trace_v2(
     materialSlots.write((hit.slot << 16) | hit.material, p);
     attributes.write(value, p);
     tags.write(tag, p);
+    if (!is_null_texture(spotlightIrradiance)) spotlightIrradiance.write(float4(exportedIrradiance, 0.0f), p);
     if (!is_null_texture(scatter)) scatter.write(indirectLight, p);
     if (!is_null_texture(effects)) {
         float4 info = pathTracing

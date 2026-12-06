@@ -11,8 +11,9 @@ extension StreetCar.HeadlightTint {
 }
 
 extension OceanDriveScene {
-    func vehicleSpotLights() -> [TraceSpotLight] {
-        var lights: [TraceSpotLight] = []
+    func vehicleSpotLights() -> (lights: [TraceSpotLight], headlightCount: Int) {
+        var headlights: [TraceSpotLight] = []
+        var tailLights: [TraceSpotLight] = []
         for car in traffic.cars {
             let pose = car.pose(in: traffic.settings.lanes[car.lane])
             for lamp in lamps.cars[car.appearance] {
@@ -23,14 +24,18 @@ extension OceanDriveScene {
                 let origin = pose.position(lamp.center + V3(0.12 * forward, 0, 0))
                 let pigment = rear ? lamp.pigment : car.headlightTint?.pigment ?? lamp.pigment
                 let intensity = pigment * (rear ? 10 * car.tailIntensity : 85 * car.lampGain)
-                lights.append(
-                    TraceSpotLight(
-                        positionAndRange: SIMD4(origin, rear ? 4 : 16),
-                        directionAndOuterCos: SIMD4(direction, rear ? 0.65 : 0.95),
-                        intensityAndInnerCos: SIMD4(intensity, rear ? 0.9 : 0.98)))
+                let light = TraceSpotLight(
+                    positionAndRange: SIMD4(origin, rear ? 4 : 16),
+                    directionAndOuterCos: SIMD4(direction, rear ? 0.65 : 0.95),
+                    intensityAndInnerCos: SIMD4(intensity, rear ? 0.9 : 0.98))
+                if rear {
+                    tailLights.append(light)
+                } else {
+                    headlights.append(light)
+                }
             }
         }
-        return lights
+        return (headlights + tailLights, headlights.count)
     }
 }
 
@@ -41,17 +46,19 @@ struct RasterRoadLighting {
     let lightCount: UInt32
     let crest: Float = OceanDriveGeometry.crest
     let grade: Float = OceanDriveGeometry.downhillGrade
+    let headlightCount: UInt32
 
-    init(scene: OceanDriveScene, lightCount: Int) {
+    init(scene: OceanDriveScene, lightCount: Int, headlightCount: Int = 0) {
         let camera = scene.cam
         stepX = camera.right / (camera.focal * camera.aspect)
         stepY = -camera.up / camera.focal
         firstRay = camera.fwd + (0.5 - camera.cx) * stepX + (0.5 - camera.cy) * stepY
         eyeAndExposure = SIMD4(camera.pos, 0.8 / scene.environment.daylightGain)
         self.lightCount = UInt32(lightCount)
+        self.headlightCount = UInt32(headlightCount)
     }
 
-    func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: [TraceSpotLight]) -> V3 {
+    func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: ArraySlice<TraceSpotLight>) -> V3 {
         let ray = firstRay + Float(x) * stepX + Float(y) * stepY
         let point = V3(eyeAndExposure.x, eyeAndExposure.y, eyeAndExposure.z) + ray * depth
         let normal = point.x > crest ? norm(V3(grade, 1, 0)) : V3(0, 1, 0)

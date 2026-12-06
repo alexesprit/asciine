@@ -43,7 +43,7 @@ def main():
         assert sum(a != b for a, b in zip(p, t)) <= 2, "Palm pose coverage regression"
 
         common = ("--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
-                  "--time", "35", "--samples", "4")
+                  "--time", "0.17", "--samples", "4")
         dry_overlay = capture(root, "hidden-rain", *common)
         wet_overlay = capture(root, "visible-rain", *common, "--visible-rain")
         for file in ("tags.u32", "effects.f32", "attributes.f32", "raw-attributes.f32"):
@@ -51,7 +51,11 @@ def main():
         a, b = [(folder / "cells.rgba8").read_bytes() for folder in (dry_overlay, wet_overlay)]
         tags = words(wet_overlay, "tags.u32")
         changed = [i for i in range(len(tags)) if a[i*4:i*4+4] != b[i*4:i*4+4]]
-        assert changed and all(tags[i][0] & 255 in (0, 2) for i in changed), "Rain visibility mask"
+        assert all(tags[i][0] & 255 not in (5, 6) for i in changed), "Rain crossed an emissive surface"
+        rain_glyphs = {ord(glyph) - 32 for glyph in "|/\\"}
+        assert any(tags[i][0] & 255 not in (0, 2) and b[i*4+3] in rain_glyphs for i in changed), "Foreground rain"
+        splashes = [i for i in changed if b[i*4+3] == ord("'") - 32]
+        assert splashes and all(tags[i][0] & 255 == 2 for i in splashes), "Headlight splashes on pavement"
         assert all(math.isfinite(value) and value >= 0
                    for rgba in struct.iter_unpack("<4f", (wet_overlay / "raw-attributes.f32").read_bytes())
                    for value in rgba), "Finite nonnegative raw radiance"

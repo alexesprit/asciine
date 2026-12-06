@@ -21,6 +21,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private var wind = SIMD4<Float>.zero
     private var footprints: [WetFootprint] = []
     private var spots: [TraceSpotLight] = []
+    private var headlightCount = 0
     private var spotBuffer: MTLBuffer?
     private let projection: simd_float4x4
     private let raster: MTLRenderPipelineState
@@ -87,6 +88,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<WetFootprint>.stride == 32, MemoryLayout<TraceSpotLight>.stride == 48,
             MemoryLayout<RasterRoadLighting>.stride == 80,
             MemoryLayout<RasterRoadLighting>.offset(of: \.lightCount) == 64,
+            MemoryLayout<RasterRoadLighting>.offset(of: \.headlightCount) == 76,
             MemoryLayout<RasterVertex>.stride == 64, MemoryLayout<RasterVertex>.offset(of: \.normal) == 16,
             MemoryLayout<RasterVertex>.offset(of: \.attributes) == 32,
             MemoryLayout<RasterVertex>.offset(of: \.tag) == 48, MemoryLayout<RasterVertex>.offset(of: \.part) == 52,
@@ -120,7 +122,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             cars.append((carIndices[car.appearance], draw))
         }
         if scene.weather.wetness > 0 { footprints = scene.lamps.project(scene) }
-        spots = scene.vehicleSpotLights()
+        (spots, headlightCount) = scene.vehicleSpotLights()
         spotBuffer = nil
         if spots.count * MemoryLayout<TraceSpotLight>.stride > 4096 {
             spotBuffer = spots.withUnsafeBytes { command.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
@@ -158,7 +160,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     }
 
     func bindResolve(_ encoder: MTLComputeCommandEncoder) {
-        var road = RasterRoadLighting(scene: scene, lightCount: spots.count)
+        var road = RasterRoadLighting(scene: scene, lightCount: spots.count, headlightCount: headlightCount)
         encoder.setBytes(&road, length: MemoryLayout<RasterRoadLighting>.stride, index: 5)
         if let spotBuffer {
             encoder.setBuffer(spotBuffer, offset: 0, index: 6)
@@ -172,6 +174,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         var weather = SIMD4(
             rain.grid.x, rain.grid.y, rain.grid.z, scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)
         var wetness = scene.weather.wetness
+        var splash = rain.splash
+        encoder.setBytes(&splash, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 7)
         encoder.setBytes(&wetness, length: 4, index: 2)
         encoder.setBytes(&rain.count, length: 4, index: 3)
         encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 4)

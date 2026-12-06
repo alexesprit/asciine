@@ -33,6 +33,11 @@ func checkOceanDrive(device: MTLDevice) throws {
             try compareStreet(moving, renderer: renderer, target: target, queue: queue)
         }
         moving.rainMode = .on
+        moving.advance(0.1)
+        guard moving.weather.intensity > 0, moving.weather.wetness == 0, !moving.weather.hasDrops else {
+            throw snapshotError("Expected splash conditions before the first rain generation.")
+        }
+        try compareStreet(moving, renderer: renderer, target: target, queue: queue)
         for hour in [0, 12] {
             moving.clock = .fixed(hour * 3600)
             moving.advance(1)
@@ -167,13 +172,15 @@ private func compareStreet(
     var palmCells = 0, palmLightingDifferences = 0
     for i in 0..<buf.count {
         let offset = i * 4
-        if layers[1][offset] != buf.mat[i]
-            || (UInt16(layers[1][offset + 1]) | UInt16(layers[1][offset + 2]) << 8) != buf.oid[i]
-        {
+        let gpuOwner = UInt16(layers[1][offset + 1]) | UInt16(layers[1][offset + 2]) << 8
+        let sameSurface = gpuMaterials[i] == buf.mat[i] && gpuOwner == buf.oid[i]
+        var depthDelta: Float = 0
+        if !sameSurface {
             owners += 1
         } else if buf.mat[i] != 0 {
             let gpuDepth = layers[2].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Float.self) } * 64
-            if abs(gpuDepth - buf.depth[i]) > 0.015 {
+            depthDelta = abs(gpuDepth - buf.depth[i])
+            if depthDelta > 0.015 {
                 depth += 1
             } else if buf.mat[i] == OceanDriveGeometry.Finish.frond.rawValue
                 || buf.mat[i] == OceanDriveGeometry.Finish.bark.rawValue
@@ -185,15 +192,23 @@ private func compareStreet(
                 if abs(gpuLight - buf.lum[i]) > 0.0001 { palmLightingDifferences += 1 }
             }
         }
-        if scene.weather.hasDrops, gpuMaterials[i] == buf.mat[i],
-            buf.mat[i] == 0 || buf.mat[i] == OceanDriveGeometry.Finish.paving.rawValue
-        {
+        // Rain composites with the depth-winning surface, and one owner can contain overlapping surfaces.
+        if (scene.weather.hasDrops || scene.weather.intensity > 0), sameSurface, depthDelta <= 0.015 {
             let a = output.cells[offset + 3], b = layers[0][offset + 3]
-            let drops: [UInt8] = [ch("|") - 32, ch("/") - 32, ch("\\") - 32]
+            let drops: [UInt8] = [ch("|") - 32, ch("/") - 32, ch("\\") - 32, ch("'") - 32]
             if drops.contains(a) || drops.contains(b) {
-                guard a == b,
-                    (0..<3).allSatisfy({ abs(Int(output.cells[offset + $0]) - Int(layers[0][offset + $0])) <= 1 })
-                else { throw snapshotError("Rain stroke differs at matched cell \(i), time \(scene.time).") }
+                // Small hit-depth differences change the brightness near a headlight cone edge.
+                let compareColor = buf.mat[i] != OceanDriveGeometry.Finish.paving.rawValue || depthDelta <= 0.001
+                let sameColor = (0..<3).allSatisfy {
+                    abs(Int(output.cells[offset + $0]) - Int(layers[0][offset + $0])) <= 1
+                }
+                guard a == b, !compareColor || sameColor else {
+                    let cpuCell = output.cells[offset..<(offset + 4)]
+                    let metalCell = layers[0][offset..<(offset + 4)]
+                    throw snapshotError(
+                        "Rain differs at cell \(i), time \(scene.time), finish \(buf.mat[i]): CPU \(cpuCell), Metal \(metalCell)."
+                    )
+                }
             }
         }
         if (0..<4).contains(where: {

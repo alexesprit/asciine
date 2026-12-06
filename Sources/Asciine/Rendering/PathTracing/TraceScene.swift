@@ -95,6 +95,8 @@ struct TraceLighting: Equatable {
     var gloss = TraceGloss()
     var spotLights: [TraceSpotLight] = []
     var toneCompression: Float = 0
+    // Export shadow-tested irradiance from this prefix of spotLights at the primary hit.
+    var exportedSpotlightCount: Int = 0
 }
 
 struct TraceDeformation {
@@ -118,6 +120,7 @@ struct TraceScene {
     var instanceCapacity: Int?
     var deformation: TraceDeformation?
     var overlay: TraceOverlay?
+    var exportsSpotlightIrradiance = false
     var compositeStyle: (() -> ASCIICompositeStyle)?
     var needsHistoryReset: (() -> Bool)?
     let instances: () -> [TraceInstance]

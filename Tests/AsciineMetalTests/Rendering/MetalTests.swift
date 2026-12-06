@@ -264,7 +264,9 @@ extension MetalTests {
         #expect(rain.tags == still.tags)
         let streaks = rain.tags.indices.filter { [UInt8(15), 60, 92].contains(rain.cells[$0 * 4 + 3]) }
         try #require(!streaks.isEmpty)
-        #expect(streaks.allSatisfy { rain.tags[$0] == 0 || rain.tags[$0] & 255 == 2 })
+        let finishes = streaks.map { rain.tags[$0] & 255 }
+        #expect(finishes.allSatisfy { $0 != 5 && $0 != 6 })
+        #expect(finishes.contains { $0 != 0 && $0 != 2 })
     }
 
     @Test func alternateSceneDensityAndBackendReplacesGridAndKeepsWorldRevision() throws {

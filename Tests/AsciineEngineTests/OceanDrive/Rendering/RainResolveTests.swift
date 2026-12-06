@@ -55,18 +55,67 @@ struct RainResolveTests {
         guard buf.color == repeated.output.buf.color, buf.glyph == repeated.output.buf.glyph else {
             throw VerificationFailure("Rain changed with callback partition.")
         }
-        var reflections = 0, drops = 0
+        let rainGlyphs = [ch("|"), ch("/"), ch("\\")]
+        var reflections = 0, drops = 0, foreground = 0
         for i in dry.indices where buf.color[i] != dry[i] {
             switch buf.mat[i] {
             case OceanDriveGeometry.Finish.paving.rawValue:
                 if buf.glyph[i] == ch("=") || buf.glyph[i] == ch("-") { reflections += 1 }
             case 0:
                 if buf.glyph[i] != 0 { drops += 1 }
-            default: throw VerificationFailure("Wet resolve painted over protected geometry.")
+            case OceanDriveGeometry.Finish.neon.rawValue, OceanDriveGeometry.Finish.window.rawValue:
+                throw VerificationFailure("Wet resolve painted over an emissive surface.")
+            default:
+                guard rainGlyphs.contains(buf.glyph[i]) else {
+                    throw VerificationFailure("Expected a foreground rain stroke over geometry.")
+                }
+                foreground += 1
             }
         }
-        guard reflections > 0, drops > 0 else {
-            throw VerificationFailure("Expected reflected light and rain streaks, found \(reflections) and \(drops).")
+        guard reflections > 0, drops > 0, foreground > 0 else {
+            throw VerificationFailure(
+                "Expected reflections, background rain and foreground rain, found \(reflections), \(drops), \(foreground)."
+            )
         }
+    }
+
+    @Test func splashesAppearOnlyOnPavementInHeadlightBeams() throws {
+        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
+        let cpu = scene.makeCPU()
+        let buf = cpu.output.buf
+        func splashes() -> [Int] {
+            _ = cpu.render(measure: false, profile: nil)
+            return buf.glyph.indices.filter { buf.glyph[$0] == ch("'") }
+        }
+        #expect(splashes().isEmpty)
+        scene.advance(1)
+        scene.rainMode = .on
+        var onsetSplashes = 0
+        for _ in 1..<OceanDriveWeather.birthTicks {
+            scene.advance(1 / Float(OceanDriveWeather.hz))
+            try #require(!scene.weather.hasDrops && scene.weather.wetness == 0)
+            onsetSplashes += splashes().count
+        }
+        #expect(onsetSplashes > 0)
+        var wetSplashes = 0
+        for _ in 0..<30 {
+            scene.advance(0.1)
+            let (spots, headlightCount) = scene.vehicleSpotLights()
+            let headlights = spots.prefix(headlightCount)
+            let road = RasterRoadLighting(scene: scene, lightCount: headlights.count)
+            for i in splashes() {
+                try #require(buf.mat[i] == OceanDriveGeometry.Finish.paving.rawValue)
+                let beam = road.reflectedLight(
+                    x: i % buf.cols, y: i / buf.cols, depth: buf.depth[i], albedo: V3(repeating: 1), lamps: headlights)
+                try #require(beam.max() > 0.035)
+                wetSplashes += 1
+            }
+        }
+        #expect(wetSplashes > 0)
+        scene.advance(16)
+        scene.rainMode = .off
+        scene.advance(10)
+        #expect(scene.weather.wetness > 0)
+        #expect(splashes().isEmpty)
     }
 }

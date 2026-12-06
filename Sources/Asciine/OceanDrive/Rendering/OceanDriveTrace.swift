@@ -184,6 +184,7 @@ extension OceanDriveScene: PathTracingScene {
             bloomThreshold: OceanDriveScene.bloomThreshold,
             instanceCapacity: options.frozen ? nil : capacity, deformation: deformation,
             overlay: try oceanDriveOverlay(scene, options: options, library: library),
+            exportsSpotlightIrradiance: options.visibleRain && options.pass == .transport && emission == .transport,
             compositeStyle: options.pass == .transport ? { scene.traceCompositeStyle } : nil,
             needsHistoryReset: {
                 defer { historyClock = scene.clock }
@@ -212,6 +213,9 @@ extension OceanDriveScene: PathTracingScene {
                 let sunStrength = lerp(nightStrength, 0.75, daylight) + 0.47 * tracedDaylight
                 let sunGain: Float = options.pass == .transport ? env.daylightGain : 1
                 let windows = env.windows * (1 - 0.70 * tracedDaylight)
+                let spots =
+                    options.pass == .transport && emission == .transport
+                    ? scene.vehicleSpotLights() : (lights: [], headlightCount: 0)
                 return TraceLighting(
                     direction: norm(env.direction),
                     skyLow: env.skyBottom * skyGain + skyFill,
@@ -223,8 +227,10 @@ extension OceanDriveScene: PathTracingScene {
                     gloss: TraceGloss(
                         coverage: options.wetness ?? scene.weather.wetness, roughness: options.roughness,
                         dryRoughness: 0.52, darkening: 0.34),
-                    spotLights: options.pass == .transport && emission == .transport ? scene.vehicleSpotLights() : [],
-                    toneCompression: options.pass == .transport ? env.daylightCompression : 0)
+                    spotLights: spots.lights,
+                    toneCompression: options.pass == .transport ? env.daylightCompression : 0,
+                    exportedSpotlightCount: options.visibleRain && scene.weather.intensity > 0
+                        ? spots.headlightCount : 0)
             })
     }
 
@@ -248,15 +254,22 @@ private func oceanDriveOverlay(
     }
     return TraceOverlay(
         pipeline: try library.computePipeline("trace_ocean_overlay"),
-        active: { trafficContrast() > 0 || (options.visibleRain && scene.weather.hasDrops) },
+        active: {
+            trafficContrast() > 0 || (options.visibleRain && (scene.weather.hasDrops || scene.weather.intensity > 0))
+        },
         bind: { encoder in
             var rain = OceanDriveMetalRain(scene, visible: options.visibleRain)
             var values = SIMD4(rain.grid.x, rain.grid.y, rain.grid.z, rain.count)
             let toneMapped = options.pass == .transport && scene.environment.daylight > 0
-            var traffic = SIMD4(OceanDriveGeometry.firstCarOwner, trafficContrast().bitPattern, toneMapped ? 1 : 0, 0)
+            let splashExposure = 0.8 / scene.environment.daylightGain
+            var traffic = SIMD4(
+                OceanDriveGeometry.firstCarOwner, trafficContrast().bitPattern, toneMapped ? 1 : 0,
+                splashExposure.bitPattern)
+            var splash = rain.splash
             encoder.setBytes(&values, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
             encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 1)
             encoder.setBytes(&traffic, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 2)
+            encoder.setBytes(&splash, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 3)
         })
 }
 
