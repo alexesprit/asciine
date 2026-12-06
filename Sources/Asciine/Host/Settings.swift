@@ -160,6 +160,7 @@ enum Settings {
 final class SettingsSheet: NSObject {
     let window: NSWindow
     private let content: NSView
+    private let preview: AsciineView?
     private var panel: NSPanel?
     private var watch: Timer?
     private let spanBox = NSButton(checkboxWithTitle: "Span displays", target: nil, action: nil)
@@ -175,11 +176,13 @@ final class SettingsSheet: NSObject {
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 340, height: 410)
+        let contentRect = NSRect(x: 0, y: 0, width: 805, height: 440)
+        let previewRect = NSRect(x: 0, y: 0, width: 520, height: 400)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled], backing: .buffered, defer: true)
         content = NSView(frame: contentRect)
+        preview = AsciineView(optionsPreviewFrame: previewRect)
         super.init()
         window.title = "Asciine"
         window.isReleasedWhenClosed = false
@@ -249,13 +252,26 @@ final class SettingsSheet: NSObject {
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             doneRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -44),
         ])
+        if let preview {
+            preview.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(preview)
+            NSLayoutConstraint.activate([
+                preview.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+                preview.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+                preview.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+                preview.widthAnchor.constraint(equalToConstant: previewRect.width),
+                stack.leadingAnchor.constraint(equalTo: preview.trailingAnchor),
+            ])
+        } else {
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor).isActive = true
+        }
         window.contentView = content
+        observePreviewVisibility(in: window)
         load()
     }
 
@@ -301,6 +317,7 @@ final class SettingsSheet: NSObject {
         }
         Settings.frameLimit = FrameLimit(rawValue: frameLimitPopup.selectedTag()) ?? .fps30
         load()
+        if let preview, preview.isAnimating { preview.reloadOptions() }
         onChange?()
     }
 
@@ -309,7 +326,10 @@ final class SettingsSheet: NSObject {
         closePanel()
         window.contentView = content
         load()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.detachIfNotShown() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.detachIfNotShown()
+            self?.updatePreviewVisibility()
+        }
         return window
     }
 
@@ -337,8 +357,9 @@ final class SettingsSheet: NSObject {
         p.setFrameOrigin(SettingsSheet.origin(for: p.frame.size))
         // the main window of System Settings and its Screen Saver sheet
         let under = SettingsSheet.settingsWindows().map(\.id)
-        p.orderFrontRegardless()
         panel = p
+        observePreviewVisibility(in: p)
+        p.orderFrontRegardless()
         // nothing tells the host that the sheet under the panel has been closed
         watch = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             let now = Set(SettingsSheet.settingsWindows().map(\.id))
@@ -375,11 +396,40 @@ final class SettingsSheet: NSObject {
     func closePanel() {
         watch?.invalidate()
         watch = nil
-        panel?.close()
-        panel = nil
+        if let panel {
+            self.panel = nil
+            stopPreview()
+            NotificationCenter.default.removeObserver(
+                self, name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+            panel.close()
+        }
+    }
+
+    private func observePreviewVisibility(in window: NSWindow) {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(previewVisibilityChanged), name: NSWindow.didChangeOcclusionStateNotification,
+            object: window)
+    }
+
+    @objc private func previewVisibilityChanged(_: Notification) {
+        updatePreviewVisibility()
+    }
+
+    private func updatePreviewVisibility() {
+        guard let preview, let host = preview.window else { return }
+        if host.isVisible && host.occlusionState.contains(.visible) {
+            if !preview.isAnimating { preview.startAnimation() }
+        } else {
+            stopPreview()
+        }
+    }
+
+    private func stopPreview() {
+        if let preview, preview.isAnimating { preview.stopAnimation() }
     }
 
     @objc private func close() {
+        stopPreview()
         if panel != nil {
             closePanel()
         } else if let parent = window.sheetParent {

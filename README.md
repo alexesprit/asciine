@@ -14,7 +14,7 @@ make run         # preview in a window
 make install     # installs into ~/Library/Screen Savers/
 ```
 
-Choose **Asciine** in System Settings → Screen Saver. Open Options to choose the scene, rendering backend, ASCII density, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
+Choose **Asciine** in System Settings → Screen Saver. Open Options to see a live preview while choosing the scene, rendering backend, ASCII density, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
 
 ## Terminal controls
 

@@ -47,6 +47,66 @@ checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
 print("CPU stop and same-size restart passed for full-size and thumbnail views.")
 
+private func checkOptionsPreview() {
+    NSApp.setActivationPolicy(.accessory)
+    Settings.scene = .aquarium
+    Settings.backend = .cpu
+    Settings.denser = false
+    let sheet = SettingsSheet()
+    let window = sheet.prepare()
+    guard let content = window.contentView, let preview = content.subviews.compactMap({ $0 as? AsciineView }).first,
+        let controls = content.subviews.compactMap({ $0 as? NSStackView }).first
+    else { fail("Options preview or controls missing") }
+
+    let parent = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 830, height: 530), styleMask: [.titled], backing: .buffered, defer: false
+    )
+    parent.isReleasedWhenClosed = false
+    DispatchQueue.main.async {
+        parent.center()
+        parent.makeKeyAndOrderFront(nil)
+        parent.beginSheet(window)
+        let deadline = Date(timeIntervalSinceNow: 4)
+        var expectedPitch: Int?
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+            guard Date() < deadline else { fail("Options preview failed to draw or update density") }
+            if let expectedPitch {
+                guard preview.renderer?.metrics.cellW == expectedPitch else { return }
+                timer.invalidate()
+                parent.endSheet(window)
+                window.orderOut(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    guard !preview.isAnimating else { fail("Hidden Options kept the preview running") }
+                    parent.close()
+                    NSApp.stop(nil)
+                    if let wake = NSEvent.otherEvent(
+                        with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)
+                    {
+                        NSApp.postEvent(wake, atStart: false)
+                    }
+                }
+            } else if preview.framesDrawn > 0 {
+                guard let before = preview.renderer?.metrics.cellW,
+                    let density = controls.arrangedSubviews.compactMap({ $0 as? NSStackView })
+                        .flatMap(\.arrangedSubviews).compactMap({ $0 as? NSPopUpButton })
+                        .first(where: { $0.itemTitles == ["Normal", "Denser"] }),
+                    let action = density.action
+                else { fail("Missing Options preview renderer or density control") }
+                expectedPitch = (before + 1) / 2
+                density.selectItem(at: 1)
+                NSApp.sendAction(action, to: density.target, from: density)
+            }
+        }
+    }
+    withExtendedLifetime(sheet) { NSApp.run() }
+    NSApp.setActivationPolicy(.prohibited)
+    Settings.denser = false
+}
+
+checkOptionsPreview()
+print("Options preview started, applied density live and stopped when hidden.")
+
 private func checkSharedLifetime() {
     let layout = "Tests/layouts/horizontal.json"
     func start(_ id: String) -> AsciineView {

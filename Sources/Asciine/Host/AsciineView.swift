@@ -60,6 +60,7 @@ public final class AsciineView: ScreenSaverView {
     private var frameLimit = FrameLimit.fps30
     private var unlimitedFramePending = false
     private var sheet: SettingsSheet?
+    private var isOptionsPreview = false
     private static let live = NSHashTable<AsciineView>.weakObjects()
     private var startedAt: CFTimeInterval = 0
     private var dismissedAt: CFTimeInterval?
@@ -324,6 +325,12 @@ public final class AsciineView: ScreenSaverView {
         setUp()
     }
 
+    init?(optionsPreviewFrame frame: NSRect) {
+        isOptionsPreview = true
+        super.init(frame: frame, isPreview: true)
+        setUp()
+    }
+
     deinit {
         Self.processPerformance.setEnabled(false, for: profileID)
         DistributedNotificationCenter.default().removeObserver(self)
@@ -385,7 +392,7 @@ public final class AsciineView: ScreenSaverView {
         loadBenchmarkReefs()
         #endif
         denser = Settings.denser
-        nativeActivation = isRealScreenSaver
+        nativeActivation = !isOptionsPreview && isRealScreenSaver
         applySceneSettings()
         super.startAnimation()
     }
@@ -414,6 +421,7 @@ public final class AsciineView: ScreenSaverView {
         stopped = true
         super.stopAnimation()
         log.info("stop \(Int(self.bounds.width))x\(Int(self.bounds.height))")
+        if isOptionsPreview { showPerformance = false }
         sheet?.closePanel()
         hudOverlay.layer.isHidden = true
         if !isThumbnail || session != nil { discardScene() }
@@ -437,7 +445,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     @objc private func saverWillStop(_: Notification) {
-        guard !isThumbnail else { return }
+        guard !isOptionsPreview, !isThumbnail else { return }
         discardScene()
         log.info("willstop: leaving")
         stopped = true
@@ -491,7 +499,7 @@ public final class AsciineView: ScreenSaverView {
     /// The host can outlive the saver and keep asking for frames (seen: 20 hours).
     private func watchForDismissal() {
         let now = CACurrentMediaTime()
-        guard !isThumbnail, now - lastWatch >= 1 else { return }
+        guard !isOptionsPreview, !isThumbnail, now - lastWatch >= 1 else { return }
         lastWatch = now
         if spanning && Self.isLegacyHost { nativeActivation = isRealScreenSaver }
         if mayBeSeen {
@@ -805,20 +813,21 @@ public final class AsciineView: ScreenSaverView {
         let s = sheet ?? SettingsSheet()
         sheet = s
         log.info("options sheet")
-        s.onChange = { [weak self] in
-            guard let self = self else { return }
-            self.showHUD = Settings.hud
-            if self.showPerformance != Settings.showPerformance || self.denser != Settings.denser
-                || self.renderer?.backend != Settings.backend
-            {
-                self.showPerformance = Settings.showPerformance
-                self.performance = PerformanceSample()
-            }
-            self.applySceneSettings()
-            self.denser = Settings.denser
-            self.updateFrameLimit(Settings.frameLimit)
-        }
+        s.onChange = { [weak self] in self?.reloadOptions() }
         return s.prepare()
+    }
+
+    func reloadOptions() {
+        showHUD = Settings.hud
+        if showPerformance != Settings.showPerformance || denser != Settings.denser
+            || renderer?.backend != Settings.backend
+        {
+            showPerformance = Settings.showPerformance
+            performance = PerformanceSample()
+        }
+        applySceneSettings()
+        denser = Settings.denser
+        updateFrameLimit(Settings.frameLimit)
     }
 
     private func updateFrameLimit(_ limit: FrameLimit) {
