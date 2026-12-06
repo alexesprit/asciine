@@ -27,3 +27,29 @@ struct SceneTimeTests {
         }
     }
 }
+
+extension SceneTimeTests {
+    @Test func sharedLiveDeliveryDiscardsBacklogAndOfflineSeekRemainsExact() throws {
+        var delivery = ScheduledTicks()
+        let stepped = SteppedWorld()
+        let gap = delivery.consume(21_600)
+        stepped.advanceLive(by: try #require(gap))
+        #expect(stepped.tick == 6)
+        #expect(delivery.consume(21_600) == nil)
+        #expect(delivery.consume(21_599) == nil)
+        let next = delivery.consume(21_601)
+        stepped.advanceLive(by: try #require(next))
+        #expect(stepped.tick == 7)
+        stepped.seek(to: 21_602)
+        #expect(stepped.tick == 21_602)
+    }
+}
+
+private final class SteppedWorld: SharedWorld {
+    private(set) var tick = 0
+
+    func seek(to tick: Int) { self.tick = tick }
+    func makeView(display _: DisplayRegion, metrics _: GridMetrics) -> RenderScene {
+        fatalError("Scheduled tick fixture has no display")
+    }
+}

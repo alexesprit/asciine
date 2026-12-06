@@ -4,6 +4,8 @@ import simd
 /// Per-view framing and rendering state.
 final class ReefScene {
     let world: ReefWorld
+    let style = ASCIICompositeStyle(
+        top: V3(0.016, 0.026, 0.050), bottom: V3(0.004, 0.006, 0.012), glowStrength: 0.34)
     let cols: Int
     let rows: Int
     private(set) var cam = Camera()
@@ -56,7 +58,6 @@ extension ReefScene: IndependentScene, CPUScene, GPUScene {
     var cpuBackend: CPUScene? { self }
     var gpuBackend: GPUScene? { self }
     var time: Float { world.time }
-    var style: ASCIICompositeStyle { world.palette.composite }
     var debugDescription: String {
         let f = world.fish
         return String(

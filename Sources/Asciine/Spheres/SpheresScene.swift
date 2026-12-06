@@ -3,17 +3,6 @@ import Foundation
 import simd
 
 class SpheresScene {
-    struct Ball {
-        let center: V3
-        let radius: Float
-        let color: V3
-    }
-
-    static let balls = [
-        Ball(center: V3(-1.55, 0.8, -0.4), radius: 0.8, color: rgb(241, 119, 77)),
-        Ball(center: V3(0.45, 1.1, -1.2), radius: 1.1, color: rgb(79, 165, 232)),
-        Ball(center: V3(1.65, 0.48, 0.85), radius: 0.48, color: rgb(228, 194, 83)),
-    ]
     static let groundColor = rgb(104, 111, 126)
     static let light = norm(V3(-0.55, 0.8, 0.45))
     let cols, rows: Int
@@ -36,7 +25,7 @@ class SpheresScene {
 
     func center(at index: Int) -> V3 {
         if let world { return world.centers[index] }
-        let ball = Self.balls[index]
+        let ball = SphereBall.defaults[index]
         return ball.center + V3(0.22 * sin(0.27 * time + ball.center.x), 0, 0)
     }
 }

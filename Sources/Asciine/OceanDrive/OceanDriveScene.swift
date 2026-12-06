@@ -9,6 +9,7 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
     let geometry: OceanDriveGeometry
     private(set) var traffic: OceanDriveTraffic
     private(set) var weather: OceanDriveWeather
+    private let trafficEnabled: Bool
     private let seed: UInt64
     var rainMode: RainMode {
         get { weather.mode }
@@ -59,6 +60,7 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
         self.rows = rows
         cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
         let enabled = traffic != nil || trafficEnabled
+        self.trafficEnabled = enabled
         geometry = OceanDriveGeometry(seed: seed, traffic: enabled)
         self.traffic =
             traffic
@@ -77,6 +79,7 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
         geometry = street.geometry
         weather = street.weather
         traffic = street.traffic
+        trafficEnabled = street.trafficEnabled
         seconds = street.seconds
         now = street.now
         clock = street.clock
@@ -111,7 +114,7 @@ final class OceanDriveScene: IndependentScene, GPUScene, CPUScene {
         seconds += Double(dt)
         weather.advance(to: Int((seconds * Double(OceanDriveWeather.hz)).rounded()))
         if clock == .cycle || (clock == .local && Int(previous) != Int(seconds)) { updateEnvironment() }
-        if !geometry.carMeshes.isEmpty { traffic.advance(to: Int(seconds * Double(OceanDriveTraffic.hz))) }
+        if trafficEnabled { traffic.advance(to: Int(seconds * Double(OceanDriveTraffic.hz))) }
     }
     func makeCPU() -> SceneCPU { OceanDriveCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> SceneGPU {

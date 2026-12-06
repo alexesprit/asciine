@@ -9,7 +9,7 @@ final class SpheresWorld: SharedWorld {
     private var offset = SIMD2<Float>.zero
     private var initialOffset = SIMD2<Float>.zero
     private var layout: DisplayLayout
-    private(set) var centers = SpheresScene.balls.map(\.center)
+    private(set) var centers = SphereBall.defaults.map(\.center)
     private(set) var tick = 0
 
     init(layout: DisplayLayout) {
@@ -48,7 +48,7 @@ final class SpheresWorld: SharedWorld {
         let time = Float(tick) / 60
         let forward = norm(V3(0, -1.7, -6.5))
         let up = simd_cross(V3(1, 0, 0), forward)
-        for (index, ball) in SpheresScene.balls.enumerated() {
+        for (index, ball) in SphereBall.defaults.enumerated() {
             let phase = ball.center.x
             let base = ball.center + V3(7 * sin(time * 0.42 + phase), 4 * sin(time * 0.31 + phase), 0)
             centers[index] = base + (V3(offset.x, 0, 0) + up * offset.y) / Self.pointsPerUnit

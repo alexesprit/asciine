@@ -93,23 +93,18 @@ final class SceneRenderer {
     @discardableResult
     func layout(pixels: CGSize, scale: CGFloat, denser: Bool = false) -> Bool {
         guard Self.supports(pixels: pixels) else { return false }
-        let s = max(scale, 1)
-        let wPt = pixels.width / s, hPt = pixels.height / s
-        // at least ~110 columns and ~60 rows, whichever asks for smaller cells
-        let cwPt = min(wPt / 110, hPt / 60 / 2)
-        let normalWidth = max(Int((cwPt * s).rounded()), 4)
-        let cw = denser ? (normalWidth + 1) / 2 : normalWidth
+        let cw = GridMetrics.cellWidth(pixels: pixels, scale: scale, denser: denser)
         if pixels == targetSize && cw == cellW && presenter.atlas != nil { return false }
+        let grid = GridMetrics(pixels: pixels, cellWidth: cw)
         targetSize = pixels
-        let ch = cw * 2
         let changed = cw != cellW || presenter.atlas == nil
         cellW = cw
-        cellH = ch
-        cols = Int((pixels.width / CGFloat(cw)).rounded(.up))
-        rows = Int((pixels.height / CGFloat(ch)).rounded(.up))
-        originX = Float((pixels.width - CGFloat(cols * cw)) / 2).rounded()
-        originY = Float((pixels.height - CGFloat(rows * ch)) / 2).rounded()
-        if changed { presenter.resizeAtlas(cw: cw, ch: ch) }
+        cellH = grid.cellH
+        cols = grid.cols
+        rows = grid.rows
+        originX = grid.originX
+        originY = grid.originY
+        if changed { presenter.resizeAtlas(cw: cw, ch: cellH) }
 
         cpu = nil
         cellTex = nil

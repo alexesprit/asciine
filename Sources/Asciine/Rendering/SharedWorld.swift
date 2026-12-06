@@ -15,11 +15,22 @@ extension SharedWorld {
     func updateLayout(_: DisplayLayout) {}
 }
 
+struct ScheduledTicks {
+    private var lastTick = 0
+
+    mutating func consume(_ tick: Int) -> Int? {
+        guard tick > lastTick else { return nil }
+        let elapsed = tick - lastTick
+        lastTick = tick
+        return elapsed
+    }
+}
+
 /// The standalone capture driver supplies ticks directly. A live session samples
 /// a monotonic epoch independently of display callbacks and skipped timer fires.
 final class LiveWorld {
     let world: SharedWorld
-    private var lastScheduledTick = 0
+    private var ticks = ScheduledTicks()
     private var timer: Timer?
 
     init(_ world: SharedWorld) {
@@ -33,10 +44,8 @@ final class LiveWorld {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    func update(scheduledTick: Int) {
-        guard scheduledTick > lastScheduledTick else { return }
-        world.advanceLive(by: scheduledTick - lastScheduledTick)
-        lastScheduledTick = scheduledTick
+    private func update(scheduledTick: Int) {
+        if let elapsed = ticks.consume(scheduledTick) { world.advanceLive(by: elapsed) }
     }
 
     deinit { timer?.invalidate() }
@@ -46,6 +55,28 @@ struct GridMetrics {
     let cols, rows, cellW, cellH: Int
     let originX, originY: Float
     let targetSize: CGSize
+}
+
+extension GridMetrics {
+    static func cellWidth(pixels: CGSize, scale: CGFloat, denser: Bool) -> Int {
+        let s = max(scale, 1)
+        let wPt = pixels.width / s, hPt = pixels.height / s
+        // at least ~110 columns and ~60 rows, whichever asks for smaller cells
+        let cwPt = min(wPt / 110, hPt / 60 / 2)
+        let normalWidth = max(Int((cwPt * s).rounded()), 4)
+        return denser ? (normalWidth + 1) / 2 : normalWidth
+    }
+
+    init(pixels: CGSize, cellWidth: Int) {
+        let cellHeight = cellWidth * 2
+        let cols = Int((pixels.width / CGFloat(cellWidth)).rounded(.up))
+        let rows = Int((pixels.height / CGFloat(cellHeight)).rounded(.up))
+        self.init(
+            cols: cols, rows: rows, cellW: cellWidth, cellH: cellHeight,
+            originX: Float((pixels.width - CGFloat(cols * cellWidth)) / 2).rounded(),
+            originY: Float((pixels.height - CGFloat(rows * cellHeight)) / 2).rounded(),
+            targetSize: pixels)
+    }
 }
 
 extension DisplayRegion {

@@ -42,7 +42,7 @@ struct SphereDraws {
             mesh.draw(on: encoder)
         }
         draw(geometry.ground, center: .zero, radius: 1, color: SpheresScene.groundColor, id: 1)
-        for (index, ball) in SpheresScene.balls.enumerated() {
+        for (index, ball) in SphereBall.defaults.enumerated() {
             draw(
                 geometry.sphere, center: scene.center(at: index), radius: ball.radius, color: ball.color, id: index + 2)
         }

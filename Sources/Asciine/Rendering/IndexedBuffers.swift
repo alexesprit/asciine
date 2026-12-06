@@ -36,17 +36,3 @@ extension MTLRenderCommandEncoder {
             indexBufferOffset: range.lowerBound * MemoryLayout<UInt32>.stride)
     }
 }
-
-func gridProjection(_ cam: Camera, cols: Int, rows: Int) -> simd_float4x4 {
-    func row(_ direction: V3) -> SIMD4<Float> {
-        SIMD4(direction, -simd_dot(direction, cam.pos))
-    }
-    let x = row(cam.right * (2 * cam.focal * cam.aspect / Float(cols)))
-    let y = row(cam.up * (2 * cam.focal / Float(rows)))
-    let depth = row(cam.fwd)
-    let w = cam.orthographic ? SIMD4<Float>(0, 0, 0, 1) : depth
-    // The raster vertex function maps forward distance to the grid depth range.
-    return simd_float4x4(rows: [
-        x + w * (2 * cam.cx / Float(cols) - 1), y + w * (1 - 2 * cam.cy / Float(rows)), depth, w,
-    ])
-}

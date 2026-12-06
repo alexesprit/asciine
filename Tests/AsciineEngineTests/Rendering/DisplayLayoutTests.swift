@@ -19,3 +19,27 @@ struct DisplayLayoutTests {
         #expect(lens.aspect == 2)
     }
 }
+
+extension DisplayLayoutTests {
+    @Test(arguments: [0.75, 1, 1.5, 2]) func gridRoundsOddWidthsAndPadsTheOrigin(scale: CGFloat) {
+        let size = CGSize(width: 1133, height: 863)
+        let normal = GridMetrics(
+            pixels: size, cellWidth: GridMetrics.cellWidth(pixels: size, scale: scale, denser: false))
+        let dense = GridMetrics(
+            pixels: size, cellWidth: GridMetrics.cellWidth(pixels: size, scale: scale, denser: true))
+        #expect([normal.cols, normal.rows, normal.cellW, normal.cellH] == ([162, 62, 7, 14] as [Int]))
+        #expect([normal.originX, normal.originY] == ([-1, -3] as [Float]))
+        #expect([dense.cols, dense.rows, dense.cellW, dense.cellH] == ([284, 108, 4, 8] as [Int]))
+        #expect([dense.originX, dense.originY] == ([-2, -1] as [Float]))
+    }
+
+    @Test func eitherAxisBelowSixteenIsUnsupported() {
+        #expect(!SceneRenderer.supports(pixels: CGSize(width: 15, height: 900)))
+        #expect(!SceneRenderer.supports(pixels: CGSize(width: 900, height: 15)))
+        let size = CGSize(width: 16, height: 16)
+        #expect(SceneRenderer.supports(pixels: size))
+        let grid = GridMetrics(pixels: size, cellWidth: GridMetrics.cellWidth(pixels: size, scale: 2, denser: false))
+        #expect([grid.cols, grid.rows, grid.cellW, grid.cellH] == ([4, 2, 4, 8] as [Int]))
+        #expect(grid.originX == 0 && grid.originY == 0)
+    }
+}

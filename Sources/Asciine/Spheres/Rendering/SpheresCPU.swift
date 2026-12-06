@@ -32,7 +32,7 @@ final class SpheresCPU: SceneCPU {
         let buf = output.buf
         buf.clear()
         draw(.ground, center: .zero, radius: 1, color: SpheresScene.groundColor, id: 1)
-        for (i, ball) in SpheresScene.balls.enumerated() {
+        for (i, ball) in SphereBall.defaults.enumerated() {
             draw(.sphere, center: scene.center(at: i), radius: ball.radius, color: ball.color, id: UInt16(i + 2))
         }
         let resolveStart = measure ? CACurrentMediaTime() : 0

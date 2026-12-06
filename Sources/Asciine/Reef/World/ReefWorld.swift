@@ -4,8 +4,6 @@ import simd
 final class ReefWorld {
     private(set) var time: Float = 0
     struct Palette {
-        let composite = ASCIICompositeStyle(
-            top: V3(0.016, 0.026, 0.050), bottom: V3(0.004, 0.006, 0.012), glowStrength: 0.34)
         let light = V3(0.30, 0.37, 0.52)
         let sand = V3(0.56, 0.58, 0.68)
         let coral = rgb(226, 62, 84)
