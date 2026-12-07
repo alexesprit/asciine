@@ -268,13 +268,16 @@ build/asciine-render: swiftpm-refresh Package.swift Makefile | $(TOOL_SHADERS) $
 		fi
 
 export FPS_REFERENCE
-.PHONY: raytrace check-raytrace check-raytrace-host
+.PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools
 raytrace: build/asciine-render build/asciine-host build/Shaders/PathTrace.metallib build/Shaders/OceanDriveTrace.metallib
 
 check-raytrace-host: $(SAVER) build/asciine-host build/asciine-lifecycle-check
 	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))" --path-tracing
 
-check-raytrace: raytrace
+check-temporal-tools:
+	python3 -B Tests/cli/temporal_tools.py
+
+check-raytrace: raytrace check-temporal-tools
 	build/asciine-render raytrace --check
 	build/asciine-render raytrace --check-preview
 	python3 Tests/cli/raytrace_capture.py

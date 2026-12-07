@@ -6,7 +6,11 @@ constant uint mode [[function_constant(0)]];
 constant bool progressive [[function_constant(1)]];
 constant bool pathTracing = mode == 4;
 constant bool reflectionHistory [[function_constant(6)]];
-
+constant bool usesTemporal [[function_constant(7)]];
+constant bool freshOnly [[function_constant(8)]];
+constant bool temporalDiagnostics [[function_constant(9)]];
+constant uint deformingVertexBase [[function_constant(10)]];
+constant bool hasDeformationHistory = deformingVertexBase != 0xffffffffu;
 
 struct Sampling {
     uint samples, bounces, seed, firstSample, history;
@@ -34,6 +38,9 @@ struct Hit {
     float diffuse;
     bool sampledEmitter;
 };
+
+struct DeformingHit { uint primitive; float u, v; };
+static_assert(sizeof(DeformingHit) == 12, "Match the host deforming input stride");
 
 struct Material {
     float3 pigment;
@@ -71,7 +78,8 @@ struct Meshes {
     const device SpotLight *spots;
 };
 
-static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light) {
+static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light,
+                   thread DeformingHit *correspondence = nullptr) {
     intersector<triangle_data, instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     auto hit = query.intersect(r, scene, 0xff);
@@ -82,6 +90,7 @@ static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, 
     const device uint *indices = meshes.indices + instance.offsets.y + hit.primitive_id * 3;
     Vertex a = vertices[indices[0]], b = vertices[indices[1]], c = vertices[indices[2]];
     float2 uv = hit.triangle_barycentric_coord;
+    if (hasDeformationHistory && correspondence) *correspondence = {hit.primitive_id, uv.x, uv.y};
     float3 weights = float3(1.0f - uv.x - uv.y, uv);
     float3 normal = normalize(instance.normal * (a.normal * weights.x + b.normal * weights.y + c.normal * weights.z));
     float3 geometric = normalize(instance.normal * cross(b.position - a.position, c.position - a.position));
@@ -314,6 +323,15 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
     return total;
 }
 
+struct TemporalFrame {
+    float4 directAndBlocker;
+    float4 stochasticAndMoment;
+    // A zero forward depth indicates that no paths were traced.
+    float4 surface;
+};
+static_assert(sizeof(TemporalFrame) == 48, "Match the host temporal input stride");
+constant float3 temporalLuma = float3(0.2126f, 0.7152f, 0.0722f);
+
 kernel void path_trace_v2(
     instance_acceleration_structure scene [[buffer(0)]],
     const device Vertex *vertices [[buffer(1)]], const device uint *indices [[buffer(2)]],
@@ -324,6 +342,8 @@ kernel void path_trace_v2(
     device float4 *accumulation [[buffer(9), function_constant(progressive)]],
     const device AreaLight *lights [[buffer(10)]],
     const device SpotLight *spots [[buffer(11)]],
+    device TemporalFrame *temporalFrames [[buffer(12), function_constant(usesTemporal)]],
+    device DeformingHit *deformingHits [[buffer(13), function_constant(hasDeformationHistory)]],
     texture2d<float, access::write> attributes [[texture(0)]],
     texture2d<uint, access::write> tags [[texture(1)]],
     texture2d<float, access::write> diagnostics [[texture(2)]],
@@ -345,23 +365,33 @@ kernel void path_trace_v2(
     primary.max_distance = cam.forwardAndFar.w / forward;
 
     Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots};
-    Hit hit = surface(primary, scene, meshes, lighting.direction);
+    DeformingHit correspondence;
+    Hit hit = surface(primary, scene, meshes, lighting.direction, &correspondence);
     uint occluder = 0, reflectionObject = 0;
     bool shadowRay = false, reflectionShadow = false;
     uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
     float4 value = float4(0.0f), indirectLight = float4(0.0f);
+    uint cell = p.x + p.y * attributes.get_width();
+    TemporalFrame frame = {};
     float3 exportedIrradiance = 0.0f;
     if (pathTracing && hit.tag && dot(hit.geometricNormal, primary.direction) < 0.0f) {
+        if (hasDeformationHistory && instances[hit.slot].offsets.x == deformingVertexBase)
+            deformingHits[cell] = correspondence;
         float3 pigment = meshes.materials[hit.material].pigment;
-        uint cell = p.x + p.y * attributes.get_width();
         float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows,
                                 lighting.exportedSpotlightCount, exportedIrradiance);
         sun += emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
         float3 total = float3(0.0f);
+        float secondMoment = 0.0f;
         for (uint sample = 0; sample < sampling.samples; ++sample) {
             uint rng = hash(cell ^ hash(sampling.seed) ^ hash(sampling.firstSample + sample));
-            total += indirect(hit, primary, scene, meshes, lighting, sampling.bounces,
-                              rng, pathCount, pathShadows);
+            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, sampling.bounces,
+                                          rng, pathCount, pathShadows);
+            total += sampleValue;
+            if (usesTemporal) {
+                float luma = dot(sampleValue, temporalLuma);
+                secondMoment += luma * luma;
+            }
         }
         uint count = sampling.samples;
         if (progressive) {
@@ -370,6 +400,10 @@ kernel void path_trace_v2(
             count += sampling.history;
         }
         float3 indirect = total / float(count);
+        if (usesTemporal) {
+            frame = {float4(sun, as_type<float>(occluder)), float4(indirect, secondMoment / float(count)),
+                     float4(hit.geometricNormal, hit.distance * forward)};
+        }
         value = resolveInput(sun + indirect, pigment);
         indirectLight = float4(indirect, 0.0f);
     } else if (!pathTracing && hit.tag) {
@@ -394,6 +428,7 @@ kernel void path_trace_v2(
             value = resolveInput(mix(pigment * illumination, reflected, specular), pigment);
         }
     }
+    if (usesTemporal) temporalFrames[cell] = frame;
     if (reflectionHistory) {
         uint reflected = 0;
         if (hit.tag && meshes.materials[hit.material].variableGloss && lighting.glossCoverage > 0.0f) {
@@ -410,10 +445,10 @@ kernel void path_trace_v2(
     }
     uint tag = hit.tag;
     materialSlots.write((hit.slot << 16) | hit.material, p);
-    attributes.write(value, p);
+    if (!usesTemporal) attributes.write(value, p);
     tags.write(tag, p);
     if (!is_null_texture(spotlightIrradiance)) spotlightIrradiance.write(float4(exportedIrradiance, 0.0f), p);
-    if (!is_null_texture(scatter)) scatter.write(indirectLight, p);
+    if (!usesTemporal && !is_null_texture(scatter)) scatter.write(indirectLight, p);
     if (!is_null_texture(effects)) {
         float4 info = pathTracing
             ? float4(float(occluder), float(primaryShadows), float(pathCount), float(pathShadows))
@@ -423,16 +458,220 @@ kernel void path_trace_v2(
     if (!is_null_texture(diagnostics)) diagnostics.write(float4(hit.normal, hit.distance * forward), p);
 }
 
+enum TemporalEvent : uint {
+    accepted = 0, reset = 1, cameraCut = 2, globalLight = 3, offscreen = 4,
+    identityChanged = 5, depthChanged = 6, normalChanged = 7, directChanged = 8,
+    shadowChanged = 9, noSurface = 11
+};
+
+struct TemporalMotion {
+    float4x4 priorPoint;
+    float3x3 priorNormal;
+};
+static_assert(sizeof(TemporalMotion) == 112, "Match the host motion stride");
+
+struct TemporalHistory {
+    float4 radianceAndQ;
+    float4 surface;
+    uint4 identity;
+    float4 directAndBlocker;
+    // Sample mass, age in frames, and second luminance moment.
+    packed_float3 moments;
+    uint primitive;
+};
+static_assert(sizeof(TemporalHistory) == 80, "Match the host temporal history stride");
+
+static float3 surfacePoint(uint2 p, float depth, constant CameraRay &camera) {
+    float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
+    return camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz
+        + displacement * (camera.firstCell.w != 0.0f ? 1.0f : depth);
+}
+
+static uint nearestHistory(const device TemporalHistory *history, float4 clip, float3 normal,
+                           uint4 identity, uint primitive, uint2 size, constant CameraRay &camera,
+                           thread TemporalHistory &prior) {
+    if (!all(isfinite(clip)) || clip.w <= 0.0f || clip.z < camera.positionAndNear.w
+        || clip.z > camera.forwardAndFar.w) return offscreen;
+    float2 pixel = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(size);
+    if (any(pixel < 0.0f) || any(pixel >= float2(size))) return offscreen;
+    float n2 = dot(normal, normal);
+    if (!isfinite(n2) || n2 <= 0.0f) return normalChanged;
+    normal *= rsqrt(n2);
+
+    int2 corner = int2(floor(pixel - 0.5f));
+    float best = 0.64f;
+    uint reason = noSurface;
+    for (uint tap = 0; tap < 4; ++tap) {
+        int2 q = corner + int2(tap & 1u, tap >> 1);
+        if (any(q < 0) || any(q >= int2(size))) continue;
+        float2 delta = float2(q) + 0.5f - pixel;
+        float distance2 = dot(delta, delta);
+        if (distance2 > best) continue;
+        TemporalHistory candidate = history[uint(q.x) + uint(q.y) * size.x];
+        if (candidate.moments.x == 0.0f) continue;
+        if (any(candidate.identity != identity) || (hasDeformationHistory && candidate.primitive != primitive)) {
+            if (reason == noSurface) reason = identityChanged;
+            continue;
+        }
+        if (abs(candidate.surface.w - clip.z) > max(0.06f, 0.02f * clip.z)) {
+            if (reason != accepted) reason = depthChanged;
+            continue;
+        }
+        if (dot(candidate.surface.xyz, normal) < 0.985f) {
+            if (reason != accepted) reason = normalChanged;
+            continue;
+        }
+        prior = candidate;
+        best = distance2;
+        reason = accepted;
+    }
+    return reason;
+}
+
+static bool previousDeformedSurface(DeformingHit hit, Geometry instance, TemporalMotion transform,
+                                    const device Vertex *previous, const device Vertex *current,
+                                    const device uint *indices, float3 normal, float4 priorEye,
+                                    thread float3 &point, thread float3 &geometric) {
+    indices += instance.offsets.y + hit.primitive * 3;
+    current += instance.offsets.x;
+    uint a = indices[0], b = indices[1], c = indices[2];
+    float3 weights(1.0f - hit.u - hit.v, hit.u, hit.v);
+    Vertex pa = previous[a], pb = previous[b], pc = previous[c];
+    float3 local = pa.position * weights.x + pb.position * weights.y + pc.position * weights.z;
+    point = (transform.priorPoint * float4(local, 1.0f)).xyz;
+    float3 currentGeometric = instance.normal * cross(current[b].position - current[a].position,
+                                                      current[c].position - current[a].position);
+    float side = dot(currentGeometric, normal);
+    if (!isfinite(side) || side == 0.0f) return false;
+    geometric = transform.priorNormal * cross(pb.position - pa.position, pc.position - pa.position);
+    if (side < 0.0f) geometric = -geometric;
+    float3 priorRay = priorEye.w != 0.0f ? priorEye.xyz : point - priorEye.xyz;
+    // The corresponding triangle must have shown the same side in the previous view.
+    if (!(dot(geometric, priorRay) < 0.0f)) return false;
+
+    // Compare authored normals in one instance pose to isolate deformation from rigid motion.
+    float3 priorShading = instance.normal * (pa.normal * weights.x + pb.normal * weights.y + pc.normal * weights.z);
+    float3 currentShading = instance.normal * (current[a].normal * weights.x + current[b].normal * weights.y
+                                               + current[c].normal * weights.z);
+    float shadingAgreement = dot(normalize(priorShading), normalize(currentShading));
+    return isfinite(shadingAgreement) && shadingAgreement >= 0.94f;
+}
+
+kernel void path_temporal_v2(
+    const device TemporalFrame *frames [[buffer(0)]],
+    const device TemporalHistory *previous [[buffer(1)]],
+    device TemporalHistory *next [[buffer(2)]],
+    const device TemporalMotion *motion [[buffer(3)]],
+    const device Geometry *instances [[buffer(4)]],
+    const device Material *materials [[buffer(5)]],
+    constant CameraRay &camera [[buffer(6)]],
+    constant float4x4 &priorView [[buffer(7)]],
+    constant uint2 &control [[buffer(8)]],
+    const device DeformingHit *deformingHits [[buffer(9), function_constant(hasDeformationHistory)]],
+    const device Vertex *priorVertices [[buffer(10), function_constant(hasDeformationHistory)]],
+    const device Vertex *currentVertices [[buffer(11), function_constant(hasDeformationHistory)]],
+    const device uint *indices [[buffer(12), function_constant(hasDeformationHistory)]],
+    constant float4 &priorEye [[buffer(13), function_constant(hasDeformationHistory)]],
+    texture2d<float, access::write> attributes [[texture(0)]],
+    texture2d<float, access::write> scatter [[texture(1)]],
+    texture2d<uint, access::read> tags [[texture(2)]],
+    texture2d<uint, access::read> materialSlots [[texture(3)]],
+    texture2d<float, access::write> freshRadiance [[texture(4), function_constant(temporalDiagnostics)]],
+    texture2d<float, access::write> temporalRadiance [[texture(5), function_constant(temporalDiagnostics)]],
+    texture2d<float, access::write> stats [[texture(6), function_constant(temporalDiagnostics)]],
+    texture2d<uint, access::write> events [[texture(7), function_constant(temporalDiagnostics)]],
+    uint2 p [[thread_position_in_grid]]) {
+    uint2 size(attributes.get_width(), attributes.get_height());
+    if (any(p >= size)) return;
+    uint cell = p.x + p.y * size.x;
+    TemporalFrame frame = frames[cell];
+    if (frame.surface.w <= 0.0f) {
+        next[cell] = {};
+        attributes.write(float4(0.0f), p);
+        if (!is_null_texture(scatter)) scatter.write(float4(0.0f), p);
+        if (temporalDiagnostics) {
+            freshRadiance.write(float4(0.0f), p);
+            temporalRadiance.write(float4(0.0f), p);
+            stats.write(float4(0.0f), p);
+            events.write(uint4(noSurface), p);
+        }
+        return;
+    }
+
+    uint slotMaterial = materialSlots.read(p).x;
+    uint slot = slotMaterial >> 16, material = slotMaterial & 65535u;
+    Geometry instance = instances[slot];
+    uint4 identity = uint4(tags.read(p).x, material, instance.identity.yz);
+    bool deforming = hasDeformationHistory && instance.offsets.x == deformingVertexBase;
+    uint primitive = deforming ? deformingHits[cell].primitive : 0xffffffffu;
+    TemporalHistory prior = {};
+    uint reason = control.x;
+    if (reason == accepted) {
+        TemporalMotion transform = motion[slot];
+        if (transform.priorPoint[3].w == 0.0f) reason = identityChanged;
+        else if (deforming) {
+            float3 point, normal;
+            if (previousDeformedSurface(deformingHits[cell], instance, transform, priorVertices, currentVertices,
+                                        indices, frame.surface.xyz, priorEye, point, normal)) {
+                reason = nearestHistory(previous, priorView * float4(point, 1.0f), normal,
+                                        identity, primitive, size, camera, prior);
+            } else reason = normalChanged;
+        } else {
+            float3 point = surfacePoint(p, frame.surface.w, camera);
+            float4 clip = priorView * (transform.priorPoint * float4(point, 1.0f));
+            reason = nearestHistory(previous, clip, transform.priorNormal * frame.surface.xyz,
+                                    identity, primitive, size, camera, prior);
+        }
+    }
+    float n = float(control.y);
+    float alpha = 1.0f;
+    if (reason == accepted) {
+        float3 direct = frame.directAndBlocker.rgb;
+        float3 old = prior.directAndBlocker.rgb;
+        float change = length(direct - old) / max(0.08f, max(length(direct), length(old)));
+        if (change >= 0.45f) reason = directChanged;
+        else {
+            float mass = min(prior.moments.x, 32.0f - n);
+            alpha = n / (n + mass);
+            if (change >= 0.15f || as_type<uint>(frame.directAndBlocker.w) != as_type<uint>(prior.directAndBlocker.w)) {
+                reason = change >= 0.15f ? directChanged : shadowChanged;
+                alpha = max(alpha, 0.25f);
+            }
+        }
+    }
+
+    float beta = 1.0f - alpha;
+    float q = beta * beta * prior.radianceAndQ.w + alpha * alpha / n;
+    float3 radiance = beta > 0.0f ? mix(prior.radianceAndQ.rgb, frame.stochasticAndMoment.rgb, alpha)
+                                  : frame.stochasticAndMoment.rgb;
+    float secondMoment = beta > 0.0f ? mix(prior.moments.z, frame.stochasticAndMoment.w, alpha)
+                                     : frame.stochasticAndMoment.w;
+    float age = beta > 0.0f ? min(prior.moments.y + 1.0f, 16777216.0f) : 1.0f;
+    next[cell] = {float4(radiance, q), frame.surface, identity, frame.directAndBlocker,
+                  packed_float3(n / alpha, age, secondMoment), primitive};
+
+    float3 output = freshOnly ? frame.stochasticAndMoment.rgb : radiance;
+    float3 total = frame.directAndBlocker.rgb + output;
+    attributes.write(resolveInput(total, materials[material].pigment), p);
+    if (!is_null_texture(scatter)) scatter.write(float4(output, 0.0f), p);
+    if (temporalDiagnostics) {
+        float luma = dot(radiance, temporalLuma);
+        float variance = q < 1.0f ? max(0.0f, secondMoment - luma * luma) / max(1e-5f, 1.0f - q) : 0.0f;
+        freshRadiance.write(float4(frame.directAndBlocker.rgb + frame.stochasticAndMoment.rgb, 1.0f), p);
+        temporalRadiance.write(float4(total, 1.0f), p);
+        stats.write(float4(age, 1.0f / q, variance, freshOnly ? 0.0f : beta), p);
+        uint outcome = beta == 0.0f ? 2u : (reason == accepted ? 0u : 1u);
+        events.write(uint4(reason | (outcome << 8)), p);
+    }
+}
+
 constant bool stabilize [[function_constant(2)]];
 constant bool adaptStabilization [[function_constant(3)]];
 constant bool filterIndirect [[function_constant(4)]];
 
 static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
                          constant CameraRay &camera, constant float4x4 &priorView) {
-    float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
-    float3 hit = camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz;
-    // The diagnostic stores forward depth, so the perspective ray uses an unnormalized direction.
-    hit += camera.firstCell.w != 0.0f ? displacement : displacement * depth;
+    float3 hit = surfacePoint(p, depth, camera);
     float4 clip = priorView * float4(hit + priorOffset, 1.0f);
     if (clip.z < camera.positionAndNear.w) return 0.0f;
     float2 clipXY = clip.xy / clip.w;

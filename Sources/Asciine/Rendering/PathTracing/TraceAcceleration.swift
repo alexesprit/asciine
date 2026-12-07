@@ -46,6 +46,11 @@ final class TraceAcceleration {
 
     private let descriptors: [MTLPrimitiveAccelerationStructureDescriptor]
     private let deformer: Deformer?
+    private let previousVertices: MTLBuffer?
+    var temporalVertexBase: UInt32 {
+        guard previousVertices != nil, let deformer else { return .max }
+        return offsets[deformer.mesh].x
+    }
     private var lastPose: SIMD4<Float>?
     private(set) var deformRefits = 0
     private let vertices, indices, geometry, materials: MTLBuffer
@@ -70,7 +75,7 @@ final class TraceAcceleration {
     private let offsets: [SIMD3<UInt32>]
     private var current: [TraceInstance]
 
-    init(device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene) throws {
+    init(device: MTLDevice, queue: MTLCommandQueue, scene: TraceScene, keepPreviousVertices: Bool = false) throws {
         let start = CACurrentMediaTime()
         precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
         precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 96)
@@ -140,6 +145,14 @@ final class TraceAcceleration {
         } else {
             deformer = nil
         }
+        if keepPreviousVertices, let deformer {
+            guard let snapshot = device.makeBuffer(length: deformer.rest.length, options: .storageModePrivate)
+            else { throw PathTracingError("Could not allocate previous deforming vertices.") }
+            snapshot.label = "Previous rendered deforming vertices"
+            previousVertices = snapshot
+        } else {
+            previousVertices = nil
+        }
         let sizes = descriptors.map { device.accelerationStructureSizes(descriptor: $0) }
         let primitives = try sizes.map { size in
             guard let structure = device.makeAccelerationStructure(size: size.accelerationStructureSize)
@@ -189,6 +202,7 @@ final class TraceAcceleration {
                 $0 + $1.length
             }
             + (deformer.map { $0.rest.length + $0.parameters.length } ?? 0)
+            + (previousVertices?.length ?? 0)
         buildScratchBytes = buildBytes
         Self.write(initial, offsets: offsets, transforms: transforms, geometry: geometry)
         if let deformer {
@@ -373,5 +387,22 @@ final class TraceAcceleration {
 
     func bindMaterials(_ encoder: MTLComputeCommandEncoder, index: Int) {
         encoder.setBuffer(materials, offset: 0, index: index)
+    }
+
+    func bindDeformationHistory(_ encoder: MTLComputeCommandEncoder, index: Int) {
+        encoder.setBuffer(previousVertices, offset: 0, index: index)
+        encoder.setBuffer(vertices, offset: 0, index: index + 1)
+        encoder.setBuffer(indices, offset: 0, index: index + 2)
+    }
+
+    func snapshotDeformation(_ command: MTLCommandBuffer) throws {
+        guard let previousVertices, let deformer else { return }
+        guard let blit = command.makeBlitCommandEncoder()
+        else { throw PathTracingError("Could not encode the previous deforming vertices copy.") }
+        blit.label = "Save rendered deforming vertices"
+        blit.copy(
+            from: vertices, sourceOffset: deformer.offset, to: previousVertices, destinationOffset: 0,
+            size: previousVertices.length)
+        blit.endEncoding()
     }
 }

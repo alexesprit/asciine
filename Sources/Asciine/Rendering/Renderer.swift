@@ -314,7 +314,7 @@ final class SceneRenderer {
         if pathTracer == nil {
             do {
                 pathTracer = try makePathTracer(
-                    input: adapter.makeTraceInput(device: device), settings: PathTracingSettings())
+                    input: adapter.makeTraceInput(device: device), settings: PathTracingSettings(temporal: .bounded))
             } catch {
                 traceSetupFailure = error.localizedDescription
                 NSLog("Asciine: Path tracing setup failed: %@", error.localizedDescription)

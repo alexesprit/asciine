@@ -83,8 +83,9 @@ Native membership is process-local. Identifiable active full-sized views on diff
 ## Select Metal path tracing
 
 In Options, select **GPU** and **Path tracing** for Spheres or Ocean Drive.
-The path-tracing preset uses four samples per cell, two bounces and adaptive
-glyph stabilization. The saver uses the existing density and frame limit.
+The path-tracing preset uses four fresh samples per cell, two bounces,
+bounded temporal accumulation and adaptive glyph stabilization. The saver
+uses the existing density and frame limit.
 
 ```sh
 Tools/asciine config set --scene spheres --backend gpu --technique path-tracing
@@ -98,13 +99,12 @@ Path tracing requires macOS 14 or later, Metal ray tracing and an Apple9
 GPU family. When a stored request is unavailable, the saver uses
 rasterization on the selected backend and reports the reason. The Options
 pane and config CLI show the effective technique. The capture tool reports
-an unsupported request as an error. Older settings default to rasterization.
+an unsupported request as an error. Rasterization is the default when no
+technique is configured.
 
-Run `make check-raytrace` for deterministic captures and real Metal fixture
-checks, and `make check-raytrace-host` for packaged saver and Options
-coverage on a supported Mac with an awake display. The `raytrace` subcommand
-uses the same engine for intermediate captures, sampling controls and
-benchmarks.
+Standalone `--technique path-tracing` renders follow the saver preset.
+See the [temporal accumulation guide](temporal-accumulation.md) for history
+behavior, diagnostic captures, benchmarks, and verification.
 
 ## Scene references
 

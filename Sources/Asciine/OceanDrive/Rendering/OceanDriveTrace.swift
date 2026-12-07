@@ -11,6 +11,7 @@ struct OceanDriveTraceOptions {
     var wetness: Float?
     var roughness: Float = 0.16
     var cpuPalms = false
+    var wind = true
     var frozen = false
     var visibleRain = true
 }
@@ -133,7 +134,7 @@ extension OceanDriveScene: PathTracingScene {
             }
         }
         let street = mesh(stationary, animateWindows: true)
-        let palms = mesh(moving, deforming: !options.cpuPalms)
+        let palms = mesh(moving, deforming: !options.cpuPalms && options.wind)
         let deformation: TraceDeformation?
         if palmParts.isEmpty {
             deformation = nil

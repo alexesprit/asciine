@@ -4,13 +4,18 @@ import os
 import struct
 import subprocess
 import tempfile
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Tools" / "testing"))
 
-def capture(root, name, *options):
+from temporal_capture import Capture, Outcome
+
+
+def capture(root, name, *options, freeze=True):
     diagnostics = root / name
     subprocess.run(
-        ["build/asciine-render", "raytrace", "--size", "960x600", "--freeze",
+        ["build/asciine-render", "raytrace", "--size", "960x600", *(["--freeze"] if freeze else []),
          "--out", str(root / (name + ".png")), "--diagnostics", str(diagnostics), *options],
         check=True, stdout=subprocess.DEVNULL,
     )
@@ -33,6 +38,74 @@ def main():
         assert (s1 / "attributes.f32").read_bytes() != (s1 / "raw-attributes.f32").read_bytes()
         assert (s1 / "tags.u32").read_bytes() == (s3 / "tags.u32").read_bytes()
 
+        reference_options = ("--mode", "rt4", "--denoise", "off", "--trace-seed", "271828")
+        single = capture(root, "reference-single", *reference_options, "--samples", "16")
+        sequence = capture(root, "reference-sequence", *reference_options, "--samples", "4",
+                           "--reference-spp", "16", "--sequence", "2")
+        first, second = (Path(f"{sequence}-{i:04}") for i in range(2))
+        raw = "raw-attributes.f32"
+        assert (first / "tags.u32").read_bytes() == (s1 / "tags.u32").read_bytes()
+        batched = (first / raw).read_bytes()
+        unbatched = (single / raw).read_bytes()
+        assert batched == (second / raw).read_bytes(), "Reference history carried into next frame"
+        assert len(batched) == len(unbatched)
+        assert all(math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-7)
+                   for (a,), (b,) in zip(struct.iter_unpack("<f", batched), struct.iter_unpack("<f", unbatched)))
+
+        temporal = capture(root, "temporal", *reference_options, "--samples", "4",
+                           "--temporal", "bounded", "--sequence", "4")
+        temporal_first = Path(f"{temporal}-0000")
+        temporal_last = Path(f"{temporal}-0003")
+        assert all(math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-7)
+                   for (a,), (b,) in zip(struct.iter_unpack("<f", (temporal_last / raw).read_bytes()),
+                                         struct.iter_unpack("<f", unbatched)))
+        assert (temporal_first / "fresh-radiance.f32").read_bytes() != (temporal_last / "fresh-radiance.f32").read_bytes()
+        stats = Capture(temporal_last).temporal_layers().stats
+        active = [stat for stat in stats if stat.effective_paths > 0]
+        assert active and all(stat.age == 4 and math.isclose(stat.effective_paths, 16, rel_tol=1e-6)
+                              and stat.prior_weight == 0.75 for stat in active)
+
+        for spp in (1, 2, 4):
+            fixed_options = (*reference_options, "--samples", str(spp), "--sequence", "4")
+            fixed = capture(root, f"fixed-{spp}", *fixed_options)
+            combined = capture(root, f"combined-{spp}", *fixed_options, "--temporal", "bounded")
+            control = capture(root, f"fresh-{spp}", *fixed_options, "--temporal", "bounded", "--fresh-only")
+            for frame in range(4):
+                fixed_frame, mixed_frame, control_frame = (Path(f"{x}-{frame:04}") for x in (fixed, combined, control))
+                assert (mixed_frame / "fresh-radiance.f32").read_bytes() == (control_frame / "fresh-radiance.f32").read_bytes()
+                assert (control_frame / "temporal-radiance.f32").read_bytes() == (control_frame / "fresh-radiance.f32").read_bytes()
+                assert (fixed_frame / raw).read_bytes() == (control_frame / raw).read_bytes()
+
+        for incompatible in (("--samples", "8"), ("--accumulate", "8"),
+                             ("--reference-spp", "16", "--trace-seed", "7")):
+            process = subprocess.run(
+                ["build/asciine-render", "raytrace", "--mode", "rt4", "--denoise", "off",
+                 "--temporal", "bounded", *incompatible], capture_output=True,
+            )
+            assert process.returncode != 0 and b"Bounded temporal accumulation requires" in process.stderr
+
+        cut_args = ("--mode", "rt4", "--samples", "2", "--motion-stress", "cut", "--sequence", "13")
+        cut_control = capture(root, "cut-off", *cut_args, freeze=False)
+        cut_fresh = capture(root, "cut-fresh", *cut_args, "--temporal", "bounded", "--fresh-only", freeze=False)
+        cut_frame, control_frame = (Path(f"{series}-0012") for series in (cut_fresh, cut_control))
+        assert (cut_frame / raw).read_bytes() == (control_frame / raw).read_bytes(), "A cut rewound fresh samples"
+        cut = Capture(cut_frame)
+        assert set(cut.events()) == {(11, None), (2, Outcome.REJECTED)}
+        assert cut.meta["frame"] == 12 and cut.meta["samples"] == 2 and cut.meta["freshOnly"]
+        montage = root / "montage"
+        subprocess.run(["python3", "Tools/testing/temporal_montage.py", str(cut_frame), str(montage)], check=True)
+        assert (montage / "index.html").is_file() and len(list(montage.glob("*.png"))) == 9
+
+        deform = capture(root, "deform", "--scene", "ocean-drive", "--require-assets", "--mode", "rt4",
+                         "--samples", "2", "--sequence", "2", "--temporal", "bounded",
+                         "--rain-mode", "on", "--visible-rain", freeze=False)
+        deform_frame = Path(f"{deform}-0001")
+        deform_capture = Capture(deform_frame)
+        palm_events = [event for event, (tag,) in zip(
+            deform_capture.events(), deform_capture.plane("tags.u32"), strict=True
+        ) if 30 <= tag >> 8 <= 34]
+        assert (0, Outcome.ACCEPTED) in palm_events, "No animated palm cell reused the previous pose"
+
         common = ("--scene", "ocean-drive", "--require-assets", "--ocean-time", "12:00", "--time", "7.25")
         raster = capture(root, "raster", *common, "--mode", "raster")
         traced = capture(root, "traced", *common, "--mode", "rt1")
@@ -41,6 +114,14 @@ def main():
         assert len(r) == len(t) == len(p) == 192 * 60
         assert sum(a != b for a, b in zip(r, t)) <= 10, "Raster/RT edge regression"
         assert sum(a != b for a, b in zip(p, t)) <= 2, "Palm pose coverage regression"
+
+        step = capture(root, "lighting-step", "--scene", "ocean-drive", "--mode", "rt4", "--samples", "4",
+                       "--ocean-time", "00:00", "--day-at", "2", "--temporal", "bounded", "--sequence", "3")
+        before_step = Capture(Path(f"{step}-0001")).events()
+        after_step = Capture(Path(f"{step}-0002")).events()
+        assert (0, Outcome.ACCEPTED) in before_step, "Static receivers never reused history"
+        assert all(event in ((11, None), (1, Outcome.REJECTED)) for event in after_step), \
+            "Old lighting survived an explicit clock change"
 
         common = ("--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
                   "--time", "1.17", "--samples", "4")

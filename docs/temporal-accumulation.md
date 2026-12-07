@@ -1,0 +1,146 @@
+# Temporal accumulation
+
+The [Metal path-tracing preset](scene-rendering.md#select-metal-path-tracing)
+uses bounded history. The standalone `raytrace` subcommand uses fresh
+sampling by default. Select `--mode rt4 --temporal bounded` with 1, 2, or 4
+fixed samples per cell (spp). Bounded history and progressive accumulation
+are mutually exclusive.
+
+## Rendering contract
+
+Each viewport's `PathTracer` owns its history, previous camera and instance
+poses, and sample stream. The renderer serializes reuse of CPU-writable
+inputs and discards a failed tracer. The temporal pass reads the previous
+history and writes the next history to a separate buffer before spatial
+filtering, glyph resolve, and overlays. Cells without a traced surface
+clear their history. Scene and renderer resets, camera cuts, and major
+lighting changes invalidate reuse. Invalidation within a tracer keeps the
+sample stream advancing. A new tracer starts fresh.
+
+Reprojection maps a rigid hit and its geometric normal into the previous
+instance pose. It selects a single nearby history cell that agrees on
+instance identity, material, depth, and normal within the previous viewport's
+screen support. Changing an instance's mesh or stable ID breaks correspondence.
+
+For deformation, the scene adapter supplies the mesh pose and keeps topology
+and vertex indexing fixed for the life of the trace scene. The tracer
+reconstructs the previous hit from its primitive, barycentrics, the previous
+rendered vertices, and the previous instance transform. Reuse requires
+primitive agreement and the same visible side of the surface. A large change
+in interpolated shading normals rejects reuse. Acceleration owns the
+previous rendered vertex snapshot. The tracer reads it before recording the
+current pose on the same command buffer as the history update. A refit by
+itself leaves that snapshot intact.
+
+History memory scales with the viewport's cell count and instance capacity.
+Deformation adds per-cell correspondence data and a snapshot that scales
+with the deforming mesh's vertex count. Diagnostic export adds per-cell
+planes.
+
+## Blend and limitations
+
+Direct lighting and visible emission stay fresh. History blends the
+stochastic transport in linear light. A large local RGB lighting change
+rejects reuse. A moderate change or a different directional shadow blocker
+limits the prior contribution.
+
+With `n` fresh paths and current weight `a`, total sample mass is bounded at
+32. If `q` is the sum of squared normalized path weights, the update is
+`q' = (1-a)^2 q + a^2/n`. The reported nominal effective path count, `1/q`,
+describes weight concentration. Reprojection can correlate neighboring cells
+and reuse transport sampled under earlier conditions. Reflections and indirect
+lighting can lag when they change without a corresponding change in the
+primary surface or its direct lighting.
+
+## Capture and compare
+
+Swift and Metal render, measure GPU time, and export diagnostics. Python
+3.11 or later runs matched comparisons, scoring, and visualization through
+the versioned capture manifest and its binary planes.
+
+```sh
+make build/asciine-render
+python3 Tools/testing/temporal_compare.py capture build/temporal-run --fixtures camera --seeds 7
+python3 Tools/testing/temporal_compare.py benchmark build/temporal-run --fixtures camera --seeds 7
+python3 Tools/testing/temporal_compare.py score build/temporal-run
+python3 Tools/testing/temporal_montage.py \
+  build/temporal-run/captures/camera/7/bounded-2/grid-0012 build/temporal-montage
+```
+
+Use a fresh output directory for each run, including after an interruption.
+Score either stage on its own or combine them in one run directory. The
+driver records exact commands, fingerprints the executable, shaders, and
+assets, and verifies completed artifacts before scoring. In a combined run
+both stages must use the same build, host, and device. The benchmark fixtures
+and seed must be present in the capture. Cut, lighting-step, and wetting
+fixtures are capture-only. Use `--help` for fixture choices and run lengths.
+The default benchmark measures two full camera-motion cycles.
+
+For individual captures, `raytrace --help` lists the diagnostic and sequence
+options. Use `--fresh-only` with bounded history to apply only fresh radiance
+while maintaining history with the same sample stream. Reference captures
+use `--reference-spp` with `--trace-seed` and `--denoise off`. For Ocean
+Drive, `--no-wind` holds the palms at rest while the rest of the scene advances.
+
+### Read the scores
+
+Independent 512-spp references restart on each output frame and use
+separate trace seeds. Luminance RMSE and signed error compare covered cells
+against their mean pre-spatial linear luminance. Changed-tag RMSE is a
+screen-space disocclusion proxy. On same-tag cells, residual step RMS
+measures how much the candidate's frame-to-frame change differs from the
+reference change. Positive signed lag means the candidate trails a
+substantial reference luminance change. Excess glyph flips count candidate
+changes where the first reference's glyph stays stable, on same-tag cells.
+
+Use `--region LEFT TOP RIGHT BOTTOM` for an optional grid rectangle with
+exclusive right and bottom edges. Repeat `--region-tag` to include specific
+packed tags in decimal or hexadecimal. Region RMSE applies both filters
+when both are supplied. History outcome fractions use traced cells.
+
+Throughput counts offscreen completions. Total GPU time comes from
+unprofiled command buffers. Temporal compute time uses separate profiled
+trials and excludes the subsequent deformation snapshot copy. A bounded
+trial with incomplete counter data yields `nan` for temporal compute time.
+
+## Diagnostic format 1
+
+`capture.json` marks a complete traced frame and records the grid and
+output dimensions, frame index, camera, scene and trace seeds, render
+arguments, device, composite path, and plane names. Planes are tightly
+packed in little-endian row-major grid order, with x moving fastest.
+Multiply the first three channels of `raw-attributes.f32` by the fourth
+to recover pre-spatial linear RGB for scoring.
+
+| Plane | Format and meaning |
+| --- | --- |
+| `fresh-radiance.f32` | Four floats per cell. Linear RGB before history and a 0/1 traced mask. |
+| `temporal-radiance.f32` | Four floats per cell. Applied pre-spatial linear RGB and a 0/1 traced mask. |
+| `temporal-stats.f32` | Four floats per cell. Age in frames, nominal effective paths, estimated variance in linear-luminance², and applied prior weight. |
+| `temporal-events.u32` | One unsigned word per cell. The low byte is the event reason. The next byte is the outcome (0 accepted, 1 retained with a lighting limit, 2 fully rejected). |
+
+Bare word 11 marks an untraced cell. Reason 11 with outcome 2 means a traced
+cell found no eligible prior surface. Outcome 1 can occur when the computed
+fresh weight already meets the lighting limit. In fresh-only mode the
+applied prior weight is zero. Age, effective paths, variance, and events
+still describe the maintained history. Variance estimates the luminance
+variance of stochastic transport. The montage uses a shared radiance exposure
+and labels the numeric scales and clipping limits. [Event codes and colors](../Tools/testing/temporal_capture.py)
+
+## Verification
+
+Run `make check-temporal-tools` for Metal-free capture and metric tests,
+`make check-raytrace` for native rendering and diagnostic fixtures, and
+`make check-raytrace-host` for the packaged saver and Options lifecycle.
+Run the host check on a supported Mac with an awake display.
+
+For bitwise temporal-off parity, build a reference `asciine-render` in a
+separate checkout and keep its shaders and assets beside it. Use a reference
+that defaults to fresh sampling for `raytrace`, exports compatible
+diagnostic planes, and has matching Ocean Drive assets. The comparison
+checks both unfiltered and adaptive resolve on the same machine.
+
+```sh
+python3 Tools/testing/temporal_compare.py parity build/temporal-parity \
+  --baseline /path/to/reference/build/asciine-render
+```

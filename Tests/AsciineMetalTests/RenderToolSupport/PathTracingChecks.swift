@@ -43,7 +43,8 @@ func checkPathTrace() throws {
     func draw(_ camera: Camera, using activeTracer: PathTracer = tracer) throws -> TraceFixtureReadback {
         try waitForRaytrace(
             renderer.drawTrace(activeTracer, camera: camera, style: scene.style, pass: pass, present: nil))
-        return try TraceFixtureReadback(readTraceDiagnostics(activeTracer, device: device))
+        let layers = try readTraceDiagnostics(activeTracer, device: device)
+        return try TraceFixtureReadback(Array(layers.prefix(7)))
     }
 
     let first = try draw(camera)
@@ -170,6 +171,21 @@ func checkPathTrace() throws {
                 && error(braking.rgb(cell), color * 1.12) < 0.0001
         }, "Instance emission gains vary independently during braking")
 
+    let temporalLamps = try renderer.makePathTracer(
+        input: emissive, settings: PathTracingSettings(denoise: .off, diagnostics: true, temporal: .bounded))
+    _ = try draw(camera, using: temporalLamps)
+    instances[1] = TraceInstance(
+        mesh: shared.mesh, tag: shared.tag, materialBase: shared.materialBase,
+        translation: instances[1].translation + V3(0.025, 0, 0),
+        linear: instances[1].linear, normal: instances[1].normal, id: shared.id, emissionGains: SIMD2(1, 0.85))
+    let movingLamp = try draw(camera, using: temporalLamps)
+    let movingCells = (0..<(grid.cols * grid.rows)).filter { movingLamp.tag($0) == 0x202 }
+    try traceCheck(
+        !movingCells.isEmpty && movingCells.allSatisfy { error(movingLamp.rgb($0), otherPigment * 0.85) < 0.0001 },
+        "A reprojected moving emitter uses its current visible emission")
+
+    try checkTemporalHistory(device: device)
+    try checkDeformingHistory(device: device, queue: queue)
     try checkAreaLight(device: device)
     try checkIndexedOceanDrive(device: device)
     try checkLiveOceanWindows(device: device)
@@ -177,6 +193,210 @@ func checkPathTrace() throws {
     try checkProductionSpheres(device: device, queue: queue)
     try checkSpanningPathTracing(device: device)
     print("Metal path tracing fixture checks passed.")
+}
+
+private func checkTemporalHistory(device: MTLDevice) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let scene = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2)
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let vertices = [V3(-2, 0, -2), V3(-2, 0, 4), V3(4, 0, -2)].map {
+        TraceVertex(position: $0, normal: V3(0, 1, 0))
+    }
+    let mesh = TraceMesh(vertices: vertices, indices: [0, 1, 2], faces: [TraceFace()])
+    func instance(_ id: UInt64, _ pos: V3 = .zero, _ linear: simd_float3x3 = matrix_identity_float3x3)
+        -> TraceInstance
+    {
+        TraceInstance(
+            mesh: 0, tag: 0x102, materialBase: 0, translation: pos,
+            linear: linear, normal: linear.inverse.transpose, id: id)
+    }
+    // Force a transform upload larger than Metal's 4 KiB inline binding limit.
+    var instances = [instance(7)] + (1...64).map { instance(UInt64(100 + $0), V3(Float($0) + 10, 0, 0)) }
+    let input = TraceScene(
+        meshes: [mesh], materials: [TraceMaterial(pigment: V3(repeating: 0.5))], instanceCapacity: 66,
+        instances: { instances },
+        lighting: {
+            TraceLighting(
+                direction: V3(0, 1, 0), skyLow: V3(repeating: 0.2),
+                skyHigh: V3(repeating: 0.2), directional: V3(repeating: 0.4))
+        })
+    let settings = PathTracingSettings(
+        denoise: .off, sampling: RaytraceSampling(samples: 2), diagnostics: true, temporal: .bounded)
+    let tracer = try renderer.makePathTracer(input: input, settings: settings)
+    let otherRenderer = try traceFixtureRenderer(device, grid: grid)
+    let otherPass = try traceFixturePass(size, device: device)
+    let other = try otherRenderer.makePathTracer(input: input, settings: settings)
+    var camera = Camera(
+        pos: V3(0, 2, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+
+    func read(
+        _ camera: Camera, renderer: SceneRenderer, tracer: PathTracer, pass: MTLRenderPassDescriptor
+    ) throws -> (SIMD4<Float>, UInt32) {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
+        let layers = try readTraceDiagnostics(tracer, device: device)
+        return (
+            layers[9].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) },
+            layers[10].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+        )
+    }
+
+    func draw(_ camera: Camera) throws -> (SIMD4<Float>, UInt32) {
+        try read(camera, renderer: renderer, tracer: tracer, pass: pass)
+    }
+
+    let first = try draw(camera)
+    try traceCheck(first.0.x == 1 && first.0.y == 2 && first.0.w == 0, "Temporal bootstrap")
+    camera.pos.x += 1 / (camera.focal * camera.aspect)
+    let translatedCamera = try draw(camera)
+    try traceCheck(translatedCamera.0.x == 2 && translatedCamera.0.y == 4, "Reproject a one-cell camera pan")
+    let independent = try read(camera, renderer: otherRenderer, tracer: other, pass: otherPass)
+    try traceCheck(independent.0 == first.0, "Each viewport starts with independent history")
+    instances[0] = instance(7, V3(0.125, 0, 0))
+    try traceCheck(try draw(camera).0.x == 3, "Reproject rigid translation with 65 instances")
+    let rotation = simd_float3x3(simd_quatf(angle: 0.36, axis: V3(1, 0, 0)))
+    instances[0] = instance(7, V3(0.125, 0, 0), rotation)
+    try traceCheck(try draw(camera).0.x == 4, "Validate a rotated normal in the prior space")
+
+    instances.append(instance(9, V3(0, 0.5, 0)))
+    try traceCheck(try draw(camera).0.w == 0, "Reject history for a newly occluding object")
+    instances.removeLast()
+    let revealed = try draw(camera)
+    try traceCheck(revealed.0.x == 1 && revealed.0.w == 0, "Reject disoccluded receiver history")
+
+    var below = camera
+    below.pos.y = -2
+    below.fwd = -camera.fwd
+    let back = try draw(below)
+    try traceCheck(back.0 == .zero && back.1 == 11, "Tagged backfaces do not accumulate paths")
+    let cut = try draw(camera)
+    try traceCheck(cut.0.x == 1 && cut.1 == (2 | 2 << 8), "A camera cut starts fresh")
+    tracer.resetHistory()
+    try traceCheck(try draw(camera).0.x == 1, "Explicit reset clears viewport history")
+    try traceCheck(
+        try read(camera, renderer: otherRenderer, tracer: other, pass: otherPass).0.x == 2,
+        "A different viewport validates its own previous pose after world changes")
+    print("Temporal camera, rigid motion, 65-instance upload, disocclusion, and viewport checks passed.")
+}
+
+private func checkDeformingHistory(device: MTLDevice, queue: MTLCommandQueue) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    var camera = Camera(
+        pos: V3(0, 2, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+    let row = grid.rows / 2
+    let center = grid.cols / 2
+    func vertex(_ x: Float, _ y: Float, _ z: Float) -> TraceVertex {
+        TraceVertex(position: V3(x, y, z), normal: V3(0, 1, 0))
+    }
+    let ground = TraceMesh(
+        vertices: [vertex(-3, -1, -2), vertex(-3, -1, 4), vertex(4, -1, -2)],
+        indices: [0, 1, 2], faces: [TraceFace()])
+    // The lower triangle shares the upper triangle's tag, material and instance ID.
+    let receiver = [vertex(-0.91, -0.035, -0.4), vertex(-0.91, -0.035, 1.2), vertex(0.8, -0.035, -0.4)]
+    let card = [vertex(-0.19, 0, 0.36), vertex(0.36, 0, -0.3), vertex(-0.19, 0, -0.3)]
+    let folded = TraceMesh(vertices: receiver + card, indices: [0, 1, 2, 5, 3, 4], faces: [TraceFace(), TraceFace()])
+    let replacement = TraceMesh(vertices: card, indices: [2, 0, 1], faces: [TraceFace()])
+    let library = try device.makeLibrary(
+        source: """
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Vertex { float3 position, normal; };
+            kernel void morph(const device Vertex *rest [[buffer(0)]], device Vertex *posed [[buffer(1)]],
+                              constant float4 &pose [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+                Vertex v = rest[i];
+                if (i >= 3) {
+                    v.position.x += pose.x * (1.0f + 0.5f * v.position.z);
+                    v.position.y += pose.y * v.position.z;
+                    v.normal = normalize(float3(pose.z, 1.0f, -pose.y));
+                    if (pose.w > 0.0f) v.position.yz = float2(0.0f);
+                }
+                posed[i] = v;
+            }
+            """, options: nil)
+    guard let parameters = device.makeBuffer(length: 16) else { throw offscreenFailure("Missing morph parameters.") }
+    var pose = SIMD4<Float>(-0.42, 0, 0, 0)
+    func instance(_ mesh: Int, id: UInt64, translation: V3 = .zero, angle: Float = 0) -> TraceInstance {
+        let rotation = simd_float3x3(simd_quatf(angle: angle, axis: V3(1, 0, 0)))
+        return TraceInstance(
+            mesh: mesh, tag: mesh == 0 ? 0x102 : 0x202, materialBase: 0, translation: translation,
+            linear: rotation, normal: rotation, id: id)
+    }
+    var cardInstance = instance(1, id: 2)
+    let input = TraceScene(
+        meshes: [ground, folded, replacement], materials: [TraceMaterial(pigment: V3(repeating: 0.5))],
+        deformation: TraceDeformation(
+            mesh: 1, pose: { pose }, pipeline: try library.computePipeline("morph"), parameters: parameters),
+        instances: { [instance(0, id: 1), cardInstance] },
+        lighting: {
+            TraceLighting(
+                direction: V3(0, 1, 0), skyLow: V3(repeating: 0.2),
+                skyHigh: V3(repeating: 0.2), directional: .zero)
+        })
+    let settings = PathTracingSettings(
+        denoise: .off, sampling: RaytraceSampling(samples: 2), diagnostics: true, temporal: .bounded)
+    let tracer = try renderer.makePathTracer(input: input, settings: settings)
+
+    func draw() throws -> [[UInt8]] {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        return try readTraceDiagnostics(tracer, device: device)
+    }
+    func entry<T>(_ frame: [[UInt8]], _ layer: Int, _ col: Int, _: T.Type) -> T {
+        let offset = (row * grid.cols + col) * MemoryLayout<T>.stride
+        return frame[layer].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: T.self) }
+    }
+    func stats(_ frame: [[UInt8]], _ col: Int) -> SIMD4<Float> { entry(frame, 9, col, SIMD4<Float>.self) }
+    func event(_ frame: [[UInt8]], _ col: Int) -> UInt32 { entry(frame, 10, col, UInt32.self) }
+    let first = try draw()
+    try traceCheck(stats(first, center - 10).x == 1, "No previous vertices on the first draw")
+    try traceCheck(entry(first, 0, center - 10, SIMD4<Float>.self).w < 2.01, "The old card covered the test cell")
+    try traceCheck(entry(first, 0, center + 2, SIMD4<Float>.self).w > 2.01, "The old card did not cover the target")
+
+    // An update with no draw must not displace the vertices paired with the previous history.
+    pose.x = 0.45
+    guard let prep = queue.makeCommandBuffer() else { throw offscreenFailure("Missing morph preparation command.") }
+    try traceCheck(try tracer.encodeAccelerationUpdate(prep), "An isolated pose update refits the card")
+    prep.commit()
+    try waitForRaytrace(prep)
+    pose = SIMD4(0.025, 0.16, 0, 0)
+    camera.pos.x = 2 / (camera.focal * camera.aspect)
+    cardInstance = instance(1, id: 2, translation: V3(0.02, 0.02, 0.01), angle: 0.12)
+    let moved = try draw()
+    try traceCheck(entry(moved, 0, center, SIMD4<Float>.self).w < 2.01, "The moved card covered the target")
+    try traceCheck(
+        stats(moved, center).x == 2 && event(moved, center) == 0,
+        "Reproject rendered vertices with camera motion and an independent instance transform")
+    let revealed = center - 12
+    try traceCheck(
+        stats(moved, revealed).x == 1 && event(moved, revealed) == 5 | 2 << 8,
+        "Reject a nearly coplanar same-tag primitive revealed by deformation")
+    try traceCheck(stats(moved, center + 11).x == 2, "Keep static history during a mesh refit")
+
+    pose.z = 1
+    let relit = try draw()
+    try traceCheck(
+        stats(relit, center).x == 1 && event(relit, center) == 7 | 2 << 8,
+        "Reject large shading-normal drift even without a direct light change")
+    cardInstance = instance(1, id: 3, translation: V3(0.02, 0.02, 0.01), angle: 0.12)
+    try traceCheck(try event(draw(), center) == 5 | 2 << 8, "Reject a replacement instance")
+    cardInstance = instance(2, id: 3)
+    try traceCheck(try event(draw(), center) == 5 | 2 << 8, "Reject a different topology reusing the instance ID")
+    cardInstance = instance(1, id: 3, translation: V3(0.02, 0.02, 0.01), angle: 0.12)
+    tracer.resetHistory()
+    try traceCheck(try stats(draw(), center).x == 1, "A reset starts fresh with the current vertices")
+    try traceCheck(try stats(draw(), center).x == 2, "Reprojection resumes from the reset frame")
+    pose.w = 1
+    _ = try draw()
+    pose.w = 0
+    try traceCheck(try event(draw(), center) == 7 | 2 << 8, "Reject a degenerate previous triangle")
+    print("Deformable temporal correspondence, refit pairing, disocclusion and replacement checks passed.")
 }
 
 private func checkIndexedOceanDrive(device: MTLDevice) throws {
@@ -275,21 +495,23 @@ private func checkProductionSpheres(device: MTLDevice, queue: MTLCommandQueue) t
         scene.advance(7.25)
         let expected = try traceFixturePass(size, device: device)
         let actual = try traceFixturePass(size, device: device)
-        let tracer = try renderer.makePathTracer(
-            input: scene.makeTraceInput(device: device), settings: PathTracingSettings())
-        try waitForRaytrace(
-            renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: expected, present: nil))
         let requested = RenderConfiguration(technique: .pathTracing, backend: .gpu)
         renderer.selectConfiguration(requested, sceneSupportsPathTracing: scene.pathTracing != nil)
         try traceCheck(renderer.technique == .pathTracing, "Production Spheres selected Metal path tracing")
-        for _ in 0..<3 {
-            guard let frame = renderer.draw(scene: scene, pass: actual, present: nil) else { throw GridSetupError() }
-            try waitForRaytrace(frame)
-            if let target = actual.colorAttachments[0].texture, let reference = expected.colorAttachments[0].texture {
+        guard let target = actual.colorAttachments[0].texture, let reference = expected.colorAttachments[0].texture
+        else { throw GridSetupError() }
+        for _ in 0..<2 {
+            let tracer = try renderer.makePathTracer(
+                input: scene.makeTraceInput(device: device), settings: PathTracingSettings(temporal: .bounded))
+            for _ in 0..<3 {
+                try waitForRaytrace(
+                    renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: expected, present: nil))
+                guard let frame = renderer.draw(scene: scene, pass: actual, present: nil) else {
+                    throw GridSetupError()
+                }
+                try waitForRaytrace(frame)
                 let images = try readOffscreen([target, reference], queue: queue)
-                try traceCheck(images[0] == images[1], "Production Spheres matches the frozen diagnostic frame")
-            } else {
-                throw GridSetupError()
+                try traceCheck(images[0] == images[1], "Production Spheres matches the bounded temporal sequence")
             }
             renderer.selectBackend(.gpu)
             guard let raster = renderer.draw(scene: scene, pass: actual, present: nil) else { throw GridSetupError() }
@@ -418,9 +640,9 @@ private func checkAreaLight(device: MTLDevice) throws {
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(input: input, settings: settings)
     let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
-    func draw() throws {
+    func draw(_ active: PathTracer? = nil) throws {
         try waitForRaytrace(
-            renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
+            renderer.drawTrace(active ?? tracer, camera: camera, style: scene.style, pass: pass, present: nil))
     }
     for _ in 0..<8 { try draw() }
     let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
@@ -457,11 +679,42 @@ private func checkAreaLight(device: MTLDevice) throws {
     let off = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
     try traceCheck(off.rgb(center) == .zero, "Lighting change invalidates progressive history")
 
+    let temporal = try renderer.makePathTracer(
+        input: input, settings: PathTracingSettings(denoise: .off, diagnostics: true, temporal: .bounded))
+    func temporalReceiver() throws -> Float {
+        let layers = try readTraceDiagnostics(temporal, device: device)
+        let readback = try TraceFixtureReadback(Array(layers.prefix(7)))
+        try traceCheck(readback.tag(center) == 0x102, "Indirect lighting changes keep the same receiver")
+        return readback.rgb(center).x
+    }
+    light.toneCompression = 0
+    light.emissionScale.w = 0.10
+    for _ in 0..<16 { try draw(temporal) }
+    let lit = try temporalReceiver()
+    light.emissionScale.w = 0
+    try draw(temporal)
+    let afterOne = try temporalReceiver()
+    for _ in 1..<18 { try draw(temporal) }
+    let afterEighteen = try temporalReceiver()
+    try traceCheck(
+        lit > 0 && abs(afterOne / lit - 0.875) < 0.001 && afterEighteen / lit < 0.1,
+        "Subthreshold indirect light changes decay on a stationary receiver")
+    light.emissionScale.w = 1
+    try draw(temporal)
+    try traceCheck(try temporalReceiver() > lit, "Large indirect light changes reset history before blending")
+    light.emissionScale.w = 0
+    try draw(temporal)
+    try traceCheck(try temporalReceiver() == 0, "Large indirect light loss is visible in the first frame")
+    print(
+        "Temporal indirect-light step: first-frame residual \(afterOne / lit), after 18 frames \(afterEighteen / lit).")
+
     // The downward-facing triangle at y=2 blocks the higher spotlight.
-    guard let irradiance = tracer.spotlightIrradiance, let queue = device.makeCommandQueue() else {
+    guard let queue = device.makeCommandQueue() else {
         throw offscreenFailure("Missing spotlight irradiance fixture resources.")
     }
-    func centerUnderSpot(height: Float, exportedCount: Int = 1) throws -> (radiance: V3, irradiance: V3) {
+    func centerUnderSpot(
+        height: Float, exportedCount: Int = 1, using activeTracer: PathTracer = tracer
+    ) throws -> (radiance: V3, irradiance: V3, event: UInt32?) {
         light.spotLights = [
             TraceSpotLight(
                 positionAndRange: SIMD4(-0.1, height, -0.1, 8),
@@ -473,13 +726,21 @@ private func checkAreaLight(device: MTLDevice) throws {
                 intensityAndInnerCos: SIMD4(0, 0, 1, 0.98)),
         ]
         light.exportedSpotlightCount = exportedCount
-        try draw()
-        let result = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+        try draw(activeTracer)
+        let layers = try readTraceDiagnostics(activeTracer, device: device)
+        let result = try TraceFixtureReadback(Array(layers.prefix(7)))
         try traceCheck(result.tag(center) == 0x102, "The spotlight shadow leaves the camera hit visible")
+        guard let irradiance = activeTracer.spotlightIrradiance
+        else { throw offscreenFailure("Missing spotlight irradiance texture.") }
         let exported = try readOffscreen([irradiance], queue: queue)[0].withUnsafeBytes {
             $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self)
         }
-        return (result.rgb(center), V3(exported.x, exported.y, exported.z))
+        let event =
+            layers.count == 11
+            ? layers[10].withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self)
+            } : nil
+        return (result.rgb(center), V3(exported.x, exported.y, exported.z), event)
     }
     let clear = try centerUnderSpot(height: 1.5)
     let blocked = try centerUnderSpot(height: 3)
@@ -493,6 +754,11 @@ private func checkAreaLight(device: MTLDevice) throws {
             && clearAgain.irradiance == clear.irradiance && noExport.irradiance == .zero
             && noExport.radiance == clearAgain.radiance,
         "The primary irradiance export shares shadow visibility and only includes the selected spotlights")
+    _ = try centerUnderSpot(height: 1.5, using: temporal)
+    let temporalShadow = try centerUnderSpot(height: 3, using: temporal)
+    try traceCheck(
+        temporalShadow.event == (8 | 2 << 8) && temporalShadow.radiance.x < 0.001 && temporalShadow.radiance.z > 0.3,
+        "A moving shadow rejects old RGB lighting on the first changed frame")
 }
 
 private func checkTracedBrakes(device: MTLDevice) throws {

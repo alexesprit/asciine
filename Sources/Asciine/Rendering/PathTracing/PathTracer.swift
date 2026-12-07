@@ -39,6 +39,94 @@ struct RaytraceSampling {
     var history: UInt32 = 0
 }
 
+private struct TemporalMotion {
+    var priorPoint: simd_float4x4
+    // periphery:ignore - Read by path_temporal_v2.
+    let priorNormal: simd_float3x3
+
+    init(instance: TraceInstance, previous: TraceInstance?, deforming: Bool) {
+        priorPoint = matrix_identity_float4x4
+        guard let previous, instance.sameMember(as: previous) else {
+            priorPoint.columns.3.w = 0
+            priorNormal = matrix_identity_float3x3
+            return
+        }
+        if deforming {
+            // This transform maps previous mesh-local geometry, not a current world-space hit.
+            priorPoint.columns.0 = SIMD4(previous.linear.columns.0, 0)
+            priorPoint.columns.1 = SIMD4(previous.linear.columns.1, 0)
+            priorPoint.columns.2 = SIMD4(previous.linear.columns.2, 0)
+            priorPoint.columns.3 = SIMD4(previous.translation, 1)
+            priorNormal = previous.normal
+            return
+        }
+        if previous.linear == instance.linear {
+            priorPoint.columns.3 = SIMD4(previous.translation - instance.translation, 1)
+        } else {
+            let linear = previous.linear * instance.linear.inverse
+            priorPoint.columns.0 = SIMD4(linear.columns.0, 0)
+            priorPoint.columns.1 = SIMD4(linear.columns.1, 0)
+            priorPoint.columns.2 = SIMD4(linear.columns.2, 0)
+            priorPoint.columns.3 = SIMD4(previous.translation - linear * instance.translation, 1)
+        }
+        if previous.normal == instance.normal {
+            priorNormal = matrix_identity_float3x3
+        } else {
+            let determinant = instance.normal.determinant
+            if !determinant.isFinite || determinant == 0 {
+                priorPoint.columns.3.w = 0
+                priorNormal = matrix_identity_float3x3
+            } else {
+                priorNormal = previous.normal * instance.normal.inverse
+            }
+        }
+    }
+}
+
+private struct TemporalResources {
+    let pipeline: MTLComputePipelineState
+    let frames: MTLBuffer
+    let deformedHits: MTLBuffer?
+    let historyA, historyB: MTLBuffer
+    let motion: MTLBuffer
+    let diagnostics: [MTLTexture]
+
+    init(
+        device: MTLDevice, capacity: Int, cells: Int, deformation: Bool, pipeline: MTLComputePipelineState,
+        diagnostics: [MTLTexture]
+    ) throws {
+        precondition(MemoryLayout<TemporalMotion>.stride == 112)
+        guard let frames = device.makeBuffer(length: cells * 48, options: .storageModePrivate),
+            let historyA = device.makeBuffer(length: cells * 80, options: .storageModePrivate),
+            let historyB = device.makeBuffer(length: cells * 80, options: .storageModePrivate),
+            let motion = device.makeBuffer(
+                length: capacity * MemoryLayout<TemporalMotion>.stride,
+                options: .storageModeShared)
+        else { throw PathTracingError("Could not allocate temporal path tracing resources.") }
+        self.pipeline = pipeline
+        self.frames = frames
+        if deformation {
+            guard let hits = device.makeBuffer(length: cells * 12, options: .storageModePrivate)
+            else { throw PathTracingError("Could not allocate deforming surface correspondence.") }
+            hits.label = "Deforming primary hits"
+            deformedHits = hits
+        } else {
+            deformedHits = nil
+        }
+        self.historyA = historyA
+        self.historyB = historyB
+        self.motion = motion
+        self.diagnostics = diagnostics
+    }
+}
+
+private enum TemporalReset: UInt32 {
+    case continuous = 0
+    case reset = 1
+    case camera = 2
+    case lighting = 3
+}
+
 final class PathTracer {
     private let input: TraceScene
     private let overlay: TraceOverlay?
@@ -56,6 +144,10 @@ final class PathTracer {
     var coverage: MTLTexture { tags }
     var compositeStyle: ASCIICompositeStyle? { input.compositeStyle?() }
     private let accumulation: MTLBuffer?
+    private let temporal: TemporalResources?
+    private var historyParity = false
+    private var previousDeformRefits: Int?
+    private var invalidateTransport = true
     private var sampling: RaytraceSampling
     private let stage: UInt32
     private var sampleIndex: UInt32 = 0
@@ -78,7 +170,17 @@ final class PathTracer {
         sampling = settings.sampling
         stage = settings.pass.rawValue
         adaptiveGlyphs = settings.denoise == .adaptive
+        let usesTemporal = settings.temporal == .bounded
         precondition(MemoryLayout<RaytraceSampling>.stride == 20)
+        guard
+            !usesTemporal
+                || (settings.pass == .transport && !settings.accumulate && [1, 2, 4].contains(sampling.samples))
+        else {
+            throw PathTracingError(
+                "Bounded temporal accumulation requires fixed 1, 2, or 4 spp without progressive accumulation.")
+        }
+        guard !settings.freshOnly || usesTemporal
+        else { throw PathTracingError("Fresh-only output requires bounded temporal accumulation.") }
         if settings.accumulate {
             guard
                 let buffer = device.makeBuffer(
@@ -99,6 +201,16 @@ final class PathTracer {
         constants.setConstantValue(&progressive, type: .bool, index: 1)
         var reflectionHistory = settings.reflectionHistory
         constants.setConstantValue(&reflectionHistory, type: .bool, index: 6)
+        var temporalInput = usesTemporal
+        var freshOnly = settings.freshOnly
+        var temporalDiagnostics = usesTemporal && settings.diagnostics
+        acceleration = try TraceAcceleration(
+            device: device, queue: queue, scene: input, keepPreviousVertices: usesTemporal)
+        var deformingVertexBase = acceleration.temporalVertexBase
+        constants.setConstantValue(&temporalInput, type: .bool, index: 7)
+        constants.setConstantValue(&freshOnly, type: .bool, index: 8)
+        constants.setConstantValue(&temporalDiagnostics, type: .bool, index: 9)
+        constants.setConstantValue(&deformingVertexBase, type: .uint, index: 10)
         trace = try device.makeComputePipelineState(
             function: library.makeFunction(name: "path_trace_v2", constantValues: constants))
         var stabilize = settings.denoise == .stable || adaptiveGlyphs
@@ -143,7 +255,22 @@ final class PathTracer {
             glyphHistory = nil
         }
         grid = try ASCIIGridTextures(cells: texture(.rgba8Unorm), glow: texture(.rgba8Unorm))
-        acceleration = try TraceAcceleration(device: device, queue: queue, scene: input)
+        if usesTemporal {
+            let pipeline = try device.makeComputePipelineState(
+                function: library.makeFunction(name: "path_temporal_v2", constantValues: constants))
+            let images =
+                settings.diagnostics
+                ? [
+                    try texture(.rgba32Float), try texture(.rgba32Float), try texture(.rgba32Float),
+                    try texture(.r32Uint),
+                ]
+                : []
+            temporal = try TemporalResources(
+                device: device, capacity: acceleration.capacity, cells: metrics.cols * metrics.rows,
+                deformation: deformingVertexBase != .max, pipeline: pipeline, diagnostics: images)
+        } else {
+            temporal = nil
+        }
     }
 
     func encode(
@@ -151,9 +278,14 @@ final class PathTracer {
         samples: UInt32?, preserveExplicitGlyphs: Bool = false
     ) throws {
         let start = CACurrentMediaTime()
-        if input.needsHistoryReset?() == true
-            || previousPose.map({ $0.camera.orthographic != camera.orthographic }) == true
-        {
+        guard temporal == nil || samples == nil || samples == sampling.samples
+        else { throw PathTracingError("A temporal tracer requires its configured fixed sample count.") }
+        let cameraCut =
+            previousPose.map {
+                $0.camera.orthographic != camera.orthographic
+                    || (temporal != nil && simd_dot($0.camera.fwd, camera.fwd) < 0.75)
+            } ?? false
+        if input.needsHistoryReset?() == true || cameraCut {
             resetHistory()
         }
         let instances = input.instances()
@@ -169,6 +301,25 @@ final class PathTracer {
         var transportLighting = lighting
         transportLighting.toneCompression = 0
         transportLighting.exportedSpotlightCount = 0
+        var temporalReset: TemporalReset = .continuous
+        if temporal != nil {
+            if cameraCut {
+                temporalReset = .camera
+            } else if invalidateTransport {
+                temporalReset = .reset
+            } else if let previous = lastTransportLighting,
+                abs(previous.gloss.coverage - transportLighting.gloss.coverage) > 0.04
+                    || previous.gloss.roughness != transportLighting.gloss.roughness
+                    || simd_length(previous.skyHigh - transportLighting.skyHigh) > 0.12
+                    || simd_length(previous.skyLow - transportLighting.skyLow) > 0.12
+                    || simd_length(previous.directional - transportLighting.directional) > 0.12
+                    || simd_length(previous.direction - transportLighting.direction) > 0.08
+                    || simd_length(previous.emissionScale - transportLighting.emissionScale) > 0.12
+                    || previous.emissionTransport != transportLighting.emissionTransport
+            {
+                temporalReset = .lighting
+            }
+        }
         if moved || frameProjection != lastProjection || transportLighting != lastTransportLighting
             || sampling.history >= 1 << 24
         {
@@ -211,7 +362,7 @@ final class PathTracer {
             if end { counter?.sampleCompute(encoder, stage: stage, end: true) }
             encoder.endEncoding()
         }
-        let currentPose = adaptiveGlyphs ? (camera: camera, instances: instances) : nil
+        let currentPose = adaptiveGlyphs || temporal != nil ? (camera: camera, instances: instances) : nil
         try dispatch(trace, stage: .trace) { encoder in
             acceleration.bind(encoder)
             acceleration.bindLights(encoder)
@@ -235,6 +386,8 @@ final class PathTracer {
                 frame.firstSample = accumulation == nil ? sampleIndex : frame.history
                 encoder.setBytes(&frame, length: MemoryLayout<RaytraceSampling>.stride, index: 8)
                 if let accumulation { encoder.setBuffer(accumulation, offset: 0, index: 9) }
+                if let temporal { encoder.setBuffer(temporal.frames, offset: 0, index: 12) }
+                if let hits = temporal?.deformedHits { encoder.setBuffer(hits, offset: 0, index: 13) }
             }
             encoder.setTexture(rawAttributes, index: 0)
             encoder.setTexture(tags, index: 1)
@@ -244,6 +397,46 @@ final class PathTracer {
             encoder.setTexture(materialSlots, index: 5)
             encoder.setTexture(spotlightIrradiance, index: 7)
             if let historyGuide { encoder.setTexture(historyGuide, index: 6) }
+        }
+        if let temporal {
+            let prior = previousPose
+            var priorView = gridProjection(prior?.camera ?? camera, cols: metrics.cols, rows: metrics.rows)
+            let priorCamera = prior?.camera ?? camera
+            var priorEye = priorCamera.orthographic ? SIMD4(priorCamera.fwd, 1) : SIMD4(priorCamera.pos, 0)
+            if temporalReset == .continuous, let prior {
+                let byID = Dictionary(uniqueKeysWithValues: prior.instances.map { ($0.id, $0) })
+                let deformingMesh = input.deformation?.mesh
+                // Renderer waits for the previous frame before reusing CPU-writable buffers.
+                let mapped = temporal.motion.contents().bindMemory(
+                    to: TemporalMotion.self, capacity: acceleration.capacity)
+                for (index, instance) in instances.enumerated() {
+                    mapped[index] = TemporalMotion(
+                        instance: instance, previous: byID[instance.id], deforming: instance.mesh == deformingMesh)
+                }
+            }
+            var control = SIMD2(temporalReset.rawValue, sampling.samples)
+            try dispatch(temporal.pipeline, stage: .temporal) { encoder in
+                encoder.setBuffer(temporal.frames, offset: 0, index: 0)
+                encoder.setBuffer(historyParity ? temporal.historyB : temporal.historyA, offset: 0, index: 1)
+                encoder.setBuffer(historyParity ? temporal.historyA : temporal.historyB, offset: 0, index: 2)
+                encoder.setBuffer(temporal.motion, offset: 0, index: 3)
+                acceleration.bindGeometry(encoder, index: 4)
+                acceleration.bindMaterials(encoder, index: 5)
+                encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 6)
+                encoder.setBytes(&priorView, length: MemoryLayout<simd_float4x4>.stride, index: 7)
+                encoder.setBytes(&control, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 8)
+                if let hits = temporal.deformedHits {
+                    encoder.setBuffer(hits, offset: 0, index: 9)
+                    acceleration.bindDeformationHistory(encoder, index: 10)
+                    encoder.setBytes(&priorEye, length: MemoryLayout<SIMD4<Float>>.stride, index: 13)
+                }
+                for (index, texture) in [rawAttributes, indirect, tags, materialSlots].enumerated() {
+                    encoder.setTexture(texture, index: index)
+                }
+                for (index, texture) in temporal.diagnostics.enumerated() {
+                    encoder.setTexture(texture, index: index + 4)
+                }
+            }
         }
         try dispatch(resolve, stage: .resolve) { encoder in
             for (index, texture) in [grid.cells, glowA, indirect == nil ? nil : attributes, tags].enumerated() {
@@ -264,7 +457,7 @@ final class PathTracer {
                     var hasHistory: UInt32 = hasGlyphHistory ? 1 : 0
                     encoder.setBytes(&hasHistory, length: MemoryLayout<UInt32>.stride, index: 1)
                 }
-                if let currentPose {
+                if adaptiveGlyphs, let currentPose {
                     let prior = previousPose ?? currentPose
                     var priorView = gridProjection(prior.camera, cols: metrics.cols, rows: metrics.rows)
                     let priorByID = Dictionary(uniqueKeysWithValues: prior.instances.map { ($0.id, $0) })
@@ -304,6 +497,15 @@ final class PathTracer {
                 glowTextures.bind(step, index: index, final: final, on: $0)
             }
         }
+        if let temporal {
+            // Keep the snapshot paired with the camera, instances and history published by this draw.
+            if temporal.deformedHits != nil && previousDeformRefits != acceleration.deformRefits {
+                try acceleration.snapshotDeformation(command)
+                previousDeformRefits = acceleration.deformRefits
+            }
+            historyParity.toggle()
+            invalidateTransport = false
+        }
         previousPose = currentPose
         hasGlyphHistory = glyphHistory != nil
         if stage == 4 {
@@ -314,7 +516,8 @@ final class PathTracer {
     }
 
     func resetHistory() {
-        sampleIndex = 0
+        if temporal == nil { sampleIndex = 0 }
+        invalidateTransport = true
         sampling.history = 0
         hasGlyphHistory = false
         previousPose = nil
@@ -323,6 +526,7 @@ final class PathTracer {
     var diagnosticTextures: [MTLTexture] {
         guard let diagnostics, let effects else { return [] }
         return [diagnostics, tags, grid.cells, attributes, effects, materialSlots, rawAttributes]
+            + (temporal?.diagnostics ?? [])
     }
 
     func encodeAccelerationUpdate(_ command: MTLCommandBuffer) throws -> Bool {

@@ -6,6 +6,12 @@ If a change would transfer ownership, give two components authority over the sam
 
 Before finishing, check the actual diff against the same boundaries. If it introduced an unplanned crossing, run the same focused review and share its findings with the user.
 
+# Documentation
+
+Document the current system. Keep durable information that helps readers understand, maintain, use, or extend it, such as ownership, contracts, assumptions, limitations, and reproducible workflows. Refer to the source for readily derived implementation details. Prefer updating existing documents and remove outdated material as the system changes.
+
+Keep research reports, benchmark results, audit findings, migration histories, and discarded alternatives in final responses, PR descriptions, research branches, or Git-ignored build artifacts. Current verification instructions should accept a suitable reference build without requiring a historical commit.
+
 # Commit messages
 
 Write commit subjects in the imperative mood. Start with a capitalized verb, such as `Add`, `Fix`, or `Remove`.

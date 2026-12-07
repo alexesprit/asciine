@@ -12,12 +12,18 @@ struct PathTracingSettings {
         case off, spatial, stable, adaptive
     }
 
+    enum Temporal: String {
+        case off, bounded
+    }
+
     var pass: Pass = .transport
     var denoise: Denoise = .adaptive
     var sampling = RaytraceSampling(samples: 4)
     var accumulate = false
     var diagnostics = false
     var reflectionHistory = false
+    var temporal: Temporal = .off
+    var freshOnly = false
 }
 
 struct PathTracingError: LocalizedError {

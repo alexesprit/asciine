@@ -2,7 +2,7 @@ import Metal
 
 final class GPUStageTimings {
     enum Stage: Int, CaseIterable {
-        case geometry, lighting, raster, resolve, postProcessing, composite, trace
+        case geometry, lighting, raster, resolve, postProcessing, composite, trace, temporal
 
         var title: String {
             switch self {
@@ -13,6 +13,7 @@ final class GPUStageTimings {
             case .postProcessing: return "Post-processing"
             case .composite: return "Final compositing"
             case .trace: return "Path tracing"
+            case .temporal: return "Temporal accumulation"
             }
         }
     }
