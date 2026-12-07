@@ -1,8 +1,8 @@
 import simd
 
 struct OceanDriveLens {
-    var eye = V3(-6.8, 3.25, 13)
-    var direction = V3(0.85, 0.015, -1)
+    var eye = V3(4.5, 6.2, 20.2)
+    var direction = V3(0.21, -0.19, -1)
     var focalHeight: Float = 0.94
     var center = SIMD2<Float>(0.5, 0.50)
 

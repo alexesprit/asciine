@@ -44,6 +44,10 @@ def material_record(material):
         if not isinstance(role, str):
             raise ValueError(f"{material.name}: asciine_role must be a string.")
         entry["role"] = role
+    if (tower := material.get("asciine_window_tower")) is not None:
+        if type(tower) is not int or tower < 0:
+            raise ValueError(f"{material.name}: asciine_window_tower must be a nonnegative integer.")
+        entry["windowTower"] = tower
     return entry
 
 

@@ -9,6 +9,7 @@ struct OceanDriveEnvironment: Equatable {
     let ambient: Float
     let tint: V3
     let neon, windows, streetLamps, vehicleLamps: Float
+    let windowOccupancy: Float
     let skyTop, skyBottom: V3
     let backingOpacity: Float
 
@@ -27,6 +28,11 @@ struct OceanDriveEnvironment: Equatable {
         windows = lerp(0.87, 0.43, daylight)
         streetLamps = lerp(1, 0.32, daylight)
         vehicleLamps = lerp(1, 0.48, daylight)
+        let wrapped = (seconds.truncatingRemainder(dividingBy: 86400) + 86400).truncatingRemainder(dividingBy: 86400)
+        let hour = Float(wrapped / 3600)
+        let dist = min(abs(hour - 3.75), 24 - abs(hour - 3.75))
+        let sleepDip = exp(-(dist * dist) / (2.2 * 2.2))
+        windowOccupancy = clamp01(1 - 0.78 * sleepDip - 0.45 * daylight)
         skyTop = lerp(lerp(rgb(15, 18, 45), rgb(28, 63, 93), daylight), rgb(45, 41, 75), twilight)
         skyBottom = lerp(
             lerp(rgb(44, 35, 60), rgb(57, 84, 94), daylight),

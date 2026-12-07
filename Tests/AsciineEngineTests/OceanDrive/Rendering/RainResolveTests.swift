@@ -13,7 +13,7 @@ struct RainResolveTests {
         settings.lanes = [TrafficLane(entry: -10, exit: 35, lateral: 7.5, arrivalTicks: nil)]
         let car = StreetCar(
             id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
-            distance: 15, speed: 3)
+            distance: 22, speed: 3)
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
         func street() -> OceanDriveScene {
             OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic)
@@ -80,7 +80,13 @@ struct RainResolveTests {
     }
 
     @Test func splashesAppearOnlyOnPavementInHeadlightBeams() throws {
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
+        var settings = OceanDriveGeometry.trafficSettings
+        settings.lanes = [TrafficLane(entry: 28, exit: -50, lateral: 4, arrivalTicks: nil)]
+        let car = StreetCar(
+            id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
+            distance: 15, speed: 3)
+        let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
+        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, traffic: traffic)
         let cpu = scene.makeCPU()
         let buf = cpu.output.buf
         func splashes() -> [Int] {

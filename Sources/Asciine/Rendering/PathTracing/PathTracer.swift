@@ -62,7 +62,8 @@ final class PathTracer {
     let acceleration: TraceAcceleration
     private var lastProjection: CameraRay?
     private var lastTransportLighting: TraceLighting?
-    var areaLightCount: Int { input.areaLights.count }
+    private var appearanceRevision: UInt64?
+    var areaLightCount: Int { acceleration.areaLightCount }
     private(set) var updateCPU = 0.0
 
     init(
@@ -72,6 +73,7 @@ final class PathTracer {
         if let failure = PathTracingUnavailable.check(device) { throw PathTracingError(failure.message) }
         self.metrics = metrics
         self.input = input
+        appearanceRevision = input.appearance?.initialRevision
         overlay = input.overlay
         sampling = settings.sampling
         stage = settings.pass.rawValue
@@ -155,6 +157,11 @@ final class PathTracer {
             resetHistory()
         }
         let instances = input.instances()
+        if let revision = appearanceRevision, let appearance = input.appearance?.updateSince(revision) {
+            try acceleration.updateAppearance(appearance, instances: instances, device: command.device)
+            appearanceRevision = appearance.revision
+            resetHistory()
+        }
         var frameProjection = CameraRay(camera, grid: metrics)
         let moved = try acceleration.update(instances, command: command, timings: counter)
         let lighting = input.lighting()
@@ -170,7 +177,7 @@ final class PathTracer {
         lastTransportLighting = transportLighting
         lastProjection = frameProjection
         var uniforms = TraceFrameUniforms(
-            lighting, lightCount: input.areaLights.count, bloomThreshold: input.bloomThreshold,
+            lighting, lightCount: areaLightCount, bloomThreshold: input.bloomThreshold,
             exportsSpotlightIrradiance: spotlightIrradiance != nil)
         // Metal copies up to 4 KiB of inline data. Larger scenes need a dedicated buffer.
         let spotBuffer = try lighting.spotLights.withUnsafeBytes { bytes -> MTLBuffer? in

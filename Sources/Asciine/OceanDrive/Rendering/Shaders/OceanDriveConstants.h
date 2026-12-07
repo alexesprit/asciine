@@ -1,5 +1,6 @@
 #pragma once
 
+#define OCEAN_GLASS 4u
 #define OCEAN_WINDOW 5u
 #define OCEAN_NEON 6u
 #define OCEAN_TAIL_LAMP 10u

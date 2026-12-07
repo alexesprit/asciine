@@ -19,12 +19,13 @@ struct OceanDriveAssetTests {
         }
         """
 
-    private func load(_ text: String) throws -> OceanDriveTriangleAsset {
+    private func load(_ text: String, bundled name: String? = nil) throws -> OceanDriveTriangleAsset {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("fixture.json")
         try Data(text.utf8).write(to: url)
+        if let name { return try OceanDriveGeometry.checkedAsset(name, candidate: url) }
         return try OceanDriveTriangleAsset(url: url)
     }
 
@@ -34,6 +35,22 @@ struct OceanDriveAssetTests {
         #expect(asset.mesh.triangles[0].indices == SIMD3(0, 1, 2))
         #expect(asset.mesh.triangles[0].surface == nil)
         #expect(asset.mesh.triangles[0].material.finish == .stucco)
+    }
+
+    @Test func skylineRequiresExplicitParentsOnUsedTowers() throws {
+        let name = "Buildings/Skyline"
+        let asset = try OceanDriveGeometry.checkedAsset(name)
+        let text = try String(contentsOf: asset.url, encoding: .utf8)
+        let parent = ", \"windowTower\": 0"
+        try #require(text.contains(parent))
+        #expect(throws: OceanDriveTriangleAsset.Invalid.self) {
+            _ = try load(text.replacingOccurrences(of: parent, with: ""), bundled: name)
+        }
+        #expect(throws: OceanDriveTriangleAsset.Invalid.self) {
+            _ = try load(text.replacingOccurrences(of: parent, with: ", \"windowTower\": 99"), bundled: name)
+        }
+        let legacy = try load(text.replacingOccurrences(of: parent, with: ""))
+        #expect(legacy.mesh.triangles.count == asset.mesh.triangles.count)
     }
 
     @Test(arguments: [

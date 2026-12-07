@@ -48,21 +48,25 @@ final class TraceAcceleration {
     private let deformer: Deformer?
     private var lastPose: SIMD4<Float>?
     private(set) var deformRefits = 0
-    private let vertices, indices, faces, geometry, materials, areaLights: MTLBuffer
+    private let vertices, indices, geometry, materials: MTLBuffer
+    private var faces, areaLights: MTLBuffer
+    private(set) var areaLightCount: Int
     private let primitives: [MTLAccelerationStructure]
     private let instances: MTLInstanceAccelerationStructureDescriptor
     private let transforms: MTLBuffer
     private let scratch: MTLBuffer
     let structure: MTLAccelerationStructure
     let buildGPU, buildWall: Double
-    let persistentBytes, buildScratchBytes: Int
+    private let fixedBytes: Int
+    var persistentBytes: Int { fixedBytes + faces.length + areaLights.length }
+    let buildScratchBytes: Int
     let triangleCount: Int
     var instanceCount: Int { current.count }
     let capacity: Int
     private(set) var rebuilds = 0, refits = 0
     private let materialCount: Int
-    private let meshMaterialLimits: [UInt32]
-    private let needsInstanceTag: [Bool]
+    private var meshMaterialLimits: [UInt32]
+    private var needsInstanceTag: [Bool]
     private let offsets: [SIMD3<UInt32>]
     private var current: [TraceInstance]
 
@@ -88,24 +92,15 @@ final class TraceAcceleration {
         self.materialCount = materialCount
         self.meshMaterialLimits = meshMaterialLimits
         self.needsInstanceTag = needsInstanceTag
-        func upload<T>(_ values: [T]) throws -> MTLBuffer {
-            guard
-                let buffer = values.withUnsafeBytes({ bytes in
-                    device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
-                })
-            else { throw PathTracingError("Could not allocate scene data.") }
-            return buffer
-        }
+        func upload<T>(_ values: [T]) throws -> MTLBuffer { try Self.upload(values, device: device) }
         let vertices = try upload(scene.meshes.flatMap(\.vertices))
         let indices = try upload(scene.meshes.flatMap(\.indices))
         self.vertices = vertices
         self.indices = indices
         faces = try upload(scene.meshes.flatMap(\.faces))
         materials = try upload(scene.materials.map(TraceMaterialUniforms.init))
-        areaLights = try upload(
-            scene.areaLights.isEmpty
-                ? [TraceAreaLight(a: .zero, b: .zero, c: .zero, cumulativeArea: 0, material: 0)]
-                : scene.areaLights)
+        areaLights = try Self.uploadLights(scene.areaLights, device: device)
+        areaLightCount = scene.areaLights.count
         var cursor = SIMD3<UInt32>.zero
         let offsets = scene.meshes.map { mesh in
             defer {
@@ -188,9 +183,9 @@ final class TraceAcceleration {
         self.transforms = transforms
         self.structure = structure
         self.scratch = scratch
-        persistentBytes =
+        fixedBytes =
             primitives.reduce(structure.size, { $0 + $1.size })
-            + [scratch, transforms, geometry, vertices, indices, faces, materials, areaLights].reduce(0) {
+            + [scratch, transforms, geometry, vertices, indices, materials].reduce(0) {
                 $0 + $1.length
             }
             + (deformer.map { $0.rest.length + $0.parameters.length } ?? 0)
@@ -226,6 +221,47 @@ final class TraceAcceleration {
     }
 
     private static func finite(_ v: V3) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
+
+    private static func upload<T>(_ values: [T], device: MTLDevice) throws -> MTLBuffer {
+        guard
+            let buffer = values.withUnsafeBytes({ bytes in
+                device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+            })
+        else { throw PathTracingError("Could not allocate scene data.") }
+        return buffer
+    }
+
+    private static func uploadLights(_ lights: [TraceAreaLight], device: MTLDevice) throws -> MTLBuffer {
+        try upload(
+            lights.isEmpty ? [TraceAreaLight(a: .zero, b: .zero, c: .zero, cumulativeArea: 0, material: 0)] : lights,
+            device: device)
+    }
+
+    func updateAppearance(_ appearance: TraceAppearance, instances next: [TraceInstance], device: MTLDevice) throws {
+        guard appearance.faces.count == triangleCount,
+            appearance.areaLights.allSatisfy({ $0.material < materialCount })
+        else { throw PathTracingError("Invalid path tracing appearance update.") }
+        var limits: [UInt32] = []
+        var needsTag: [Bool] = []
+        for i in offsets.indices {
+            let start = Int(offsets[i].z)
+            let end = i + 1 < offsets.count ? Int(offsets[i + 1].z) : triangleCount
+            let range = appearance.faces[start..<end]
+            limits.append(range.lazy.map(\.material).max() ?? 0)
+            needsTag.append(range.contains { $0.tag >> 8 == 0 })
+        }
+        guard limits.allSatisfy({ $0 < materialCount }),
+            Self.valid(next, capacity: capacity, materialCount: materialCount, limits: limits, needsTag: needsTag)
+        else { throw PathTracingError("Invalid path tracing appearance materials.") }
+        // Older commands retain the buffers they encoded. Publish the replacement pair together.
+        let nextFaces = try Self.upload(appearance.faces, device: device)
+        let nextLights = try Self.uploadLights(appearance.areaLights, device: device)
+        faces = nextFaces
+        areaLights = nextLights
+        areaLightCount = appearance.areaLights.count
+        meshMaterialLimits = limits
+        needsInstanceTag = needsTag
+    }
 
     private static func valid(
         _ instances: [TraceInstance], capacity: Int, materialCount: Int, limits: [UInt32], needsTag: [Bool]

@@ -12,8 +12,9 @@ struct OceanDriveGeometryTests {
     @Test(arguments: [
         "Vehicles/Coupe", "Vehicles/Wagon", "Vehicles/SUV", "Vehicles/Hatchback", "Vehicles/Liftback",
         "Vehicles/SportsCar", "Vegetation/Palm",
-        "Buildings/Hotel1", "Buildings/Hotel2", "Buildings/Hotel3", "Buildings/Hotel4", "Street/Road",
-        "Street/Sidewalk", "Street/LaneMarkings", "Buildings/Skyline",
+        "Buildings/Hotel1", "Buildings/Hotel2", "Buildings/Hotel3", "Buildings/Hotel4",
+        "Buildings/DecoTower", "Buildings/CornerCafe",
+        "Street/Road", "Street/Sidewalk", "Street/LaneMarkings", "Street/Promenade", "Buildings/Skyline",
     ])
     func oceanDriveMeshIsPackaged(name: String) throws {
         let kind: OceanDriveTriangleAsset.Kind =
@@ -38,6 +39,71 @@ struct OceanDriveGeometryTests {
         #expect(second.triangles == coupe.triangles && second.vertices == coupe.vertices && second.paint != paint)
     }
 
+    @Test func modularSlotsCoverExtendedStreetAndPreserveCoreHotels() {
+        let slots = OceanDriveGeometry.modularSlots()
+        #expect(slots.map(\.x) == [-26, -16, -6, 4, 14, 24, 34, 44, 54])
+        #expect(slots[2].module.path == "Buildings/Hotel1" && slots[2].owner == 10)
+        #expect(slots[5].module.path == "Buildings/Hotel4" && slots[5].owner == 13)
+        #expect(slots.allSatisfy { $0.owner < OceanDriveGeometry.firstCarOwner })
+        #expect(Set(slots.map(\.owner)).count == slots.count)
+    }
+
+    @Test func repeatedHotelSpillFollowsItsPlacement() throws {
+        let geometry = OceanDriveGeometry(seed: 7)
+        let original = try #require(geometry.facadeSpills[11])
+        let repeated = try #require(geometry.facadeSpills[18])
+        #expect(repeated.anchor - original.anchor == SIMD2<Float>(50, 0))
+        func shade(_ spill: OceanDriveGeometry.FacadeSpill, owner: UInt32) -> SIMD4<Float> {
+            OceanDriveSurface(
+                normal: V3(0, 0, 1), midpoint: V3(spill.anchor.x, 3, spill.anchor.y - 0.5), pigment: .zero,
+                tag: owner << 8 | UInt32(OceanDriveGeometry.Finish.stucco.rawValue), facadeSpill: spill
+            ).attributes
+        }
+        let lit = shade(original, owner: 11)
+        #expect(lit == shade(repeated, owner: 18))
+        #expect(lit.y > 0)
+    }
+
+    @Test func skylineWindowsShareTheirPlacedTowerOwner() {
+        let mesh = OceanDriveGeometry(seed: 7).mesh
+        let bodies = mesh.triangles.filter { $0.material.towerNumber != nil }
+        let ownerGroups = Dictionary(grouping: bodies, by: \.owner)
+        #expect(ownerGroups.count == 24)
+        for (owner, faces) in ownerGroups {
+            #expect(owner < OceanDriveGeometry.firstCarOwner)
+            #expect(Set(faces.compactMap(\.material.towerNumber)).count == 1)
+            let panes = mesh.triangles.filter { $0.owner == owner && $0.material.finish == .window }
+            #expect(!panes.isEmpty)
+            #expect(panes.allSatisfy { $0.windowKey & OceanDriveWindows.skylineFlag != 0 })
+        }
+    }
+
+    @Test func windowOccupancyDropsLateAtNightAndTurnsOffSeededWindows() {
+        let evening = OceanDriveEnvironment(seconds: 22 * 3600)
+        let lateNight = OceanDriveEnvironment(seconds: 3.75 * 3600)
+        #expect(evening.windowOccupancy > 0.9 && lateNight.windowOccupancy < 0.3)
+        let tag = UInt32(10 << 8) | UInt32(OceanDriveGeometry.Finish.window.rawValue)
+        let switchedKey = (0..<100).map { OceanDriveWindows.key(index: $0) }.first {
+            OceanDriveWindows.isLit(key: $0, seed: 7, time: 0, occupancy: evening.windowOccupancy)
+                && !OceanDriveWindows.isLit(key: $0, seed: 7, time: 0, occupancy: lateNight.windowOccupancy)
+        }
+        let key = switchedKey ?? 0
+        #expect(key != 0)
+        let glass = V3(0.19, 0.24, 0.36)
+        let lit = OceanDriveSurface(
+            normal: V3(0, 0, 1), midpoint: .zero, pigment: glass, tag: tag,
+            roomLit: OceanDriveWindows.isLit(key: key, seed: 7, time: 0, occupancy: evening.windowOccupancy),
+            environment: evening)
+        let off = OceanDriveSurface(
+            normal: V3(0, 0, 1), midpoint: .zero, pigment: glass, tag: tag,
+            roomLit: OceanDriveWindows.isLit(key: key, seed: 7, time: 0, occupancy: lateNight.windowOccupancy),
+            environment: lateNight)
+        #expect(UInt8(truncatingIfNeeded: lit.tag) == OceanDriveGeometry.Finish.window.rawValue)
+        #expect(V3(lit.attributes.x, lit.attributes.y, lit.attributes.z) == rgb(252, 180, 116))
+        #expect(UInt8(truncatingIfNeeded: off.tag) == OceanDriveGeometry.Finish.glass.rawValue)
+        #expect(V3(off.attributes.x, off.attributes.y, off.attributes.z) == glass * lateNight.tint)
+    }
+
     @Test func seededStreetMeshIsStableAndWithinDepthRange() throws {
         let scene = street()
         let geometry = scene.geometry.mesh, repeatGeometry = OceanDriveGeometry(seed: 7).mesh,
@@ -45,6 +111,7 @@ struct OceanDriveGeometryTests {
         guard geometry.vertices == repeatGeometry.vertices, geometry.triangles == repeatGeometry.triangles,
             geometry.vertices != variant.vertices,
             geometry.triangles.map(\.owner) == variant.triangles.map(\.owner),
+            geometry.triangles.map(\.windowKey) == variant.triangles.map(\.windowKey),
             geometry.vertices.allSatisfy({
                 abs(simd_length($0.normal) - 1) < 0.001 && simd_dot($0.position - scene.cam.pos, scene.cam.fwd) < 64
             })
@@ -52,51 +119,68 @@ struct OceanDriveGeometryTests {
     }
 
     @Test func trafficEntersAndLeavesOutOfView() throws {
-        let scene = street()
-        func hidden(_ car: StreetCar) -> Bool {
-            let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
-            for vertex in scene.geometry.mesh.vertices[scene.mesh(for: car).vertices] {
-                let point = pose.position(vertex.position)
-                if simd_dot(point - scene.cam.pos, scene.cam.fwd) < 0 { continue }
-                let hit = lerp(scene.cam.pos, point, scene.cam.pos.y / (scene.cam.pos.y - point.y))
-                guard point.y < 0, (-18...OceanDriveGeometry.crest).contains(hit.x), (-2...15).contains(hit.z) else {
-                    return false
+        let standard = street()
+        let wide = OceanDriveScene(cols: 440, rows: 50, cellAspect: 2, seed: 7)
+        for scene in [standard, wide] {
+            let mesh = scene.geometry.mesh
+            let pavement = mesh.triangles.filter { $0.material.finish == .paving }.map { triangle in
+                (0..<3).map { mesh.vertices[Int(triangle.indices[$0])].position }
+            }
+            func covers(_ corners: [V3], ray: V3) -> Bool {
+                let a = corners[0], b = corners[1], c = corners[2]
+                let normal = simd_cross(b - a, c - a)
+                let t = simd_dot(normal, a - scene.cam.pos) / simd_dot(normal, ray)
+                guard t > 0 && t < 1 else { return false }
+                let p = scene.cam.pos + t * ray
+                return simd_dot(normal, simd_cross(b - a, p - a)) >= 0
+                    && simd_dot(normal, simd_cross(c - b, p - b)) >= 0
+                    && simd_dot(normal, simd_cross(a - c, p - c)) >= 0
+            }
+            func hidden(_ car: StreetCar) -> Bool {
+                let pose = car.pose(in: scene.traffic.settings.lanes[car.lane])
+                for vertex in mesh.vertices[scene.mesh(for: car).vertices] {
+                    let ray = pose.position(vertex.position) - scene.cam.pos
+                    if simd_dot(ray, scene.cam.fwd) >= Camera.nearDistance
+                        && !pavement.contains(where: { covers($0, ray: ray) })
+                    {
+                        return false
+                    }
+                }
+                return true
+            }
+            var traffic = scene.traffic
+            guard scene.geometry.carMeshes.count == traffic.settings.vehicleLengths.count else {
+                throw VerificationFailure("Missing traffic appearance.")
+            }
+            for (mesh, length) in zip(scene.geometry.carMeshes, traffic.settings.vehicleLengths) {
+                let x = scene.geometry.mesh.vertices[mesh.vertices].map(\.position.x)
+                guard let front = x.max(), let rear = x.min(), abs(front - OceanDriveGeometry.nose) < 0.001,
+                    abs(front - rear - length) < 0.001
+                else { throw VerificationFailure("Traffic bumpers differ from the rendered body.") }
+            }
+            let lanes = traffic.settings.lanes.sorted { $0.lateral < $1.lateral }
+            guard lanes.count == 2, lanes[0].direction < 0, lanes[1].direction > 0 else {
+                throw VerificationFailure("Ocean Drive requires right-hand traffic.")
+            }
+            var arrivals = 0, departures = 0
+            for _ in 0..<(60 * OceanDriveTraffic.hz) {
+                let previous = traffic.cars
+                traffic.advance(to: traffic.tick + 1)
+                for car in traffic.cars where !previous.contains(where: { $0.id == car.id }) {
+                    guard hidden(car) else {
+                        throw VerificationFailure("Visible traffic admission.")
+                    }
+                    arrivals += 1
+                }
+                for car in previous where !traffic.cars.contains(where: { $0.id == car.id }) {
+                    guard hidden(car) else {
+                        throw VerificationFailure("Visible traffic removal.")
+                    }
+                    departures += 1
                 }
             }
-            return true
+            guard min(arrivals, departures) > 0 else { throw VerificationFailure("Missing traffic flow.") }
         }
-        var traffic = scene.traffic
-        guard scene.geometry.carMeshes.count == traffic.settings.vehicleLengths.count else {
-            throw VerificationFailure("Missing traffic appearance.")
-        }
-        for (mesh, length) in zip(scene.geometry.carMeshes, traffic.settings.vehicleLengths) {
-            let x = scene.geometry.mesh.vertices[mesh.vertices].map(\.position.x)
-            guard let front = x.max(), let rear = x.min(), abs(front - OceanDriveGeometry.nose) < 0.001,
-                abs(front - rear - length) < 0.001
-            else { throw VerificationFailure("Traffic bumpers differ from the rendered body.") }
-        }
-        let lanes = traffic.settings.lanes.sorted { $0.lateral < $1.lateral }
-        guard lanes.count == 2, lanes[0].direction < 0, lanes[1].direction > 0 else {
-            throw VerificationFailure("Ocean Drive requires right-hand traffic.")
-        }
-        var arrivals = 0, departures = 0
-        for _ in 0..<(60 * OceanDriveTraffic.hz) {
-            let previous = traffic.cars
-            traffic.advance(to: traffic.tick + 1)
-            for car in traffic.cars where !previous.contains(where: { $0.id == car.id }) {
-                guard hidden(car) else {
-                    throw VerificationFailure("Visible traffic admission.")
-                }
-                arrivals += 1
-            }
-            for car in previous where !traffic.cars.contains(where: { $0.id == car.id }) {
-                guard hidden(car) else {
-                    throw VerificationFailure("Visible traffic removal.")
-                }
-                departures += 1
-            }
-        }
-        guard min(arrivals, departures) > 0 else { throw VerificationFailure("Missing traffic flow.") }
     }
 
     @Test func lampAnchorsFollowTheGradeInBothDirections() throws {

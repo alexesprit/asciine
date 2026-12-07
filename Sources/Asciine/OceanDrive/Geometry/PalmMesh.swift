@@ -40,10 +40,10 @@ enum PalmMesh {
     private static let bark = rgb(153, 115, 96), leaf = rgb(84, 166, 131)
 
     static func append(
-        x: Float, height: Float, phase: Float, firstPart: Int,
+        x: Float, z: Float, height: Float, phase: Float, firstPart: Int,
         quad: (V3, V3, V3, V3, V3, OceanDriveGeometry.Finish, Int?) -> Void
     ) -> PalmRig {
-        let rest = Rest(x: x, height: height, z: 1.68)
+        let rest = Rest(x: x, height: height, z: z)
         func draw(_ faces: [[V3]], finish: OceanDriveGeometry.Finish, part: Int? = nil) {
             let pigment = finish == .bark ? bark : leaf
             for points in faces {

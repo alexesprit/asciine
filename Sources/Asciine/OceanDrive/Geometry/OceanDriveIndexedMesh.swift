@@ -15,12 +15,23 @@ struct OceanDriveIndexedMesh {
         var owner: UInt32 = 0
         var surface: Int?
         var lamp: LampGroup?
+        var windowKey: UInt32 = 0
     }
 
     struct Material: Decodable, Equatable {
         let finish: OceanDriveGeometry.Finish
         let pigment: V3?
         var role: String?
+        var windowTower: Int?
+
+        var windowNumber: Int? { roleNumber(prefix: "window-") }
+        var towerNumber: Int? { roleNumber(prefix: "tower-") }
+
+        private func roleNumber(prefix: String) -> Int? {
+            guard let role, role.hasPrefix(prefix), let number = Int(role.dropFirst(prefix.count)), number >= 0
+            else { return nil }
+            return number
+        }
 
         var paintFactor: Float { pigment == nil ? (role == "doorHandle" ? 0.48 : 1) : 0 }
 
@@ -65,13 +76,13 @@ struct OceanDriveIndexedMesh {
             contentsOf: source.triangles.map {
                 .init(
                     indices: $0.indices &+ SIMD3(repeating: vertex), material: $0.material, owner: owner,
-                    surface: $0.surface.map { $0 + surface }, lamp: $0.lamp)
+                    surface: $0.surface.map { $0 + surface }, lamp: $0.lamp, windowKey: $0.windowKey)
             })
     }
 
     mutating func appendQuad(
         _ a: V3, _ b: V3, _ c: V3, _ d: V3, material: Material, owner: UInt32 = 0,
-        deformationPart: Int? = nil, lamp: LampGroup? = nil
+        deformationPart: Int? = nil, lamp: LampGroup? = nil, windowKey: UInt32 = 0
     ) {
         let base = UInt32(vertices.count)
         let normal = norm(simd_cross(b - a, c - a))
@@ -81,11 +92,13 @@ struct OceanDriveIndexedMesh {
             contentsOf: [a, b, c, d].map { Vertex(position: $0, normal: normal, deformationPart: deformationPart) })
         triangles.append(
             Triangle(
-                indices: SIMD3(base, base + 1, base + 2), material: material, owner: owner, surface: surface, lamp: lamp
+                indices: SIMD3(base, base + 1, base + 2), material: material, owner: owner, surface: surface,
+                lamp: lamp, windowKey: windowKey
             ))
         triangles.append(
             Triangle(
-                indices: SIMD3(base, base + 2, base + 3), material: material, owner: owner, surface: surface, lamp: lamp
+                indices: SIMD3(base, base + 2, base + 3), material: material, owner: owner, surface: surface,
+                lamp: lamp, windowKey: windowKey
             ))
     }
 }

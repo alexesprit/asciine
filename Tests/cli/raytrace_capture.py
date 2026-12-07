@@ -43,7 +43,7 @@ def main():
         assert sum(a != b for a, b in zip(p, t)) <= 2, "Palm pose coverage regression"
 
         common = ("--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
-                  "--time", "0.17", "--samples", "4")
+                  "--time", "1.17", "--samples", "4")
         dry_overlay = capture(root, "hidden-rain", *common)
         wet_overlay = capture(root, "visible-rain", *common, "--visible-rain")
         styled_overlay = capture(root, "styled-rain", *common, "--visible-rain", "--glyph-style", "blocks")

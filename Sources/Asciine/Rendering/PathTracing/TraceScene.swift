@@ -112,6 +112,18 @@ struct TraceOverlay {
     let bind: (MTLComputeCommandEncoder) -> Void
 }
 
+/// Replaces face attributes in mesh order and the matching light distribution without changing mesh topology.
+struct TraceAppearance {
+    let revision: UInt64
+    let faces: [TraceFace]
+    let areaLights: [TraceAreaLight]
+}
+
+struct TraceAppearanceSource {
+    let initialRevision: UInt64
+    let updateSince: (UInt64) -> TraceAppearance?
+}
+
 struct TraceScene {
     let meshes: [TraceMesh]
     let materials: [TraceMaterial]
@@ -123,6 +135,7 @@ struct TraceScene {
     var exportsSpotlightIrradiance = false
     var compositeStyle: (() -> ASCIICompositeStyle)?
     var needsHistoryReset: (() -> Bool)?
+    var appearance: TraceAppearanceSource?
     let instances: () -> [TraceInstance]
     let lighting: () -> TraceLighting
 }

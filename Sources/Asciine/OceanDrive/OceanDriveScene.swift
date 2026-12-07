@@ -6,6 +6,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     private let lens: OceanDriveLens
     let cam: Camera
     static let bloomThreshold: Float = 0.70
+    static let trafficWarmupTicks = 45 * OceanDriveTraffic.hz
     let geometry: OceanDriveGeometry
     private(set) var traffic: OceanDriveTraffic
     private(set) var weather: OceanDriveWeather
@@ -24,6 +25,10 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         }
     }
     lazy var lamps = LampReflections(geometry: geometry)
+    private lazy var windows = OceanDriveWindows(keys: Set(geometry.mesh.triangles.map(\.windowKey)), seed: seed)
+    func windowIndex(for key: UInt32) -> Int { key == 0 ? 0 : windows.index(for: key) }
+    var windowFrame: OceanDriveWindows.Frame { windows.sample(time: time, occupancy: environment.windowOccupancy) }
+
     private var seconds: Double = 0
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
@@ -73,7 +78,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
             traffic
             ?? OceanDriveTraffic(
                 seed: seed, settings: OceanDriveGeometry.trafficSettings,
-                warmupTicks: enabled ? 30 * OceanDriveTraffic.hz : 0,
+                warmupTicks: enabled ? Self.trafficWarmupTicks : 0,
                 warmupArrivalRate: OceanDriveTraffic.arrivalRate(at: initialCivilSeconds))
     }
 

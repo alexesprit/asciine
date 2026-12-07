@@ -177,6 +177,10 @@ struct OceanDriveTriangleAsset {
             return OceanDriveIndexedMesh.Triangle(
                 indices: ids, material: material, owner: 1, surface: triangle.surface, lamp: triangle.lamp)
         }
+        let usedTowers = Set(triangles.compactMap(\.material.towerNumber))
+        guard triangles.allSatisfy({ $0.material.windowTower.map(usedTowers.contains) ?? true }) else {
+            throw invalid("a window references a tower with no body triangles")
+        }
         guard usedParts == allowedParts else { throw invalid("palm has unreferenced rig parts") }
         if let palm = file.palm,
             abs(lowerTrunkTop - palm.hinge.y) > 0.001 || abs(upperTrunkBottom - palm.hinge.y) > 0.001
@@ -200,6 +204,9 @@ struct OceanDriveTriangleAsset {
     private static func unit(_ v: V3) -> Bool { finite(v) && abs(simd_length_squared(v) - 1) < 0.01 }
 
     private static func valid(_ material: OceanDriveIndexedMesh.Material, for kind: Kind) -> Bool {
+        if let parent = material.windowTower, kind != .street || material.windowNumber == nil || parent < 0 {
+            return false
+        }
         switch kind {
         case .vehicle:
             if material.pigment == nil {
@@ -214,9 +221,9 @@ struct OceanDriveTriangleAsset {
             switch role {
             case "road-flat", "road-ramp": return material.finish == .paving
             case _ where role.hasPrefix("window-"):
-                return material.finish == .glass && Int(role.dropFirst(7)).map { $0 >= 0 } == true
+                return material.finish == .glass && material.windowNumber != nil
             case _ where role.hasPrefix("tower-"):
-                return material.finish == .stucco && Int(role.dropFirst(6)).map { $0 >= 0 } == true
+                return material.finish == .stucco && material.towerNumber != nil
             default: return false
             }
         }

@@ -6,14 +6,16 @@
 #include "OceanDriveRain.h"
 #include "OceanDriveRoadLighting.h"
 
-struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintFactor; };
+// paintOrRoom holds a vehicle paint tint multiplier when car.owner != 0, or a street window state index.
+struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintOrRoom; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
 struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
 vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float4 &wind [[buffer(2)]],
                                         constant PalmPart *parts [[buffer(4)]],
                                         constant CarDraw &car [[buffer(5)]], constant float4 &light [[buffer(6)]],
-                                        constant float4 &tint [[buffer(7)]], constant float4 &emission [[buffer(8)]]) {
+                                        constant float4 &tint [[buffer(7)]], constant float4 &emission [[buffer(8)]],
+                                        const device uint *windowState [[buffer(9)]]) {
     StreetVertex v = vertices[i];
     float3 n = v.normal;
     if (v.part >= 0) n = posePalm(v.position, n, parts[v.part], wind);
@@ -27,7 +29,7 @@ vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float
             if (car.headlightColor.w > 0) v.attributes.rgb = car.headlightColor.rgb;
         }
         v.tag = (car.owner << 8) | finish;
-        if (v.paintFactor > 0) v.attributes.rgb = car.paint * v.paintFactor;
+        if (v.paintOrRoom > 0) v.attributes.rgb = car.paint * v.paintOrRoom;
         v.position = car.pose.origin + car.pose.rotation * v.position;
         n = car.pose.rotation * v.normal;
     }
@@ -38,7 +40,16 @@ vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float
         v.tag = (v.tag & ~255u) | OCEAN_NEON;
         v.attributes.w = emission.z;
     } else if (finish == OCEAN_WINDOW) {
-        v.attributes.w = tint.w;
+        uint room = uint(v.paintOrRoom);
+        if (!(windowState[room / 32u] & (1u << (room % 32u)))) {
+            v.tag = (v.tag & ~255u) | OCEAN_GLASS;
+            v.attributes.rgb *= tint.rgb;
+            float cosine = dot(n, light.xyz);
+            v.attributes.w = light.w + 0.52f * max(0.0f, cosine);
+        } else {
+            if (room != 0u) v.attributes.rgb = float3(252.0f / 255.0f, 180.0f / 255.0f, 116.0f / 255.0f);
+            v.attributes.w = tint.w;
+        }
     } else {
         float cosine = dot(n, light.xyz);
         v.attributes.w = light.w + 0.52f * (v.twoSided ? abs(cosine) : max(0.0f, cosine));

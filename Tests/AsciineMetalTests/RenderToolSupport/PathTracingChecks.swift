@@ -172,6 +172,7 @@ func checkPathTrace() throws {
 
     try checkAreaLight(device: device)
     try checkIndexedOceanDrive(device: device)
+    try checkLiveOceanWindows(device: device)
     try checkTracedBrakes(device: device)
     try checkProductionSpheres(device: device, queue: queue)
     try checkSpanningPathTracing(device: device)
@@ -212,6 +213,54 @@ private func checkIndexedOceanDrive(device: MTLDevice) throws {
     // The (2.5, 2.5) ray has corner weights (0.5, 0.25, 0.25).
     let expected = norm(V3(0, 0.4, 0.8))
     try traceCheck(error(V3(normal.x, normal.y, normal.z), expected) < 0.00001, "Indexed shading normal interpolation")
+}
+
+private func checkLiveOceanWindows(device: MTLDevice) throws {
+    let size = CGSize(width: 40, height: 80)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let evening = 22 * 3600
+    let occupancy = OceanDriveEnvironment(seconds: Double(evening)).windowOccupancy
+    let overnight = OceanDriveEnvironment(seconds: 3.75 * 3600).windowOccupancy
+    guard
+        let key = (0..<200).lazy.map({ OceanDriveWindows.key(index: $0) }).first(where: {
+            OceanDriveWindows.isLit(key: $0, seed: 7, time: 0, occupancy: occupancy)
+                && !OceanDriveWindows.isLit(key: $0, seed: 7, time: 0, occupancy: overnight)
+                && !OceanDriveWindows.isLit(key: $0, seed: 7, time: 120, occupancy: occupancy)
+        })
+    else { throw offscreenFailure("No suitable fixture window.") }
+    let glass = V3(0.19, 0.24, 0.36)
+    let mesh = OceanDriveIndexedMesh(
+        vertices: [V3(-8, -8, -2), V3(8, -8, -2), V3(0, 8, -2)].map {
+            .init(position: $0, normal: V3(0, 0, 1))
+        },
+        triangles: [
+            .init(indices: SIMD3(0, 1, 2), material: .init(finish: .window, pigment: glass), owner: 10, windowKey: key)
+        ])
+    let scene = OceanDriveScene(
+        cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7,
+        lens: OceanDriveLens(eye: .zero, direction: V3(0, 0, -1)), trafficEnabled: false,
+        geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(evening))
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let input = try scene.makeTraceInput(device: device)
+    let tracer = try renderer.makePathTracer(
+        input: input, settings: PathTracingSettings(denoise: .off, diagnostics: true))
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    func check(_ finish: OceanDriveGeometry.Finish, lights: Int) throws {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: scene.cam, style: scene.style, pass: pass, present: nil))
+        let hit = try TraceFixtureReadback(readTraceDiagnostics(tracer, device: device))
+        try traceCheck(hit.tag(center) == 10 << 8 | UInt32(finish.rawValue), "Live Ocean Drive window finish")
+        try traceCheck(tracer.areaLightCount == lights, "Live Ocean Drive window light sampling")
+        try traceCheck(
+            tracer.acceleration.refits == 0 && tracer.acceleration.rebuilds == 0, "Window update preserves BVH")
+    }
+    try check(.window, lights: 1)
+    scene.clock = .fixed(13_500)
+    try check(.glass, lights: 0)
+    scene.clock = .fixed(evening)
+    try check(.window, lights: 1)
+    scene.advance(120)
+    try check(.glass, lights: 0)
 }
 
 private func checkProductionSpheres(device: MTLDevice, queue: MTLCommandQueue) throws {

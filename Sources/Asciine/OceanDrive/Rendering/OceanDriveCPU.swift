@@ -7,7 +7,8 @@ final class OceanDriveCPU: CPURasterAdapter {
     private var posed: [OceanDriveIndexedMesh.Vertex]
     private var staticFaces: [(primitive: Int, polygons: [Projection])] = []
     private var movingPalms: [Int] = []
-    private var lighting = OceanDriveEnvironment.midnight
+    private var lighting: OceanDriveEnvironment
+    private var windows: OceanDriveWindows.Frame
     private var staticCount = 0
 
     private struct Projection {
@@ -26,6 +27,8 @@ final class OceanDriveCPU: CPURasterAdapter {
 
     init(scene: OceanDriveScene) {
         self.scene = scene
+        lighting = scene.environment
+        windows = scene.windowFrame
         let mesh = scene.geometry.mesh
         posed = mesh.vertices
         output = CPUGrid(cols: scene.cols, rows: scene.rows) { material, color in
@@ -94,11 +97,14 @@ final class OceanDriveCPU: CPURasterAdapter {
         let surface = source.surface.map { scene.geometry.mesh.surfaces[$0] }
         let anchor = surface?.center ?? (a.position + b.position + c.position) / 3
         let flat = useSurfaceNormal ? surface?.normal : nil
+        let roomLit = source.windowKey == 0 ? nil : windows.isLit(scene.windowIndex(for: source.windowKey))
+        let facadeSpill = car == nil ? scene.geometry.facadeSpills[source.owner] : nil
         func shade(_ normal: V3) -> OceanDriveSurface {
             OceanDriveSurface(
                 normal: normal, midpoint: anchor, pigment: source.material.color(paint: paint),
                 tag: source.owner << 8 | UInt32(source.material.finish.rawValue), car: car,
-                headlight: source.lamp?.isHeadlight == true, environment: environment)
+                headlight: source.lamp?.isHeadlight == true, roomLit: roomLit,
+                facadeSpill: facadeSpill, environment: environment)
         }
         let first = shade(flat ?? a.normal)
         let color = first.attributes
@@ -132,10 +138,12 @@ final class OceanDriveCPU: CPURasterAdapter {
         }
     }
 
-    // Keep the clipped projection when the sun moves.
+    // Keep the clipped projection when the sun moves or room lights toggle.
     private func relightStreet() {
-        guard lighting != scene.environment else { return }
+        let frame = scene.windowFrame
+        guard lighting != scene.environment || windows.revision != frame.revision else { return }
         lighting = scene.environment
+        windows = frame
         // Reuse the draw array's capacity and the stored geometry projections.
         triangles.removeAll(keepingCapacity: true)
         for face in staticFaces {

@@ -23,6 +23,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private var spots: [TraceSpotLight] = []
     private var headlightCount = 0
     private var spotBuffer: MTLBuffer?
+    private var windowBuffer: MTLBuffer?
+    private var windowRevision: UInt64?
     private let projection: simd_float4x4
     private let raster: MTLRenderPipelineState
     let resolve: MTLComputePipelineState
@@ -42,7 +44,10 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             let tag = triangle.owner << 8 | UInt32(triangle.material.finish.rawValue)
             let headlight = triangle.lamp?.isHeadlight == true
             let pigment = triangle.material.color()
-            let paintFactor = triangle.material.paintFactor
+            let facadeSpill = scene.geometry.facadeSpills[triangle.owner]
+            let paintOrRoom =
+                primitive < streetEnd
+                ? Float(scene.windowIndex(for: triangle.windowKey)) : triangle.material.paintFactor
             let surface = triangle.surface.map { source.surfaces[$0] }
             let i = triangle.indices
             let midpoint =
@@ -56,10 +61,10 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
                     vertex.deformationPart == nil && primitive < streetEnd
                     ? surface?.normal ?? vertex.normal : vertex.normal
                 let shade = OceanDriveSurface(
-                    normal: normal, midpoint: midpoint, pigment: pigment, tag: tag)
+                    normal: normal, midpoint: midpoint, pigment: pigment, tag: tag, facadeSpill: facadeSpill)
                 let key = RasterCorner(
-                    vertex: index, tag: tag, normal: normal, shade: shade.attributes, paintFactor: paintFactor,
-                    headlight: headlight)
+                    vertex: index, tag: tag, normal: normal, shade: shade.attributes,
+                    paintOrRoom: paintOrRoom, headlight: headlight)
                 if let previous = prepared[key] {
                     indices.append(previous)
                 } else {
@@ -71,7 +76,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
                             position: vertex.position, normal: normal, attributes: shade.attributes, tag: tag,
                             part: Int32(vertex.deformationPart ?? -1),
                             twoSided: triangle.material.finish.isTwoSided ? 1 : 0,
-                            headlight: headlight ? 1 : 0, paintFactor: paintFactor))
+                            headlight: headlight ? 1 : 0, paintOrRoom: paintOrRoom))
                 }
             }
         }
@@ -94,7 +99,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<RasterVertex>.offset(of: \.tag) == 48, MemoryLayout<RasterVertex>.offset(of: \.part) == 52,
             MemoryLayout<RasterVertex>.offset(of: \.twoSided) == 56,
             MemoryLayout<RasterVertex>.offset(of: \.headlight) == 58,
-            MemoryLayout<RasterVertex>.offset(of: \.paintFactor) == 60,
+            MemoryLayout<RasterVertex>.offset(of: \.paintOrRoom) == 60,
             MemoryLayout<PalmPart>.stride == 48,
             let parts = device.makeBuffer(bytes: partData, length: partData.count * MemoryLayout<PalmPart>.stride),
             let mesh = IndexedBuffers(device: device, vertices: vertices, indices: indices)
@@ -128,6 +133,16 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             spotBuffer = spots.withUnsafeBytes { command.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
             guard spotBuffer != nil else { return nil }
         }
+        let windows = scene.windowFrame
+        if windowRevision != windows.revision {
+            guard
+                let buffer = windows.words.withUnsafeBytes({
+                    command.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
+                })
+            else { return nil }
+            windowBuffer = buffer
+            windowRevision = windows.revision
+        }
         wind = SIMD4(scene.time, scene.windIntensity, scene.weather.wind.x, scene.weather.wind.y)
         scenePreparationTime = measureGeometry ? CACurrentMediaTime() - start : 0
         if let cpuProfile { cpuProfile.preparation += threadCPUTime() - cpuStart }
@@ -143,6 +158,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         encoder.setVertexBytes(&light, length: MemoryLayout.size(ofValue: light), index: 6)
         encoder.setVertexBytes(&tint, length: MemoryLayout.size(ofValue: tint), index: 7)
         encoder.setVertexBytes(&emission, length: MemoryLayout.size(ofValue: emission), index: 8)
+        encoder.setVertexBuffer(windowBuffer, offset: 0, index: 9)
         encoder.setRenderPipelineState(raster)
         encoder.setVertexBytes(&matrix, length: MemoryLayout.size(ofValue: matrix), index: 0)
         encoder.setVertexBytes(&wind, length: MemoryLayout.size(ofValue: wind), index: 2)
@@ -194,7 +210,7 @@ private struct RasterCorner: Hashable {
     let vertex, tag: UInt32
     let normal: V3
     let shade: SIMD4<Float>
-    let paintFactor: Float
+    let paintOrRoom: Float
     let headlight: Bool
 }
 
@@ -206,5 +222,6 @@ private struct RasterVertex {
     let tag: UInt32
     let part: Int32
     let twoSided, headlight: UInt16
-    let paintFactor: Float
+    /// Vehicle paint tint multiplier when `car.owner != 0`; window state index on street geometry.
+    let paintOrRoom: Float
 }
