@@ -66,6 +66,7 @@ struct RaytraceOptions {
     var width = 1080, height = 680
     var scale: CGFloat = 1
     var cellScale = CellScale.normal
+    var glyphStyle = GlyphStyle.classic
     var time: Float = 7.25
     var frozen = false
     var progressive = false
@@ -115,14 +116,19 @@ struct RaytraceOptions {
             default:
                 guard let value = args.popFirst() else { throw offscreenFailure("Missing value for \(option).") }
                 switch option {
+                case "--glyph-style":
+                    guard let value = GlyphStyle(rawValue: value) else {
+                        throw offscreenFailure("Expected --glyph-style \(GlyphStyle.arguments).")
+                    }
+                    glyphStyle = value
                 case "--cell-scale":
                     guard cellScaleArgument == nil else { throw offscreenFailure("Repeated option --cell-scale.") }
                     cellScaleArgument = value
                 case "--asset":
                     asset = value
                 case "--scene":
-                    guard let scene = SceneChoice(rawValue: value), scene != .aquarium else {
-                        throw offscreenFailure("Expected --scene spheres|ocean-drive.")
+                    guard let scene = SceneChoice(rawValue: value) else {
+                        throw offscreenFailure("Expected --scene aquarium|spheres|ocean-drive.")
                     }
                     self.scene = scene
                 case "--ocean-time":
@@ -239,6 +245,9 @@ struct RaytraceOptions {
         guard !(window && benchmark), window || (frames == nil && windowFPS == 60),
             diagnostics == nil || (!window && !benchmark)
         else { throw offscreenFailure("Diagnostics require an offscreen capture. Use --frames with --window.") }
+        if scene == .aquarium && mode.rasterBackend == nil {
+            throw offscreenFailure("Aquarium requires a raster mode.")
+        }
         guard !oceanOptions || scene == .oceanDrive else {
             throw offscreenFailure("Ocean time and rain require --scene ocean-drive.")
         }
@@ -361,8 +370,17 @@ final class RaytraceExperiment {
                 input = try ocean.makeTraceInput(device: device, options: options.oceanTraceOptions)
             default: throw offscreenFailure("This scene does not support path tracing.")
             }
+            renderer.selectConfiguration(
+                RenderConfiguration(technique: .pathTracing, backend: .gpu), sceneSupportsPathTracing: true)
             raytracer = try renderer.makePathTracer(input: input, settings: options.pathSettings)
         }
+        if let reason = renderer.selectGlyphStyle(options.glyphStyle) {
+            throw offscreenFailure(reason)
+        }
+    }
+
+    func selectGlyphStyle(_ style: GlyphStyle) throws {
+        if let reason = renderer.selectGlyphStyle(style) { throw offscreenFailure(reason) }
     }
 
     func draw(
@@ -429,7 +447,7 @@ func runRaytrace(_ arguments: [String]) throws {
     if arguments == ["--help"] {
         print(
             """
-            asciine-render raytrace [--scene spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--scale N]
+            asciine-render raytrace [--scene aquarium|spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)] [--scale N]
               Legacy alias: --denser (0.5).
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
@@ -471,6 +489,7 @@ func runRaytrace(_ arguments: [String]) throws {
 }
 
 private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, options: RaytraceOptions, device: MTLDevice) {
+    print("glyph_style=\(options.glyphStyle.rawValue)")
     let metrics = experiment.metrics
     let path = experiment.raytracer == nil ? "\(options.mode.rawValue) raster" : "Metal hardware triangle intersections"
     print("\(device.name) RT=\(device.supportsRaytracing) Apple9+=\(device.supportsFamily(.apple9)) path=\(path)")
@@ -623,11 +642,29 @@ private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) th
                         String(profile), trial, measuredFrames, wall * 1000 / n, prep * 1000 / n, gpu * 1000 / n,
                         n / wall,
                         update * 1000 / n, memory, stats))
+                if trial == 3 && profile && options.glyphStyle != .classic {
+                    try measureGlyphSwitch(experiment, options: options, target: target)
+                }
                 if trial == 3 && profile && !options.frozen {
                     try measureRefit(experiment, device: device)
                 }
             }
         }
+    }
+}
+
+private func measureGlyphSwitch(_ experiment: RaytraceExperiment, options: RaytraceOptions, target: MTLTexture) throws {
+    for pass in 1...3 {
+        try experiment.selectGlyphStyle(.classic)
+        try waitForRaytrace(experiment.draw(into: target))
+        let start = CACurrentMediaTime()
+        try experiment.selectGlyphStyle(options.glyphStyle)
+        let prepared = CACurrentMediaTime()
+        try waitForRaytrace(experiment.draw(into: target))
+        print(
+            String(
+                format: "switch=%d atlas_ms=%.4f first_frame_ms=%.4f", pass, 1000 * (prepared - start),
+                1000 * (CACurrentMediaTime() - prepared)))
     }
 }
 

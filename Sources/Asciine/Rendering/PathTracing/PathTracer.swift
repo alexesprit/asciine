@@ -146,7 +146,7 @@ final class PathTracer {
 
     func encode(
         camera: Camera, style: ASCIICompositeStyle, command: MTLCommandBuffer, timings counter: GPUStageTimings?,
-        samples: UInt32?
+        samples: UInt32?, preserveExplicitGlyphs: Bool = false
     ) throws {
         let start = CACurrentMediaTime()
         if input.needsHistoryReset?() == true
@@ -281,6 +281,8 @@ final class PathTracer {
             encoder.setTexture(tags, index: 2)
             encoder.setTexture(spotlightIrradiance, index: 3)
             overlay.bind(encoder)
+            var atlasFlag = preserveExplicitGlyphs ? UInt32(explicitGlyphBit) : 0
+            encoder.setBytes(&atlasFlag, length: MemoryLayout<UInt32>.stride, index: 7)
             let width = overlay.pipeline.threadExecutionWidth
             encoder.dispatchThreads(
                 MTLSize(width: metrics.cols, height: metrics.rows, depth: 1),

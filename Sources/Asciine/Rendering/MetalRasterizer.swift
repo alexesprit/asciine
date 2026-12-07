@@ -109,7 +109,7 @@ final class MetalRasterizer {
 
     func encode(
         _ frame: RasterGridFrame, layout: HUDLayout<MTLBuffer>, compactGlow: Bool, command: MTLCommandBuffer,
-        timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?
+        timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?, preserveExplicitGlyphs: Bool = false
     ) -> Bool {
         rasterPass.sampleBufferAttachments[0]?.sampleBuffer = nil
         timings?.attachRenderSamples(to: rasterPass, stage: .raster)
@@ -145,11 +145,13 @@ final class MetalRasterizer {
             return true
         }
 
+        var atlasFlag = preserveExplicitGlyphs ? UInt32(explicitGlyphBit) : 0
         guard
             dispatch(
                 .resolve, pipeline: frame.resolve, width: cells.width, height: cells.height,
                 bind: { enc in
                     frame.bindResolve(enc)
+                    enc.setBytes(&atlasFlag, length: MemoryLayout<UInt32>.stride, index: 7)
                     enc.setTexture(cells, index: 0)
                     enc.setTexture(glowA, index: 1)
                     enc.setTexture(attributes, index: 2)
@@ -172,7 +174,7 @@ final class MetalRasterizer {
         if layout.height > 0 {
             let start = cpuProfile != nil ? threadCPUTime() : 0
             let width = cells.width - 5
-            var dimensions = SIMD2<UInt32>(0, UInt32(layout.height))
+            var dimensions = SIMD4<UInt32>(0, UInt32(layout.height), atlasFlag, 0)
             let text = staging.contents().assumingMemoryBound(to: UInt8.self)
             memset(text, 255, width * layout.height)
             layout.writeLines(formatCount: { _ in "" }) { line, row in

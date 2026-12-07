@@ -4,7 +4,7 @@ import Metal
 private let usage = """
     Usage:
       asciine config show
-      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--glyph-style \(GlyphStyle.arguments)] [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         Legacy alias: --density normal|denser.
         FPS is a positive integer.
     """
@@ -24,7 +24,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
             flags,
             values: [
                 "--scene", "--cell-scale", "--density", "--fps", "--hud", "--backend", "--display-mode", "--ocean-time",
-                "--technique",
+                "--technique", "--glyph-style",
             ]
         )
         var changes: [String: Any] = [:]
@@ -45,6 +45,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
             case ("--hud", "on"), ("--hud", "off"): changes["hud"] = value == "on"
             case ("--scene", _) where SceneChoice(rawValue: value) != nil: changes["scene"] = value
             case ("--backend", _) where RenderBackend(rawValue: value) != nil: changes["backend"] = value
+            case ("--glyph-style", _) where GlyphStyle(rawValue: value) != nil: changes["glyphStyle"] = value
             case ("--technique", _) where RenderTechnique(rawValue: value) != nil: changes["technique"] = value
             default: throw CommandError("Invalid value \(value) for \(option).")
             }

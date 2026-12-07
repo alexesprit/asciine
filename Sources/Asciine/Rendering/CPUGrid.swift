@@ -1,10 +1,12 @@
 import QuartzCore
 
+let explicitGlyphBit: UInt8 = 0x80
+
 final class CPUGrid {
     let buf: CellBuffer
     private var cols: Int { buf.cols }
     private var rows: Int { buf.rows }
-    /// rgb + glyph index (0 = nothing, otherwise ASCII code - 32), one per cell
+    /// RGB and glyph index. Scalar styles use the high bit to select the Classic atlas.
     private(set) var cells: [UInt8]
     /// soft light around the characters, rgba per cell
     private(set) var glow: [UInt8]
@@ -23,7 +25,7 @@ final class CPUGrid {
         glowB = glowA
     }
 
-    func drawHUD(_ text: String, row: Int) {
+    func drawHUD(_ text: String, row: Int, styled: Bool = false) {
         var col = 4
         let tint = V3(0.50, 0.55, 0.63)
         for b in text.utf8 {
@@ -32,7 +34,7 @@ final class CPUGrid {
             cells[i * 4] = UInt8(tint.x * 255)
             cells[i * 4 + 1] = UInt8(tint.y * 255)
             cells[i * 4 + 2] = UInt8(tint.z * 255)
-            cells[i * 4 + 3] = b > 32 && b < 127 ? b - 32 : 0
+            cells[i * 4 + 3] = b > 32 && b < 127 ? (b - 32) | (styled ? explicitGlyphBit : 0) : 0
             col += 1
         }
     }
@@ -46,16 +48,20 @@ final class CPUGrid {
         }
     }
 
-    func pack(compactGlow: Bool, measure: Bool, profile: CPUFrameProfile?) -> CFTimeInterval {
+    func pack(
+        compactGlow: Bool, measure: Bool, profile: CPUFrameProfile?, preserveExplicitGlyphs: Bool = false
+    ) -> CFTimeInterval {
         let packingStart = profile != nil ? threadCPUTime() : 0
         let n = cols * rows
         for i in 0..<n {
-            let g = buf.glyph[i]
+            let source = buf.glyph[i]
+            let g = source & ~explicitGlyphBit
+            let atlasFlag = preserveExplicitGlyphs ? source & explicitGlyphBit : 0
             let c = buf.color[i]
             cells[i * 4] = UInt8(clamp01(c.x) * 255)
             cells[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
             cells[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
-            cells[i * 4 + 3] = g > 32 && g < 127 ? g - 32 : 0
+            cells[i * 4 + 3] = g > 32 && g < 127 ? (g - 32) | atlasFlag : 0
             glowA[i] = c * (emission?(buf.mat[i], c) ?? ink(g))
         }
         // blur: wide across, narrow down (cells are twice as tall as wide)
@@ -117,7 +123,7 @@ final class CPUGrid {
         for r in 0..<rows {
             var line = [UInt8]()
             for c in 0..<cols {
-                line.append(cells[(r * cols + c) * 4 + 3] + 32)
+                line.append((cells[(r * cols + c) * 4 + 3] & ~explicitGlyphBit) + 32)
             }
             out += String(decoding: line, as: UTF8.self) + "\n"
         }

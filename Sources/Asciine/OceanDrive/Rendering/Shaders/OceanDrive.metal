@@ -62,8 +62,9 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              constant uint4 &weather [[buffer(0)]], constant WetFootprint *lights [[buffer(1)]],
                              constant float &wetness [[buffer(2)]], constant uint &count [[buffer(3)]],
                              constant float4 *births [[buffer(4)]], constant RasterRoadLighting &road [[buffer(5)]],
-                             const device RoadSpot *spots [[buffer(6)]], constant uint2 &splash [[buffer(7)]],
-                             depth2d<float, access::read> depth [[texture(4)]],
+                             const device RoadSpot *spots [[buffer(6)]],
+                             constant uint &atlasFlag [[buffer(GRID_EXPLICIT_GLYPH_BUFFER)]],
+                             constant uint2 &splash [[buffer(8)]], depth2d<float, access::read> depth [[texture(4)]],
                              uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     float4 a = attrs.read(p);
@@ -105,18 +106,20 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
         color = color * (1 - 0.34f * wetness) + reflected * (wetness * (0.22f + grain * 0.67f));
         if (wetness * max(reflected.r, max(reflected.g, reflected.b)) > 0.13f) glyph = grain > 0.55f ? '=' : '-';
     }
+    bool explicitWeather = false;
     if (splash.y && road.headlightCount && finish == 2u) {
         uint age = oceanSplashAge(p, weather.x, splash);
         if (age < 5) {
             float3 beam = vehicleLightOnRoad(p, 64.0f * depth.read(p), float3(1), road, spots, road.headlightCount);
-            addOceanSplash(beam, age, color, glyph);
+            explicitWeather = addOceanSplash(beam, age, color, glyph);
         }
     }
     bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
     if (!emissive && count) {
-        addOceanRain(p, weather.xyz, count, births, finish == 0u || finish == 2u, color, glyph);
+        explicitWeather = addOceanRain(p, weather.xyz, count, births, finish == 0u || finish == 2u, color, glyph)
+            || explicitWeather;
     }
-    writeGlyph({glyph, color}, p, cells);
+    writeGlyph({glyph, color}, p, cells, explicitWeather ? atlasFlag : 0u);
     float weight = emissive ? smoothstep(OCEAN_BLOOM_THRESHOLD, 1.0f, max(color.r, max(color.g, color.b))) : 0.0f;
     glow.write(float4(color * weight, 0), p);
 }

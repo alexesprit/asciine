@@ -18,6 +18,7 @@ enum Settings {
         var hud = true
         var showPerformance = false
         var cellScale = CellScale.normal
+        var glyphStyle = GlyphStyle.classic
         var frameLimit = FrameLimit.fps30
         var scene = SceneChoice.aquarium
         var oceanRain = RainMode.off
@@ -36,6 +37,7 @@ enum Settings {
             if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
             if let v = source("hud") as? Bool { hud = v }
             if let v = source("showPerformance") as? Bool { showPerformance = v }
+            glyphStyle = GlyphStyle(saved: source("glyphStyle"))
             cellScale = CellScale(saved: source("cellScale"), legacyDenser: source("denser"))
             if let v = source("frameLimit") as? Int, let limit = FrameLimit(rawValue: v) { frameLimit = limit }
             if let v = source("backend") as? String, let backend = RenderBackend(rawValue: v) { self.backend = backend }
@@ -98,7 +100,7 @@ enum Settings {
             "showPerformance": values.showPerformance,
             "spanning": values.spanning, "cellScale": values.cellScale.rawValue,
             "frameLimit": values.frameLimit.rawValue, "backend": values.backend.rawValue,
-            "technique": values.technique.rawValue,
+            "technique": values.technique.rawValue, "glyphStyle": values.glyphStyle.rawValue,
         ]
         saved["denser"] = values.cellScale.legacyDenser
         if let data = try? PropertyListSerialization.data(fromPropertyList: saved, format: .xml, options: 0) {
@@ -123,6 +125,11 @@ enum Settings {
     static var showPerformance: Bool {
         get { current().showPerformance }
         set { var v = current(); v.showPerformance = newValue; save(v) }
+    }
+
+    static var glyphStyle: GlyphStyle {
+        get { current().glyphStyle }
+        set { var v = current(); v.glyphStyle = newValue; save(v) }
     }
 
     static var cellScale: CellScale {
@@ -183,6 +190,7 @@ final class SettingsSheet: NSObject {
     private let spanBox = NSButton(checkboxWithTitle: "Span displays", target: nil, action: nil)
     private let hudBox = NSButton(checkboxWithTitle: "Show the status line", target: nil, action: nil)
     private let performanceBox = NSButton(checkboxWithTitle: "Show performance stats", target: nil, action: nil)
+    private let glyphStylePopup = NSPopUpButton()
     private let cellScalePopup = NSPopUpButton()
     private let frameLimitPopup = NSPopUpButton()
     private let rainPopup = NSPopUpButton()
@@ -195,7 +203,7 @@ final class SettingsSheet: NSObject {
     var onChange: (() -> Void)?
 
     override init() {
-        let contentRect = NSRect(x: 0, y: 0, width: 805, height: 490)
+        let contentRect = NSRect(x: 0, y: 0, width: 805, height: 550)
         let previewRect = NSRect(x: 0, y: 0, width: 520, height: 450)
         window = NSWindow(
             contentRect: contentRect,
@@ -208,6 +216,11 @@ final class SettingsSheet: NSObject {
 
         let title = NSTextField(labelWithString: "Asciine")
         title.font = .boldSystemFont(ofSize: 14)
+        let glyphStyleLabel = NSTextField(labelWithString: "Glyph Style")
+        glyphStylePopup.addItems(withTitles: GlyphStyle.allCases.map(\.title))
+        glyphStylePopup.setAccessibilityLabel(glyphStyleLabel.stringValue)
+        glyphStylePopup.target = self
+        glyphStylePopup.action = #selector(changed)
         let cellScaleLabel = NSTextField(labelWithString: "Character size")
         let backendLabel = NSTextField(labelWithString: "Rendering backend")
         let techniqueLabel = NSTextField(labelWithString: "Technique")
@@ -274,7 +287,8 @@ final class SettingsSheet: NSObject {
 
         let stack = NSStackView(views: [
             title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, cellScaleRow, frameLimitRow,
-            backendRow, techniqueRow, techniqueNote, doneRow,
+            backendRow, techniqueRow, techniqueNote,
+            NSStackView(views: [glyphStyleLabel, glyphStylePopup]), doneRow,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -343,6 +357,8 @@ final class SettingsSheet: NSObject {
         techniquePopup.toolTip = unavailable?.message
         techniqueNote.stringValue = selection.fallbackReason?.message ?? ""
         techniqueNote.isHidden = techniqueNote.stringValue.isEmpty
+        let glyph = Settings.glyphStyle
+        glyphStylePopup.selectItem(withTitle: glyph.title)
     }
 
     @objc private func techniqueChanged() {
@@ -357,6 +373,7 @@ final class SettingsSheet: NSObject {
         Settings.hud = hudBox.state == .on
         Settings.showPerformance = performanceBox.state == .on
         Settings.cellScale = CellScale.allCases[cellScalePopup.indexOfSelectedItem]
+        Settings.glyphStyle = GlyphStyle.allCases[glyphStylePopup.indexOfSelectedItem]
         if let time = oceanPopup.titleOfSelectedItem { Settings.oceanTime = time }
         Settings.scene = SceneChoice.allCases[scenePopup.indexOfSelectedItem]
         if let title = backendPopup.titleOfSelectedItem,

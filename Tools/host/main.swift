@@ -103,6 +103,16 @@ if let layout = virtualLayout, let path = layoutPath {
     window.contentView = view
 }
 window.isReleasedWhenClosed = false
+if !hidden {
+    let selector = NSSelectorFromString("cyclePreviewGlyphStyle")
+    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        guard event.window === window, !event.isARepeat, event.charactersIgnoringModifiers == "g",
+            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        else { return event }
+        for saver in views where saver.responds(to: selector) { _ = saver.perform(selector) }
+        return nil
+    }
+}
 
 final class Closer: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }

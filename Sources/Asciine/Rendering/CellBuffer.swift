@@ -28,7 +28,7 @@ final class CellBuffer {
     var oid: [UInt16]
     var lum: [Float]
     var par: [V3]
-    var glyph: [UInt8]
+    var glyph: [UInt8]  // ASCII with an optional high bit for intentional font glyphs
     var color: [V3]
 
     init(cols: Int, rows: Int) {

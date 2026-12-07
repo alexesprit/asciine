@@ -116,6 +116,7 @@ Cell arm(float3 p, float l, Rim e, constant ResolveUniforms &u) {
 kernel void reef_resolve(
     constant ResolveUniforms &u [[buffer(0)]],
     device atomic_uint *count [[buffer(1)]],
+    constant uint &atlasFlag [[buffer(GRID_EXPLICIT_GLYPH_BUFFER)]],
     texture2d<float, access::write> cells [[texture(0)]],
     texture2d<float, access::write> glow [[texture(1)]],
     texture2d<float, access::read> attributes [[texture(2)]],
@@ -134,7 +135,7 @@ kernel void reef_resolve(
             case 2: cell = body(v.xyz, v.w, neighbors); break;
             case 3: cell = arm(v.xyz, v.w, neighbors.rim(), u); break;
         }
-        storeCell(cell, p, cells, glow);
+        storeCell(cell, p, cells, glow, material == 1u && v.w > 0.0f ? atlasFlag : 0u);
         visible = uint(material != 0 && (material != 3 || cell.glyph != 0));
     }
     if (u.countStatus != 0) {

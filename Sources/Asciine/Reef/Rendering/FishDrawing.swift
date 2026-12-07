@@ -27,7 +27,8 @@ extension Fish {
             let p = lerp(ab, mb, q)
             let cur = cam.project(p)
             let col = Fish.finColor(q - 0.5 / Float(n)) * (bright * (0.45 + 0.55 * fog(cur.z)))
-            buf.measureSubmission { buf.line(prev, cur, col) }
+            let glyph = strokeGlyph(cur.x - prev.x, cur.y - prev.y) | explicitGlyphBit
+            buf.measureSubmission { buf.stroke(prev, cur, col, mat: Mat.direct, oid: 0, glyph: glyph) }
             prev = cur
         }
     }
@@ -109,7 +110,7 @@ extension Fish {
             // only when the fish is so small that the eye could fall between cells
             let cols = Fish.eyeR * Fish.L * cam.focal * cam.aspect / sp.z
             if cols > 1.2 { continue }
-            buf.measureSubmission { buf.mark(sp, ch("@"), Fish.eyeTint, bias: -0.012) }
+            buf.measureSubmission { buf.mark(sp, ch("@") | explicitGlyphBit, Fish.eyeTint, bias: -0.012) }
         }
 
         let lit: Float = 0.95

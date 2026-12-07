@@ -4,6 +4,8 @@ import simd
 extension SpheresScene: PathTracingScene {
     var pathTracing: PathTracingScene? { self }
 
+    private static func traceTag(_ index: Int) -> UInt32 { (UInt32(index + 1) << 8) | 2 }
+
     func makeTraceInput(device _: MTLDevice) -> TraceScene {
         let meshes = [SphereMesh.ground, .sphere].map { mesh in
             TraceMesh(
@@ -22,7 +24,7 @@ extension SpheresScene: PathTracingScene {
                 colors.indices.map { index in
                     let radius = index == 0 ? 1 : SphereBall.defaults[index - 1].radius
                     return TraceInstance(
-                        mesh: index == 0 ? 0 : 1, tag: (UInt32(index + 1) << 8) | 2,
+                        mesh: index == 0 ? 0 : 1, tag: Self.traceTag(index),
                         materialBase: UInt32(index),
                         translation: index == 0 ? .zero : self.center(at: index - 1),
                         linear: matrix_identity_float3x3 * radius, normal: matrix_identity_float3x3, id: UInt64(index))

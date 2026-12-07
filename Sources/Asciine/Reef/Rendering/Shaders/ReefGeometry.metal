@@ -148,12 +148,13 @@ Surface fishVertex(uint id, const device FishVertex *pose, constant GeometryFram
     return {float4(p, min(light, 1.0f) * (0.45f + 0.55f * fog(eyeDepth(p, u)))), float4(v.local.xyz, 258)};
 }
 
-Detail mark(float3 p, uint glyph, float3 color, float bias = 0) {
-    return {float4(p, 0), float4(p, 0), float4(color, bias), 1u | (glyph << 24)};
+// Direct details carry atlas intent in the interpolant used for lighting by shaded geometry.
+Detail mark(float3 p, uint glyph, float3 color, float bias = 0, bool explicitGlyph = false) {
+    return {float4(p, float(explicitGlyph)), float4(p, float(explicitGlyph)), float4(color, bias), 1u | (glyph << 24)};
 }
 
-Detail line(float3 a, float3 b, float3 color) {
-    return {float4(a, 0), float4(b, 0), float4(color, 0), 1u};
+Detail line(float3 a, float3 b, float3 color, bool explicitGlyph = false) {
+    return {float4(a, float(explicitGlyph)), float4(b, float(explicitGlyph)), float4(color, 0), 1u};
 }
 
 Detail armFilament(uint id, const device float3 *nodes, const device float2 *arms,
@@ -173,7 +174,7 @@ Detail fishEye(uint id, constant GeometryFrame &f, constant ResolveUniforms &u) 
     float z = halfWidth(s) * sqrt(1.0f - (y * y) / (hh * hh)) * side;
     float3 p = world(float3(x, y, z + lateral(s, f)), f) + f.side.xyz * (side * 0.004f);
     if (0.044f * 1.2f * u.camera.w * u.grid.z / eyeDepth(p, u) > 1.2f) return {};
-    return mark(p, '@', float3(255, 236, 170) / 255.0f, -0.012f);
+    return mark(p, '@', float3(255, 236, 170) / 255.0f, -0.012f, true);
 }
 
 float3 finColor(float q) {
@@ -251,7 +252,7 @@ void fishRay(uint id, uint dorsal, uint anal, constant GeometryFrame &f, constan
         float q = float(k) / 7.0f;
         float3 p = mix(mix(a, mid, q), mix(mid, b, q), q);
         float3 color = finColor(q - 0.5f / 7.0f) * (bright * (0.45f + 0.55f * fog(eyeDepth(p, u))));
-        out[k - 1] = line(prev, p, color);
+        out[k - 1] = line(prev, p, color, true);
         prev = p;
     }
 }

@@ -39,6 +39,23 @@ struct SoftwareGridTests {
         #expect(grid.text() == "A  \n")
     }
 
+    @Test func scalarPackingPreservesOnlyTheWinningExplicitGlyph() {
+        let grid = CPUGrid(cols: 3, rows: 1)
+        let tint = V3(0.5, 0.25, 1)
+        grid.buf.stroke(V3(0, 0, 2), V3(2, 0, 2), tint, mat: 1, oid: 1, glyph: ch("|") | explicitGlyphBit)
+        grid.buf.plot(V3(0, 0, 3), ch("/"), .zero, mat: 1, oid: 2)
+        grid.buf.plot(V3(1, 0, 1), ch("/"), tint, mat: 1, oid: 2)
+        _ = grid.pack(compactGlow: true, measure: false, profile: nil)
+        let cells = grid.cells, glow = grid.glow
+        _ = grid.pack(compactGlow: true, measure: false, profile: nil, preserveExplicitGlyphs: true)
+        var expected = cells
+        expected[3] |= explicitGlyphBit
+        expected[11] |= explicitGlyphBit
+        #expect(grid.cells == expected)
+        #expect(grid.glow == glow)
+        #expect(grid.text() == "|/|\n")
+    }
+
     @Test func compactGlowExtendsTwoColumnsAndReplicatesEdges() {
         let grid = CPUGrid(cols: 5, rows: 1)
         grid.buf.color[0] = V3(1, 0, 0)

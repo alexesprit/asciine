@@ -175,7 +175,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             rain.grid.x, rain.grid.y, rain.grid.z, scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)
         var wetness = scene.weather.wetness
         var splash = rain.splash
-        encoder.setBytes(&splash, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 7)
+        encoder.setBytes(&splash, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 8)
         encoder.setBytes(&wetness, length: 4, index: 2)
         encoder.setBytes(&rain.count, length: 4, index: 3)
         encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 4)

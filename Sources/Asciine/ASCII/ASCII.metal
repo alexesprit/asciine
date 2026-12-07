@@ -18,12 +18,10 @@ vertex VOut ascii_vertex(uint vid [[vertex_id]]) {
     return o;
 }
 
-fragment float4 ascii_fragment(VOut in [[stage_in]],
-                              constant Uniforms &u [[buffer(0)]],
-                              texture2d<float> cells [[texture(0)]],
-                              texture2d<float> atlas [[texture(1)]],
-                              texture2d<float> glow [[texture(2)]],
-                              texture2d<uint, access::read> coverage [[texture(3)]]) {
+template <bool scalar>
+static float4 composite(VOut in, constant Uniforms &u, texture2d<float> cells,
+                        texture2d<float> atlas, texture2d<float> glow,
+                        texture2d<uint, access::read> coverage) {
     constexpr sampler lin(filter::linear, address::clamp_to_edge);
     float2 frag = in.pos.xy;
     float2 uv = frag / float2(u.rw, u.rh);
@@ -48,9 +46,31 @@ fragment float4 ascii_fragment(VOut in [[stage_in]],
         int gi = int(c.a * 255.0 + 0.5);
         if (gi > 0) {
             int2 lp = int2(floor(px)) - ci * int2(int(u.cw), int(u.ch));
+            if (scalar && (gi & 128)) {
+                gi &= 127;
+                lp.y += int(u.ch);
+            }
             float a = atlas.read(uint2(gi * int(u.cw) + lp.x, lp.y)).r;
             col = mix(col, c.rgb, a);
         }
     }
     return float4(col, 1.0);
+}
+
+fragment float4 ascii_fragment(VOut in [[stage_in]],
+                               constant Uniforms &u [[buffer(0)]],
+                               texture2d<float> cells [[texture(0)]],
+                               texture2d<float> atlas [[texture(1)]],
+                               texture2d<float> glow [[texture(2)]],
+                               texture2d<uint, access::read> coverage [[texture(3)]]) {
+    return composite<false>(in, u, cells, atlas, glow, coverage);
+}
+
+fragment float4 scalar_fragment(VOut in [[stage_in]],
+                               constant Uniforms &u [[buffer(0)]],
+                               texture2d<float> cells [[texture(0)]],
+                               texture2d<float> atlas [[texture(1)]],
+                               texture2d<float> glow [[texture(2)]],
+                               texture2d<uint, access::read> coverage [[texture(3)]]) {
+    return composite<true>(in, u, cells, atlas, glow, coverage);
 }

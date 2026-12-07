@@ -54,6 +54,7 @@ func effectiveSettings(_ values: [String: Any]) -> [String: Any] {
     var settings: [String: Any] = [
         "spanning": values["spanning"] as? Bool ?? false,
         "hud": values["hud"] as? Bool ?? true, "showPerformance": values["showPerformance"] as? Bool ?? false,
+        "glyphStyle": GlyphStyle(saved: values["glyphStyle"]).rawValue,
         "cellScale": cellScale.rawValue, "frameLimit": frameLimit.rawValue,
         "scene": (SceneChoice(rawValue: values["scene"] as? String ?? "") ?? .aquarium).rawValue,
         "backend": (RenderBackend(rawValue: values["backend"] as? String ?? "") ?? .cpu).rawValue,

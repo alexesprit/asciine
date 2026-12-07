@@ -23,6 +23,10 @@ final class ASCIIPresenter {
     private let device: MTLDevice
     private let pipeline: MTLRenderPipelineState
     private(set) var atlas: MTLTexture?
+    private var experimentalPipeline: MTLRenderPipelineState?
+    private var experimentalAtlas: MTLTexture?
+    private var glyphStyle = GlyphStyle.classic
+    private let pixelFormat: MTLPixelFormat
 
     init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
         precondition(
@@ -32,6 +36,7 @@ final class ASCIIPresenter {
                 && MemoryLayout<CompositeUniforms>.offset(of: \.gradientBottom) == 48
                 && MemoryLayout<CompositeUniforms>.offset(of: \.surfaceBacking) == 64)
         self.device = device
+        self.pixelFormat = pixelFormat
         let lib = try ShaderLibrary.load("ASCII", device: device)
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = lib.makeFunction(name: "ascii_vertex")
@@ -41,7 +46,72 @@ final class ASCIIPresenter {
     }
 
     func resizeAtlas(cw: Int, ch: Int) {
+        glyphStyle = .classic
+        experimentalAtlas = nil
+        experimentalPipeline = nil
         atlas = makeAtlas(cw: cw, ch: ch)
+    }
+
+    func selectGlyphStyle(_ style: GlyphStyle) -> Bool {
+        guard style != glyphStyle else { return true }
+        if style == .classic {
+            glyphStyle = style
+            experimentalAtlas = nil
+            experimentalPipeline = nil
+            return true
+        }
+        guard let atlas else { return false }
+        let alternate = makeScalarAtlas(style, classic: atlas)
+        guard let alternate else { return false }
+        if glyphStyle == .classic {
+            do {
+                let lib = try ShaderLibrary.load("ASCII", device: device)
+                let descriptor = MTLRenderPipelineDescriptor()
+                descriptor.vertexFunction = lib.makeFunction(name: "ascii_vertex")
+                descriptor.fragmentFunction = lib.makeFunction(name: "scalar_fragment")
+                descriptor.colorAttachments[0].pixelFormat = pixelFormat
+                experimentalPipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            } catch {
+                return false
+            }
+        }
+        glyphStyle = style
+        experimentalAtlas = alternate
+        return true
+    }
+
+    private func makeScalarAtlas(_ style: GlyphStyle, classic: MTLTexture) -> MTLTexture? {
+        let width = classic.width, ch = classic.height, cw = width / 96
+        var font = [UInt8](repeating: 0, count: width * ch)
+        classic.getBytes(&font, bytesPerRow: width, from: MTLRegionMake2D(0, 0, width, ch), mipmapLevel: 0)
+        let coverage = (0..<96).map { index in
+            (0..<ch).reduce(0) { sum, y in
+                let start = y * width + index * cw
+                return font[start..<(start + cw)].reduce(sum) { $0 + Int($1) }
+            }
+        }
+        let ramp = GlyphMasks.ramp(style, width: cw, height: ch)
+        let candidates = ramp.map(GlyphMasks.ink)
+        let peak = coverage.max() ?? 0
+        var masks = font + font
+        for (index, ink) in coverage.enumerated() {
+            let mask = ramp[GlyphMasks.nearest(to: ink, sourceMax: peak, candidates: candidates)]
+            for y in 0..<ch {
+                let start = y * width + index * cw
+                masks.replaceSubrange(start..<(start + cw), with: mask[(y * cw)..<((y + 1) * cw)])
+            }
+        }
+        return upload(masks, width: width, height: ch * 2)
+    }
+
+    private func upload(_ mask: [UInt8], width: Int, height: Int) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: mask, bytesPerRow: width)
+        return texture
     }
 
     private func makeAtlas(cw: Int, ch: Int) -> MTLTexture? {
@@ -104,10 +174,10 @@ final class ASCIIPresenter {
         }
         guard let enc = command.makeRenderCommandEncoder(descriptor: compositePass) else { return false }
         enc.label = "Final compositing"
-        enc.setRenderPipelineState(pipeline)
+        enc.setRenderPipelineState(experimentalPipeline ?? pipeline)
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         enc.setFragmentTexture(grid.cells, index: 0)
-        enc.setFragmentTexture(atlas, index: 1)
+        enc.setFragmentTexture(glyphStyle.isScalar ? experimentalAtlas : atlas, index: 1)
         enc.setFragmentTexture(grid.glow, index: 2)
         enc.setFragmentTexture(coverage, index: 3)
         timings?.sampleRender(enc, stage: .composite, end: false)

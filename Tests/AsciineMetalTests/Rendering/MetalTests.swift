@@ -85,6 +85,70 @@ struct MetalTests {
         #expect(cleared[4].enumerated().allSatisfy { $0.offset % 4 == 3 ? $0.element == 255 : $0.element == 0 })
     }
 
+    @Test(arguments: SceneChoice.allCases)
+    func scalarSwitchKeepsRasterResourcesAndPreservesClassic(choice: SceneChoice) throws {
+        let (renderer, target, queue) = try offscreen(width: 640, height: 480)
+        renderer.selectBackend(.gpu)
+        let scene = choice.make(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        func image() throws -> [UInt8] {
+            try complete(drawOffscreen(renderer, scene, into: target))
+            return try #require(readOffscreen([target], queue: queue).first)
+        }
+        let original = try image()
+        let grid = try #require(renderer.gridTextures?.cells)
+        #expect(renderer.selectGlyphStyle(.dots) == nil)
+        let dots = try image()
+        #expect(dots != original)
+        #expect(renderer.gridTextures?.cells === grid)
+        #expect(renderer.selectGlyphStyle(.classic) == nil)
+        #expect(try image() == original)
+        #expect(renderer.gridTextures?.cells === grid)
+    }
+
+    @Test func reefScalarGlyphsKeepTheWinningEyeAndFinStrokes() throws {
+        let (renderer, target, queue) = try offscreen(width: 240, height: 144)
+        renderer.selectBackend(.gpu)
+        renderer.hud.showStatus = false
+        let scene = SceneChoice.aquarium.make(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        scene.advance(2)
+        func layers() throws -> [[UInt8]] {
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let grid = try #require(renderer.gridTextures)
+            let raster = try #require(renderer.rasterTextures)
+            return try readOffscreen([grid.cells, grid.glow, raster.tags, raster.depth], queue: queue)
+        }
+        let classic = try layers()
+        #expect(renderer.selectGlyphStyle(.dots) == nil)
+        let styled = try layers()
+        #expect(Array(classic.dropFirst()) == Array(styled.dropFirst()))
+        let cells = styled[0]
+        let tags = words(classic[2])
+        var markedEye = 0, markedStroke = 0, unmarkedStroke = 0
+        for i in tags.indices {
+            let offset = i * 4 + 3
+            #expect(cells[offset] & ~explicitGlyphBit == classic[0][offset])
+            #expect(cells[(offset - 3)..<offset] == classic[0][(offset - 3)..<offset])
+            let glyph = UInt8(tags[i] >> 24)
+            let explicit = cells[offset] & explicitGlyphBit != 0
+            if explicit {
+                #expect(tags[i] & 255 == 1)
+                if glyph == ch("@") {
+                    markedEye += 1
+                } else {
+                    #expect(Array("-|/\\".utf8).contains(glyph))
+                    markedStroke += 1
+                }
+            } else if tags[i] & 255 == 1 && Array("-|/\\".utf8).contains(glyph) {
+                unmarkedStroke += 1
+            }
+        }
+        #expect(markedEye == 1)
+        #expect(markedStroke > 0)
+        #expect(unmarkedStroke > 0)
+    }
+
     @Test func hudRemainsVisibleWithoutBloom() throws {
         try checkHUDCounters(device: device)
     }
@@ -260,13 +324,21 @@ extension MetalTests {
         try #require(!pavementInterior.isEmpty)
         #expect(pavementInterior.allSatisfy { windy.tags[$0] == still.tags[$0] })
 
-        let rain = try sample(street(rain: .on))
+        let wet = street(rain: .on)
+        let rain = try sample(wet)
         #expect(rain.tags == still.tags)
         let streaks = rain.tags.indices.filter { [UInt8(15), 60, 92].contains(rain.cells[$0 * 4 + 3]) }
         try #require(!streaks.isEmpty)
         let finishes = streaks.map { rain.tags[$0] & 255 }
         #expect(finishes.allSatisfy { $0 != 5 && $0 != 6 })
         #expect(finishes.contains { $0 != 0 && $0 != 2 })
+        #expect(renderer.selectGlyphStyle(.blocks) == nil)
+        let styledRain = try sample(wet)
+        var expected = rain.cells
+        for index in streaks { expected[index * 4 + 3] |= explicitGlyphBit }
+        #expect(styledRain.cells == expected)
+        #expect(styledRain.tags == rain.tags)
+        #expect(try sample(dry).cells == windy.cells)
     }
 
     @Test func alternateSceneDensityAndBackendReplacesGridAndKeepsWorldRevision() throws {

@@ -24,6 +24,7 @@ kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[tex
                                constant float4 *births [[buffer(1)]],
                                constant uint4 &traffic [[buffer(2)]],
                                constant uint2 &splash [[buffer(3)]],
+                               constant uint &atlasFlag [[buffer(GRID_EXPLICIT_GLYPH_BUFFER)]],
                                uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     uint tag = tags.read(p).x;
@@ -64,7 +65,7 @@ kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[tex
         splashed = addOceanRain(p, weather.xyz, weather.w, births, allowDistant, cell.color, cell.glyph) || splashed;
     }
     if (splashed) {
-        cells.write(float4(packRGB(cell.color), float(cell.glyph - 32) / 255.0f), p);
+        cells.write(float4(packRGB(cell.color), glyphIndex(cell.glyph, atlasFlag)), p);
         return;
     }
     if (vehicleLift) cells.write(displayed, p);

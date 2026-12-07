@@ -1,7 +1,7 @@
 #include "Grid.h"
 
 kernel void grid_hud(
-    constant uint2 &layout [[buffer(0)]],
+    constant uint4 &layout [[buffer(0)]],
     const device uchar *text [[buffer(1)]],
     device atomic_uint *count [[buffer(2)]],
     texture2d<float, access::write> cells [[texture(0)]],
@@ -21,7 +21,7 @@ kernel void grid_hud(
         }
         if (divisor > 0) g = uchar('0' + n / divisor % 10);
     }
-    if (g != 255) writeGlyph({g, float3(0.50f, 0.55f, 0.63f)}, p + uint2(4, 2), cells);
+    if (g != 255) writeGlyph({g, float3(0.50f, 0.55f, 0.63f)}, p + uint2(4, 2), cells, layout.z);
 }
 
 kernel void grid_blur(

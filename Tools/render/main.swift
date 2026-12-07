@@ -73,6 +73,7 @@ var debug = false
 var choice = SceneChoice.aquarium
 var backend = RenderBackend.cpu
 var technique = RenderTechnique.rasterization
+var glyphStyle = GlyphStyle.classic
 var rainMode: RainMode?
 var oceanTime: OceanDriveClock?
 var denser = false
@@ -123,6 +124,12 @@ while !args.isEmpty {
             exit(2)
         }
         oceanTime = clock
+    case "--glyph-style":
+        guard let selected = GlyphStyle(rawValue: value()) else {
+            FileHandle.standardError.write(Data("Expected --glyph-style \(GlyphStyle.arguments).\n".utf8))
+            exit(2)
+        }
+        glyphStyle = selected
     case "--technique":
         guard let selected = RenderTechnique(rawValue: value()) else {
             FileHandle.standardError.write(Data("Expected --technique rasterization|path-tracing.\n".utf8))
@@ -147,6 +154,11 @@ while !args.isEmpty {
 
 if (rainMode != nil || oceanTime != nil) && (choice != .oceanDrive || compare) {
     FileHandle.standardError.write(Data("Weather and time options require an Ocean Drive capture.\n".utf8))
+    exit(2)
+}
+
+if glyphStyle != .classic && (asText || compare) {
+    FileHandle.standardError.write(Data("--text and --compare use Classic. Use PNG or video for other styles.\n".utf8))
     exit(2)
 }
 
@@ -208,12 +220,17 @@ if let reason = renderer.selection.fallbackReason {
     FileHandle.standardError.write(Data((reason.message + "\n").utf8))
     exit(2)
 }
+if let reason = renderer.selectGlyphStyle(glyphStyle) {
+    FileHandle.standardError.write(Data((reason + "\n").utf8))
+    exit(2)
+}
 renderer.hud.showStatus = hud
 if technique == .pathTracing {
     FileHandle.standardError.write(Data("Path tracing · Metal GPU\n".utf8))
 }
 FileHandle.standardError.write(
-    "grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(using: .utf8)!)
+    "\(glyphStyle.title) · grid \(renderer.cols)x\(renderer.rows), cell \(renderer.cellW)x\(renderer.cellH) px\n".data(
+        using: .utf8)!)
 
 let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
 td.usage = [.renderTarget, .shaderRead]

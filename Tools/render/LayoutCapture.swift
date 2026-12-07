@@ -9,6 +9,7 @@ func captureLayout(_ arguments: [String]) throws {
     let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
     var args = arguments.dropFirst(2)
     var backend = RenderBackend.cpu
+    var glyphStyle = GlyphStyle.classic
     var tick = 0
     var boundaries = false
     var diagnostics = false
@@ -17,6 +18,11 @@ func captureLayout(_ arguments: [String]) throws {
         case "--backend":
             guard let raw = args.popFirst(), let value = RenderBackend(rawValue: raw) else { throw GridSetupError() }
             backend = value
+        case "--glyph-style":
+            guard let raw = args.popFirst(), let style = GlyphStyle(rawValue: raw) else {
+                throw offscreenFailure("Expected --glyph-style \(GlyphStyle.arguments).")
+            }
+            glyphStyle = style
         case "--tick":
             guard let raw = args.popFirst(), let value = Int(raw), value >= 0 else { throw GridSetupError() }
             tick = value
@@ -42,6 +48,7 @@ func captureLayout(_ arguments: [String]) throws {
         else { throw GridSetupError() }
         renderer.layout(pixels: display.pixels, scale: display.scale)
         renderer.selectBackend(backend)
+        if let reason = renderer.selectGlyphStyle(glyphStyle) { throw offscreenFailure(reason) }
         renderer.hud = RenderHUD(showStatus: false, performance: diagnostics ? ["\(display.id)  tick \(tick)"] : [])
         let scene = world.makeView(display: display, metrics: renderer.metrics)
         let width = Int(display.pixels.width), height = Int(display.pixels.height)

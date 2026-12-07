@@ -3,6 +3,9 @@
 using namespace metal;
 #pragma clang fp contract(off)
 
+// Slot reserved for the presenter’s atlas selection flag in scene resolve and post-resolve kernels.
+#define GRID_EXPLICIT_GLYPH_BUFFER 7
+
 struct Cell {
     uchar glyph;
     float3 color;
@@ -22,15 +25,17 @@ static inline float3 packRGB(float3 color) {
     return float3(uchar3(saturate(color) * 255.0f)) / 255.0f;
 }
 
-static inline void writeGlyph(Cell cell, uint2 p, texture2d<float, access::write> cells) {
-    uchar g = cell.glyph;
-    float index = g > 32 && g < 127 ? float(g - 32) : 0.0f;
-    cells.write(float4(packRGB(cell.color), index / 255.0f), p);
+static inline float glyphIndex(uchar glyph, uint atlasFlag = 0) {
+    return glyph > 32 && glyph < 127 ? float(uint(glyph - 32) | atlasFlag) / 255.0f : 0.0f;
+}
+
+static inline void writeGlyph(Cell cell, uint2 p, texture2d<float, access::write> cells, uint atlasFlag = 0) {
+    cells.write(float4(packRGB(cell.color), glyphIndex(cell.glyph, atlasFlag)), p);
 }
 
 static inline void storeCell(Cell cell, uint2 p, texture2d<float, access::write> cells,
-               texture2d<float, access::write> glow) {
-    writeGlyph(cell, p, cells);
+               texture2d<float, access::write> glow, uint atlasFlag = 0) {
+    writeGlyph(cell, p, cells, atlasFlag);
     glow.write(float4(cell.color * ink(cell.glyph), 0.0f), p);
 }
 

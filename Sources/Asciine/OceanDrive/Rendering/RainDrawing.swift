@@ -38,7 +38,7 @@ extension OceanDriveScene {
                             x: x, y: y, depth: buf.depth[i], albedo: V3(repeating: 1), lamps: headlights)
                         if beam.max() > 0.035 {
                             buf.color[i] += beam * (1.55 - Float(age) * 0.23)
-                            buf.glyph[i] = age < 2 ? ch(":") : ch("'")
+                            buf.glyph[i] = (age < 2 ? ch(":") : ch("'")) | explicitGlyphBit
                         }
                     }
                 }
@@ -79,7 +79,7 @@ extension RainGeneration {
                     default: if !drop.foreground { continue }
                     }
                     buf.color[i] += color * (drop.light / Float(1 + k))
-                    buf.glyph[i] = glyph
+                    buf.glyph[i] = glyph | explicitGlyphBit
                 }
             }
         }

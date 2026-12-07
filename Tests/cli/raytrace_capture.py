@@ -46,8 +46,10 @@ def main():
                   "--time", "0.17", "--samples", "4")
         dry_overlay = capture(root, "hidden-rain", *common)
         wet_overlay = capture(root, "visible-rain", *common, "--visible-rain")
+        styled_overlay = capture(root, "styled-rain", *common, "--visible-rain", "--glyph-style", "blocks")
         for file in ("tags.u32", "effects.f32", "attributes.f32", "raw-attributes.f32"):
             assert (dry_overlay / file).read_bytes() == (wet_overlay / file).read_bytes(), file
+            assert (styled_overlay / file).read_bytes() == (wet_overlay / file).read_bytes(), file
         a, b = [(folder / "cells.rgba8").read_bytes() for folder in (dry_overlay, wet_overlay)]
         tags = words(wet_overlay, "tags.u32")
         changed = [i for i in range(len(tags)) if a[i*4:i*4+4] != b[i*4:i*4+4]]
@@ -56,6 +58,10 @@ def main():
         assert any(tags[i][0] & 255 not in (0, 2) and b[i*4+3] in rain_glyphs for i in changed), "Foreground rain"
         splashes = [i for i in changed if b[i*4+3] == ord("'") - 32]
         assert splashes and all(tags[i][0] & 255 == 2 for i in splashes), "Headlight splashes on pavement"
+        expected = bytearray(b)
+        for i in changed:
+            expected[i * 4 + 3] |= 128
+        assert (styled_overlay / "cells.rgba8").read_bytes() == expected, "Explicit rain atlas flags"
         assert all(math.isfinite(value) and value >= 0
                    for rgba in struct.iter_unpack("<4f", (wet_overlay / "raw-attributes.f32").read_bytes())
                    for value in rgba), "Finite nonnegative raw radiance"

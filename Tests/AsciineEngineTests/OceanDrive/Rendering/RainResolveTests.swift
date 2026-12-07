@@ -66,7 +66,7 @@ struct RainResolveTests {
             case OceanDriveGeometry.Finish.neon.rawValue, OceanDriveGeometry.Finish.window.rawValue:
                 throw VerificationFailure("Wet resolve painted over an emissive surface.")
             default:
-                guard rainGlyphs.contains(buf.glyph[i]) else {
+                guard rainGlyphs.contains(buf.glyph[i] & ~explicitGlyphBit) else {
                     throw VerificationFailure("Expected a foreground rain stroke over geometry.")
                 }
                 foreground += 1
@@ -85,7 +85,7 @@ struct RainResolveTests {
         let buf = cpu.output.buf
         func splashes() -> [Int] {
             _ = cpu.render(measure: false, profile: nil)
-            return buf.glyph.indices.filter { buf.glyph[$0] == ch("'") }
+            return buf.glyph.indices.filter { buf.glyph[$0] == ch("'") | explicitGlyphBit }
         }
         #expect(splashes().isEmpty)
         scene.advance(1)

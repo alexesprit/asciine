@@ -58,6 +58,15 @@ public final class AsciineView: ScreenSaverView {
     private var benchmarkReef: BenchmarkReef?
     #endif
     private var cellScale = CellScale.normal
+    private var glyphStyleOverride: GlyphStyle?
+    private var glyphFallback: String?
+
+    @objc public func cyclePreviewGlyphStyle() {
+        let styles = GlyphStyle.allCases
+        let index = styles.firstIndex(of: glyphStyleOverride ?? Settings.glyphStyle) ?? 0
+        glyphStyleOverride = styles[(index + 1) % styles.count]
+        log.info("preview glyph style: \(self.glyphStyleOverride?.rawValue ?? "classic", privacy: .public)")
+    }
     private var frameLimit = FrameLimit.fps30
     private var unlimitedFramePending = false
     private var sheet: SettingsSheet?
@@ -771,6 +780,13 @@ public final class AsciineView: ScreenSaverView {
             renderer.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene.pathTracing != nil)
         }
 
+        let requestedGlyph = glyphStyleOverride ?? Settings.glyphStyle
+        let fallback = renderer.selectGlyphStyle(requestedGlyph)
+        if glyphFallback != fallback {
+            glyphFallback = fallback
+            if let fallback { log.notice("Glyph style: \(fallback, privacy: .public) Showing Classic.") }
+        }
+
         let now = CACurrentMediaTime()
         let dt = lastFrame == 0 ? animationTimeInterval : now - lastFrame
         lastFrame = now
@@ -835,6 +851,11 @@ public final class AsciineView: ScreenSaverView {
             } else if renderer.technique == .pathTracing {
                 status = "Path tracing · \(renderer.backend.title)"
             }
+        }
+        if let glyphFallback {
+            status += (status.isEmpty ? "" : "\n") + glyphFallback + " Showing Classic."
+        } else if renderer.glyphStyle != .classic && (showStatus || glyphStyleOverride != nil) {
+            status += (status.isEmpty ? "" : "\n") + renderer.glyphStyle.title
         }
         hudOverlay.update(
             HUDLayout(

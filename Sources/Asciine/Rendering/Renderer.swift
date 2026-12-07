@@ -3,6 +3,7 @@ import QuartzCore
 
 final class SceneRenderer {
     var hud = RenderHUD()
+    private(set) var glyphStyle = GlyphStyle.classic
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let presenter: ASCIIPresenter
@@ -46,6 +47,17 @@ final class SceneRenderer {
     var rasterTextures: (attributes: MTLTexture, tags: MTLTexture, depth: MTLTexture)? {
         guard backend == .gpu, let gpu else { return nil }
         return (gpu.grid.attributes, gpu.grid.tags, gpu.grid.depth)
+    }
+
+    @discardableResult
+    func selectGlyphStyle(_ requested: GlyphStyle) -> String? {
+        guard presenter.selectGlyphStyle(requested) else {
+            _ = presenter.selectGlyphStyle(.classic)
+            glyphStyle = .classic
+            return "Could not allocate the requested glyph resources."
+        }
+        glyphStyle = requested
+        return nil
     }
 
     func selectBackend(_ requested: RenderBackend) {
@@ -207,8 +219,12 @@ final class SceneRenderer {
         let timing = cpu.render(measure: measure, profile: profile)
         let layout = hud.layout(for: scene, counter: cpu.hudCounter)
         let start = measure ? CACurrentMediaTime() : 0
-        let glow = cpu.output.pack(compactGlow: scene.style.compactGlow, measure: measure, profile: profile)
-        layout.writeLines(formatCount: String.init) { cpu.output.drawHUD($0, row: $1 + 2) }
+        let glow = cpu.output.pack(
+            compactGlow: scene.style.compactGlow, measure: measure, profile: profile,
+            preserveExplicitGlyphs: glyphStyle.isScalar)
+        layout.writeLines(formatCount: String.init) {
+            cpu.output.drawHUD($0, row: $1 + 2, styled: glyphStyle.isScalar)
+        }
         return measure
             ? FrameTimings(
                 geometry: timing.geometry, resolve: timing.resolve,
@@ -244,7 +260,7 @@ final class SceneRenderer {
             guard
                 gpu.grid.encode(
                     frame, layout: layout, compactGlow: style.compactGlow, command: cmd, timings: timings,
-                    cpuProfile: cpuProfile)
+                    cpuProfile: cpuProfile, preserveExplicitGlyphs: glyphStyle.isScalar)
             else { return nil }
             if collectOverlayStatus, let counter = frame.hudCounter {
                 copyOverlayCounter(counter, command: cmd)
@@ -276,7 +292,8 @@ final class SceneRenderer {
         }
 
         return finish(
-            grid, style: style, coverage: coverage, command: cmd, pass: pass, drawable: drawable, timings: timings)
+            grid, style: style, coverage: coverage, command: cmd, pass: pass,
+            drawable: drawable, timings: timings)
     }
 
     private func drawPathTracing(
@@ -334,7 +351,9 @@ final class SceneRenderer {
             throw previous.error ?? PathTracingError("Prior Metal path tracing command failed.")
         }
         let style = tracer.compositeStyle ?? fallbackStyle()
-        try tracer.encode(camera: camera, style: style, command: cmd, timings: timings, samples: samples)
+        try tracer.encode(
+            camera: camera, style: style, command: cmd, timings: timings, samples: samples,
+            preserveExplicitGlyphs: glyphStyle.isScalar)
         guard
             let frame = finish(
                 tracer.grid, style: style, coverage: style.surfaceBacking.w > 0 ? tracer.coverage : nil,
@@ -369,7 +388,8 @@ final class SceneRenderer {
     }
 
     private func finish(
-        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?, command cmd: MTLCommandBuffer,
+        _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?,
+        command cmd: MTLCommandBuffer,
         pass: MTLRenderPassDescriptor, drawable: MTLDrawable?, timings: GPUStageTimings?
     ) -> MTLCommandBuffer? {
         guard
