@@ -1,4 +1,4 @@
 pre-push:
   commands:
     ci:
-      run: make ci
+      run: make lint format test
