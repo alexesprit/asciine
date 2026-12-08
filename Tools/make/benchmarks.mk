@@ -1,6 +1,6 @@
 # Instrumented energy benchmark builds and Unlimited FPS comparisons.
 
-export FPS_REFERENCE
+export FPS_REFERENCE FPS_CANDIDATE FPS_WARMUP FPS_DURATION FPS_REPETITIONS
 
 .PHONY: benchmark-saver benchmark-tool fps-snapshot check-fps
 
@@ -34,9 +34,20 @@ check-fps: $(TOOLS_DIR)/asciine-host $(ENERGY_DIR)/asciine-benchmark
 fps-snapshot check-fps:
 	@set -eu; \
 		if [ "$@" = check-fps ] && ! test -f "$$FPS_REFERENCE/Contents/MacOS/Asciine"; then \
-			echo "Set FPS_REFERENCE to the .saver bundle printed by make fps-snapshot" >&2; exit 1; \
+			echo "Set FPS_REFERENCE to a before .saver bundle" >&2; exit 1; \
 		fi; \
 		mkdir -p $(TOOLS_DIR); run=$$(mktemp -d $(TOOLS_DIR)/fps.XXXXXX); \
-		$(MAKE) saver SAVER_DIR="$$run" ARCHS="$$(uname -m)" SAVER_BUILD_MODE=energy; \
-		if [ "$@" = fps-snapshot ]; then echo "$$PWD/$$run/$(NAME).saver"; \
-		else $(ENERGY_DIR)/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$run/$(NAME).saver" "$$run/results"; fi
+		if [ "$@" = fps-snapshot ]; then \
+			$(MAKE) saver SAVER_DIR="$$run" ARCHS="$$(uname -m)" SAVER_BUILD_MODE=energy; \
+			echo "$$PWD/$$run/$(NAME).saver"; \
+		else \
+			after="$${FPS_CANDIDATE:-}"; \
+			if [ -z "$$after" ]; then \
+				$(MAKE) saver SAVER_DIR="$$run" ARCHS="$$(uname -m)" SAVER_BUILD_MODE=energy; \
+				after="$$run/$(NAME).saver"; \
+			elif ! test -f "$$after/Contents/MacOS/Asciine"; then \
+				echo "FPS_CANDIDATE must point to an .saver bundle" >&2; exit 1; \
+			fi; \
+			$(ENERGY_DIR)/asciine-benchmark fps-compare "$$FPS_REFERENCE" "$$after" "$$run/results" \
+				--warmup "$${FPS_WARMUP:-5}" --duration "$${FPS_DURATION:-12}" --repetitions "$${FPS_REPETITIONS:-4}"; \
+		fi

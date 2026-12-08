@@ -85,7 +85,8 @@ let usage = """
         [--repetitions COUNT] [--order forward|reverse|alternating|counterbalanced|abba]
         [--preflight | --verify-only]
         TARGET: [LABEL=]cpu|gpu[@SAVER_PATH|@installed]
-      asciine-benchmark fps-compare BEFORE_SAVER AFTER_SAVER NEW_OUTPUT_DIRECTORY
+      asciine-benchmark fps-compare BEFORE_SAVER AFTER_SAVER NEW_OUTPUT_DIRECTORY [--warmup SECONDS] [--duration SECONDS] [--repetitions COUNT]
+        Defaults: 5 s warm-up, 12 s measurement, 4 trials per build and backend.
       asciine-benchmark compare CPU_DIRECTORY GPU_DIRECTORY
       asciine-benchmark config verify [--views COUNT]
       Use asciine config to read or change saver settings.
@@ -121,9 +122,30 @@ private func runBenchmarkCommand() throws {
                 switches: ["--preflight", "--verify-only"]))
     case "compare" where arguments.count == 3:
         try compareRuns(cpu: arguments[arguments.startIndex + 1], gpu: arguments[arguments.startIndex + 2])
-    case "fps-compare" where arguments.count == 4:
-        let paths = arguments.dropFirst().map { URL(fileURLWithPath: $0).standardizedFileURL }
-        try compareFPS(before: paths[0], after: paths[1], output: paths[2])
+    case "fps-compare" where arguments.count >= 4:
+        let values = Array(arguments.dropFirst())
+        var warmup = 5
+        var duration = 12
+        var repetitions = 4
+        var seen = Set<String>()
+        var index = 3
+        while index < values.count {
+            let option = values[index]
+            guard ["--warmup", "--duration", "--repetitions"].contains(option), seen.insert(option).inserted,
+                index + 1 < values.count, let value = Int(values[index + 1])
+            else { throw CommandError("Invalid fps-compare option: \(option)") }
+            switch option {
+            case "--warmup": warmup = value
+            case "--duration": duration = value
+            case "--repetitions": repetitions = value
+            default: break
+            }
+            index += 2
+        }
+        let paths = values.prefix(3).map { URL(fileURLWithPath: $0).standardizedFileURL }
+        try compareFPS(
+            before: paths[0], after: paths[1], output: paths[2], warmup: warmup, duration: duration,
+            repetitions: repetitions)
     case "config" where arguments.dropFirst().first == "verify":
         try verifyConfiguration(arguments.dropFirst(2))
     default:

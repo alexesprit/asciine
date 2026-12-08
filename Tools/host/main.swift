@@ -31,6 +31,8 @@ if CommandLine.arguments.dropFirst().first == "raytrace" {
 var path = "build/Asciine.saver"
 var frames = 0
 var fpsBackend: String?
+var fpsWarmup = 5
+var fpsDuration = 12
 var requiredBackend: String?
 var requiredTechnique: String?
 var layoutPath: String?
@@ -87,6 +89,16 @@ while !args.isEmpty {
     switch a {
     case "--fps-trial":
         fpsBackend = requireValue(a)
+    case "--fps-warmup":
+        guard let value = Int(requireValue(a)), (1...60).contains(value) else {
+            hostFail("Expected --fps-warmup in 1...60 seconds")
+        }
+        fpsWarmup = value
+    case "--fps-duration":
+        guard let value = Int(requireValue(a)), (1...300).contains(value) else {
+            hostFail("Expected --fps-duration in 1...300 seconds")
+        }
+        fpsDuration = value
     case "--require-backend":
         requiredBackend = requireValue(a)
     case "--require-technique":
@@ -333,7 +345,9 @@ if hidden {
 }
 
 // startAnimation sets up the view's own timer; all that is left to do is watch
-if let fpsBackend { try runFPSTrial(view: view, window: window, backend: fpsBackend) }
+if let fpsBackend {
+    try runFPSTrial(view: view, window: window, backend: fpsBackend, warmup: fpsWarmup, duration: fpsDuration)
+}
 views.forEach { $0.startAnimation() }
 let began = Date()
 let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in

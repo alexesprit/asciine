@@ -1,7 +1,7 @@
 import AppKit
 import ScreenSaver
 
-func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String) throws -> Never {
+func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String, warmup: Int, duration: Int) throws -> Never {
     let files = FileManager.default
     guard ["cpu", "gpu"].contains(backend),
         let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
@@ -28,11 +28,11 @@ func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String) throw
 
     view.startAnimation()
     // Leave the same run loop and Unlimited frame scheduler active throughout both windows.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + Double(warmup)) {
         let first = view.value(forKey: "framesDrawn") as? Int ?? 0
         guard first > 0 else { exit(1) }
         let start = ProcessInfo.processInfo.systemUptime
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(duration)) {
             let elapsed = ProcessInfo.processInfo.systemUptime - start
             let frames = (view.value(forKey: "framesDrawn") as? Int ?? 0) - first
             view.stopAnimation()

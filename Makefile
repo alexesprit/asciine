@@ -78,7 +78,7 @@ help:
 		'' \
 		'Benchmarks:' \
 		'  make fps-snapshot       Build and preserve an instrumented saver for FPS comparison' \
-		'  make check-fps FPS_REFERENCE=PATH  Compare Unlimited FPS against a preserved snapshot' \
+		'  make check-fps FPS_REFERENCE=PATH [FPS_CANDIDATE=PATH] [FPS_WARMUP=5 FPS_DURATION=12 FPS_REPETITIONS=4]  Compare builds' \
 		'  make benchmark-tool     Build build/energy/asciine-benchmark' \
 		'  make benchmark-saver    Build instrumented build/energy/Asciine.saver' \
 		'' \

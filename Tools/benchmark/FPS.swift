@@ -2,14 +2,15 @@ import AsciineCLI
 import AsciineEngine
 import Foundation
 
-private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL) throws -> (
+private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL, warmup: Int, duration: Int) throws -> (
     updates: Int, seconds: Double, view: Frame
 ) {
     let pipe = Pipe()
     let process = try launch(
         [
             "/usr/bin/env", "CFFIXED_USER_HOME=\(home.path)", root.appendingPathComponent("build/asciine-host").path,
-            bundle.path, "--fps-trial", backend.rawValue,
+            bundle.path, "--fps-trial", backend.rawValue, "--fps-warmup", String(warmup), "--fps-duration",
+            String(duration),
         ], output: pipe)
     defer {
         if process.isRunning {
@@ -18,7 +19,7 @@ private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL) throws -> 
         }
     }
 
-    let deadline = ProcessInfo.processInfo.systemUptime + 45
+    let deadline = ProcessInfo.processInfo.systemUptime + Double(warmup + duration + 30)
     while process.isRunning {
         try interrupt.check()
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw BenchmarkError("FPS trial timed out.") }
@@ -50,7 +51,11 @@ private func fpsTrial(bundle: URL, backend: RenderBackend, home: URL) throws -> 
     return (updates, seconds, view)
 }
 
-func compareFPS(before: URL, after: URL, output: URL) throws {
+func compareFPS(before: URL, after: URL, output: URL, warmup: Int = 5, duration: Int = 12, repetitions: Int = 4) throws
+{
+    guard (1...60).contains(warmup), (1...300).contains(duration), (1...10).contains(repetitions) else {
+        throw BenchmarkError("FPS warm-up must be 1–60 s, duration 1–300 s, and repetitions 1–10.")
+    }
     let beforeHash = try hash(before.appendingPathComponent(saverExecutable))
     let afterHash = try hash(after.appendingPathComponent(saverExecutable))
     guard mkdir(output.path, 0o755) == 0 else { throw BenchmarkError("Could not create new directory \(output.path).") }
@@ -65,9 +70,10 @@ func compareFPS(before: URL, after: URL, output: URL) throws {
     var table = ["| Backend | Before, mean ± SD | After, mean ± SD | Change |", "| --- | ---: | ---: | ---: |"]
     for backend in [RenderBackend.cpu, .gpu] {
         var rates: [String: [Double]] = [:]
-        for _ in 0..<2 {
+        for _ in 0..<repetitions / 2 {
             for (label, bundle) in [("before", before), ("after", after), ("after", after), ("before", before)] {
-                let trial = try fpsTrial(bundle: bundle, backend: backend, home: home)
+                let trial = try fpsTrial(
+                    bundle: bundle, backend: backend, home: home, warmup: warmup, duration: duration)
                 if let firstView, firstView.displayShape != trial.view.displayShape {
                     throw BenchmarkError("Display or grid changed during the FPS comparison.")
                 }
@@ -76,6 +82,22 @@ func compareFPS(before: URL, after: URL, output: URL) throws {
                 rates[label, default: []].append(rate)
                 let line = "\(backend.rawValue),\(label),\(trial.updates),\(trial.seconds),\(rate)\n"
                 try csv.write(contentsOf: Data(line.utf8))
+                print("\(backend.title) \(label): \(format(rate, digits: 1)) updates/s")
+                fflush(stdout)
+            }
+        }
+        if !repetitions.isMultiple(of: 2) {
+            for (label, bundle) in [("before", before), ("after", after)] {
+                let trial = try fpsTrial(
+                    bundle: bundle, backend: backend, home: home, warmup: warmup, duration: duration)
+                if let firstView, firstView.displayShape != trial.view.displayShape {
+                    throw BenchmarkError("Display or grid changed during the FPS comparison.")
+                }
+                firstView = trial.view
+                let rate = Double(trial.updates) / trial.seconds
+                rates[label, default: []].append(rate)
+                try csv.write(
+                    contentsOf: Data("\(backend.rawValue),\(label),\(trial.updates),\(trial.seconds),\(rate)\n".utf8))
                 print("\(backend.title) \(label): \(format(rate, digits: 1)) updates/s")
                 fflush(stdout)
             }
@@ -93,7 +115,7 @@ func compareFPS(before: URL, after: URL, output: URL) throws {
         # Unlimited FPS comparison
 
         Display \(Int(view["display"])), \(Int(view["width"])) × \(Int(view["height"])) pixels, \(Int(view["cols"])) × \(Int(view["rows"])) cells, Denser, seed 7.
-        Each trial used 5 s of warmup and 12 s of measurement. Rates are layer updates/s.
+        Each trial used \(warmup) s of warmup and \(duration) s of measurement, with \(repetitions) trials per build and backend. Rates are layer updates/s.
 
         \(table.joined(separator: "\n"))
 
