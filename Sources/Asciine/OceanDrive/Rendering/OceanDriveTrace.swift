@@ -276,6 +276,8 @@ extension OceanDriveScene: PathTracingScene {
         }
         var historyClock = scene.clock
         var historyLampsOn = initialLampsOn
+        var historySolarPath = scene.solarPathOverride
+        var historyLunarOverride = scene.lunarOverrideRevision
         return TraceScene(
             meshes: meshes, materials: materials,
             bloomThreshold: OceanDriveScene.bloomThreshold,
@@ -283,13 +285,21 @@ extension OceanDriveScene: PathTracingScene {
             overlay: try oceanDriveOverlay(scene, options: options, library: library),
             exportsSpotlightIrradiance: options.visibleRain && options.pass == .transport && emission == .transport,
             compositeStyle: options.pass == .transport ? { scene.traceCompositeStyle } : nil,
+            presentationSky: {
+                let env = scene.environment
+                return env.skyField(exposure: options.pass == .transport ? env.tracePresentationLift : 1)
+            },
             needsHistoryReset: {
                 let lampsOn = lampsAreOn()
+                let solarPath = scene.solarPathOverride
                 defer {
                     historyClock = scene.clock
                     historyLampsOn = lampsOn
+                    historySolarPath = solarPath
+                    historyLunarOverride = scene.lunarOverrideRevision
                 }
-                return scene.clock != historyClock || lampsOn != historyLampsOn
+                return scene.clock != historyClock || lampsOn != historyLampsOn || solarPath != historySolarPath
+                    || scene.lunarOverrideRevision != historyLunarOverride
             },
             appearance: appearanceSource,
             instances: {
@@ -308,22 +318,41 @@ extension OceanDriveScene: PathTracingScene {
                 let env = scene.environment
                 let daylight = env.daylight
                 let tracedDaylight = options.pass == .transport ? daylight : 0
-                // Use the civil-time palette as a tint for skylight. Its display RGB is too dim to light the street.
-                let skyGain = 1 + 1.15 * tracedDaylight
-                let skyFill = V3(0.12, 0.15, 0.19) * tracedDaylight
+                let cloudOpacity = env.cloudOpacity
+                let stormDim = max(
+                    0.42, 1 - 0.32 * env.rainIntensity * (0.4 + 0.6 * daylight) - 0.14 * cloudOpacity * daylight)
                 let nightFill = V3(0.72, 0.84, 1) * (options.nightSkyFill * (1 - tracedDaylight))
-                let nightStrength: Float = options.pass == .transport ? 0.48 : 0.12
-                let sunStrength = lerp(nightStrength, 0.75, daylight) + 0.47 * tracedDaylight
-                let sunGain: Float = options.pass == .transport ? env.daylightGain : 1
-                let windows = env.windows * (1 - 0.70 * tracedDaylight)
+                // Scale the weather-driven sky palette into linear path-tracing radiance.
+                // Overcast raises relative diffuse sky fill while strong clouds/rain moderate overall day brightness.
+                let skyExposure = lerp(0.72, 2.25 + 1.15 * cloudOpacity, tracedDaylight) * stormDim
+                let sunDirectional: V3
+                let moonDirectional: V3
+                if options.pass == .transport {
+                    let sunGain = lerp(1.15, 13.5, env.daylightCompression)
+                    sunDirectional = env.sunIntensity > 0.001 ? env.sunColor * (sunGain * env.sunIntensity) : .zero
+                    let moonGain: Float = 0.44 * lerp(1.0, 0.35, tracedDaylight)
+                    moonDirectional = env.moonIntensity > 0.001 ? env.moonColor * (moonGain * env.moonIntensity) : .zero
+                } else {
+                    sunDirectional = env.sunIntensity > 0.001 ? env.sunColor * env.sunRasterStrength : .zero
+                    moonDirectional = env.moonIntensity > 0.001 ? env.moonColor * env.moonRasterStrength : .zero
+                }
+                let windows = env.windows * (1 - 0.70 * tracedDaylight * (1 - 0.82 * env.ambientGloom))
                 let spots =
                     options.pass == .transport && emission == .transport
                     ? scene.vehicleSpotLights() : (lights: [], headlightCount: 0)
+                let traceSky: SkyField? =
+                    options.pass == .transport || options.pass == .mirror
+                    ? env.skyField(
+                        exposure: skyExposure, diskRadianceScale: 1.45,
+                        cloudShadowStrength: options.pass == .transport ? env.cloudShadowStrength : 0,
+                        nightFill: nightFill) : nil
+                let traceAtmosphere =
+                    options.pass == .transport ? env.traceAtmosphere(toneCompression: env.daylightCompression) : .none
                 return TraceLighting(
-                    direction: norm(env.direction),
-                    skyLow: env.skyBottom * skyGain + skyFill + nightFill * 0.65,
-                    skyHigh: env.skyTop * skyGain + skyFill + nightFill,
-                    directional: sunGain * (env.tint * sunStrength),
+                    direction: env.sunDirection,
+                    directional: sunDirectional,
+                    secondaryDirection: env.moonDirection,
+                    secondaryDirectional: moonDirectional,
                     emissionScale: emission == .off
                         ? .zero : SIMD4(env.neon, windows, env.streetLamps, env.vehicleLamps),
                     diagnosticAmbient: env.ambient, emissionTransport: emission == .transport,
@@ -333,15 +362,17 @@ extension OceanDriveScene: PathTracingScene {
                     spotLights: spots.lights,
                     toneCompression: options.pass == .transport ? env.daylightCompression : 0,
                     exportedSpotlightCount: options.visibleRain && scene.weather.intensity > 0
-                        ? spots.headlightCount : 0)
+                        ? spots.headlightCount : 0,
+                    sky: traceSky,
+                    atmosphere: traceAtmosphere)
             })
     }
 
     private var traceCompositeStyle: ASCIICompositeStyle {
-        let daylight = environment.daylight
+        let lift = environment.tracePresentationLift
         return ASCIICompositeStyle(
-            top: lerp(style.top, rgb(76, 151, 217) * environment.tint, daylight),
-            bottom: lerp(style.bottom, rgb(166, 210, 232) * environment.tint, daylight),
+            top: simd_clamp(style.top * lift, .zero, .one),
+            bottom: simd_clamp(style.bottom * lift, .zero, .one),
             compactGlow: style.compactGlow, glowStrength: style.glowStrength,
             surfaceBacking: style.surfaceBacking)
     }
@@ -364,7 +395,7 @@ private func oceanDriveOverlay(
             var rain = OceanDriveMetalRain(scene, visible: options.visibleRain)
             var values = SIMD4(rain.grid.x, rain.grid.y, rain.grid.z, rain.count)
             let toneMapped = options.pass == .transport && scene.environment.daylight > 0
-            let splashExposure = 0.8 / scene.environment.daylightGain
+            let splashExposure = scene.environment.roadLightExposure
             var traffic = SIMD4(
                 OceanDriveGeometry.firstCarOwner, trafficContrast().bitPattern, toneMapped ? 1 : 0,
                 splashExposure.bitPattern)

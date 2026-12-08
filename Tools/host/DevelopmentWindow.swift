@@ -6,6 +6,92 @@ private final class FlippedClipView: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class DevelopmentPlaybackSection: NSObject {
+    private static let applySelector = NSSelectorFromString("applyDevelopmentPlayback:")
+    private weak var saverView: ScreenSaverView?
+    private var paused = false
+    private let pauseButton = NSButton(title: "Pause", target: nil, action: nil)
+    private let technique = NSSegmentedControl(
+        labels: ["Saved", "Raster", "Path Trace"], trackingMode: .selectOne, target: nil, action: nil)
+    private let speed = NSSlider(value: 1, minValue: 0.1, maxValue: 8, target: nil, action: nil)
+    private let speedValue = NSTextField(labelWithString: "1.0×")
+    let containerView = NSStackView()
+
+    init(saverView: ScreenSaverView) {
+        self.saverView = saverView
+        super.init()
+        let heading = NSTextField(labelWithString: "PLAYBACK")
+        heading.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        heading.textColor = .secondaryLabelColor
+
+        pauseButton.bezelStyle = .rounded
+        pauseButton.controlSize = .small
+        pauseButton.target = self
+        pauseButton.action = #selector(togglePause)
+        technique.selectedSegment = 0
+        technique.controlSize = .small
+        technique.font = .systemFont(ofSize: 11)
+        technique.setAccessibilityLabel("Preview renderer")
+        technique.target = self
+        technique.action = #selector(updatePlayback)
+        speed.controlSize = .small
+        speed.isContinuous = true
+        speed.widthAnchor.constraint(equalToConstant: 138).isActive = true
+        speed.setAccessibilityLabel("Simulation speed")
+        speed.target = self
+        speed.action = #selector(updatePlayback)
+        speedValue.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        let speedLabel = NSTextField(labelWithString: "Sim Speed")
+        speedLabel.font = .systemFont(ofSize: 11)
+        let speedRow = NSStackView(views: [speedLabel, speed, speedValue])
+        speedRow.orientation = .horizontal
+        speedRow.spacing = 6
+        let rendererRow = NSStackView(views: [pauseButton, technique])
+        rendererRow.orientation = .horizontal
+        rendererRow.spacing = 6
+        let reset = NSButton(title: "Reset Playback", target: self, action: #selector(resetPlayback))
+        reset.controlSize = .small
+
+        containerView.orientation = .vertical
+        containerView.alignment = .leading
+        containerView.spacing = 6
+        containerView.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        for row in [heading, rendererRow, speedRow, reset] as [NSView] {
+            containerView.addArrangedSubview(row)
+        }
+        containerView.isHidden = !saverView.responds(to: Self.applySelector)
+    }
+
+    @objc func togglePause() {
+        guard !containerView.isHidden else { return }
+        paused.toggle()
+        updatePlayback()
+    }
+
+    @objc private func resetPlayback() {
+        paused = false
+        technique.selectedSegment = 0
+        speed.doubleValue = 1
+        updatePlayback()
+    }
+
+    @objc private func updatePlayback() {
+        pauseButton.title = paused ? "Resume" : "Pause"
+        speedValue.stringValue = String(format: "%.1f×", speed.doubleValue)
+        var payload: [String: Any] = ["paused": paused]
+        if abs(speed.doubleValue - 1) > 0.02 {
+            payload["simulationSpeed"] = speed.doubleValue
+        }
+        switch technique.selectedSegment {
+        case 1: payload["renderTechnique"] = "raster"
+        case 2: payload["renderTechnique"] = "path-tracing"
+        default: break
+        }
+        guard let saverView, saverView.responds(to: Self.applySelector) else { return }
+        _ = saverView.perform(Self.applySelector, with: payload as NSDictionary)
+    }
+}
+
 package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSApplicationDelegate, NSToolbarDelegate {
     private static let sidebarWidth: CGFloat = 300
     private static let restartToolbarID = NSToolbarItem.Identifier("asciine.dev.restart")
@@ -14,6 +100,8 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
     package let window: NSWindow
     private let saverView: ScreenSaverView
     private let settingsView: NSView?
+    private let playback: DevelopmentPlaybackSection
+    private let oceanDiagnostics: OceanDiagnosticsSection
     private let sidebarContainer: NSVisualEffectView
     private let sidebarWidthConstraint: NSLayoutConstraint
     private let separator: NSBox
@@ -30,11 +118,15 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         saverView: ScreenSaverView,
         settingsView: NSView?,
         environmentLabel: String,
-        terminateOnClose: Bool = true
+        terminateOnClose: Bool = true,
+        initialDiagnostics: HostDiagnosticLaunch = HostDiagnosticLaunch()
     ) {
         self.saverView = saverView
         self.settingsView = settingsView
         self.terminateOnClose = terminateOnClose
+        playback = DevelopmentPlaybackSection(saverView: saverView)
+        oceanDiagnostics = OceanDiagnosticsSection(
+            saverView: saverView, initial: initialDiagnostics, sidebarWidth: Self.sidebarWidth)
         let targetScreen =
             NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
             ?? NSScreen.main
@@ -129,6 +221,8 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         if let settingsView {
             sidebarItems.append(settingsView)
         }
+        sidebarItems.append(playback.containerView)
+        sidebarItems.append(oceanDiagnostics.containerView)
         sidebarItems.append(contentsOf: [bottomRule, actionsStack])
 
         let sidebarStack = NSStackView(views: sidebarItems)
@@ -179,6 +273,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
             sidebarStack.topAnchor.constraint(equalTo: documentView.topAnchor),
             sidebarStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
             topRule.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
+            oceanDiagnostics.containerView.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
             bottomRule.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
         ])
 
@@ -215,6 +310,12 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         sidebarItem.target = self
         viewMenu.addItem(sidebarItem)
         toggleSidebarMenuItem = sidebarItem
+
+        let pauseItem = NSMenuItem(
+            title: "Pause / Resume Simulation", action: #selector(togglePause), keyEquivalent: " ")
+        pauseItem.keyEquivalentModifierMask = []
+        pauseItem.target = self
+        viewMenu.addItem(pauseItem)
 
         let restartItem = NSMenuItem(
             title: "Restart Simulation", action: #selector(restartSimulation), keyEquivalent: "r")
@@ -281,11 +382,16 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
+    @objc package func togglePause() {
+        playback.togglePause()
+    }
+
     @objc package func restartSimulation() {
         let selector = NSSelectorFromString("restartSimulation")
         if saverView.responds(to: selector) {
             _ = saverView.perform(selector)
         }
+        oceanDiagnostics.pushDiagnostics()
     }
 
     @objc package func cycleGlyphStyle() {
@@ -354,6 +460,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
 
     package func windowWillClose(_: Notification) {
         isClosing = true
+        oceanDiagnostics.stopPolling()
         if saverView.isAnimating { saverView.stopAnimation() }
         if terminateOnClose { NSApp.terminate(nil) }
     }
@@ -370,6 +477,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
 
     package func applicationWillTerminate(_: Notification) {
         isClosing = true
+        oceanDiagnostics.stopPolling()
         if saverView.isAnimating { saverView.stopAnimation() }
     }
 }

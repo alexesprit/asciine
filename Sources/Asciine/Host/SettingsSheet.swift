@@ -111,9 +111,10 @@ final class SettingsControlsView: NSView {
         techniqueRow.spacing = 10
 
         for view in [
-            title, sceneRow, oceanRow, spanBox, hudBox, performanceBox, cellScaleRow, frameLimitRow,
+            title, sceneRow, spanBox, hudBox, performanceBox, cellScaleRow, frameLimitRow,
             backendRow, techniqueRow, techniqueNote,
             NSStackView(views: [glyphStyleLabel, glyphStylePopup]),
+            oceanRow,
             saveErrorLabel,
         ] {
             stack.addArrangedSubview(view)

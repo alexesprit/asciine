@@ -40,6 +40,7 @@ var settingsEnv: String?
 var settingsFile: String?
 var preview = false
 var options = false
+var diagnostics = HostDiagnosticLaunch()
 var size = NSSize(width: 1080, height: 680)
 
 var ephemeralSettingsDirectory: URL?
@@ -64,6 +65,9 @@ func hostUsage() -> String {
     """
     Usage:
       asciine-host [SAVER_BUNDLE] [--env production|development | --settings PATH]
+                   [--ocean-time local|cycle|HH:MM] [--rain-mode off|on|dynamic]
+                   [--weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain]
+                   [--weather-speed N] [--moon-phase 0..1] [--moon-angle DEG]
       asciine-host [SAVER_BUNDLE] [--frames N] [--require-backend cpu|gpu] [--require-technique rasterization|path-tracing]
       asciine-host [SAVER_BUNDLE] [--preview | --options | --layout LAYOUT.json | --fps-trial cpu|gpu]
       asciine-host raytrace [RAYTRACE_OPTIONS...]
@@ -126,6 +130,27 @@ while !args.isEmpty {
         guard !value.isEmpty else { hostFail("Expected a non-empty path for --settings") }
         settingsFile = value
     case "--options": options = true
+    case "--ocean-time":
+        diagnostics.oceanTime = requireValue(a)
+    case "--rain-mode":
+        diagnostics.rainMode = requireValue(a)
+    case "--weather-preset":
+        diagnostics.weatherPreset = requireValue(a)
+    case "--weather-speed":
+        guard let value = Float(requireValue(a)), value.isFinite, value > 0, value <= 100 else {
+            hostFail("Expected --weather-speed in (0, 100].")
+        }
+        diagnostics.weatherSpeed = value
+    case "--moon-phase":
+        guard let value = Float(requireValue(a)), (0...1).contains(value) else {
+            hostFail("Expected --moon-phase in 0...1")
+        }
+        diagnostics.moonPhase = value
+    case "--moon-angle":
+        guard let value = Float(requireValue(a)), value.isFinite else {
+            hostFail("Expected degrees for --moon-angle")
+        }
+        diagnostics.moonAngleDegrees = value
     default:
         guard !a.hasPrefix("-") else { hostFail("Unknown option \(a)") }
         path = a
@@ -259,7 +284,8 @@ if interactiveDevelopmentMode {
     let controller = DevelopmentWindowController(
         saverView: view,
         settingsView: settingsView,
-        environmentLabel: effectiveEnvironmentLabel)
+        environmentLabel: effectiveEnvironmentLabel,
+        initialDiagnostics: diagnostics)
     app.delegate = controller
     controller.showAndStart()
     withExtendedLifetime(controller) { app.run() }
@@ -349,6 +375,11 @@ if let fpsBackend {
     try runFPSTrial(view: view, window: window, backend: fpsBackend, warmup: fpsWarmup, duration: fpsDuration)
 }
 views.forEach { $0.startAnimation() }
+if let payload = diagnostics.makePayload() {
+    for saver in views where saver.responds(to: OceanDiagnosticsSection.applySelector) {
+        _ = saver.perform(OceanDiagnosticsSection.applySelector, with: payload)
+    }
+}
 let began = Date()
 let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     guard frames > 0 else { return }

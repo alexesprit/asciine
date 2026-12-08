@@ -33,7 +33,7 @@ class SpheresScene {
 final class SpheresIndependentScene: SpheresScene, IndependentScene {
     private var localTime: Float = 0
     override var time: Float { localTime }
-    func advanceLive(elapsed: Double) { advance(Float(elapsed)) }
+    func advanceLive(elapsed: Double, playbackRate: Double) { advance(Float(elapsed * playbackRate)) }
     func advance(_ dt: Float) { localTime += dt }
 }
 

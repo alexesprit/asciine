@@ -356,7 +356,8 @@ final class SceneRenderer {
             preserveExplicitGlyphs: glyphStyle.isScalar)
         guard
             let frame = finish(
-                tracer.grid, style: style, coverage: style.surfaceBacking.w > 0 ? tracer.coverage : nil,
+                tracer.grid, style: style,
+                coverage: style.surfaceBacking.w > 0 ? tracer.coverage : nil,
                 command: cmd, pass: pass, drawable: drawable, timings: timings)
         else { throw PathTracingError("Could not encode the ASCII presentation.") }
         return frame

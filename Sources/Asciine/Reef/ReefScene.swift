@@ -69,12 +69,12 @@ extension ReefScene: IndependentScene, CPURasterScene, MetalRasterScene {
         world.advance(dt)
         updateCamera()
     }
-    func advanceLive(elapsed: Double) {
+    func advanceLive(elapsed: Double, playbackRate: Double) {
         if !startedLive {
             startedLive = true
             world.scatterFish()
         }
-        advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds)))
+        advance(LiveStep.simulationDelta(elapsed: elapsed, playbackRate: playbackRate))
     }
     func makeCPU() -> CPURasterAdapter { ReefCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {

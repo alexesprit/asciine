@@ -43,7 +43,7 @@ let devHostUITarget: Target = .target(
     name: "AsciineHostUI",
     path: "Tools/host",
     exclude: ["main.swift", "FPSTrial.swift"],
-    sources: ["DevelopmentWindow.swift"])
+    sources: ["DevelopmentWindow.swift", "OceanDiagnosticsSection.swift"])
 
 let benchmarkTarget: Target = .executableTarget(
     name: "AsciineBenchmark",

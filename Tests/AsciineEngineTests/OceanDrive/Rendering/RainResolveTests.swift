@@ -49,7 +49,6 @@ struct RainResolveTests {
         let cpu = scene.makeCPU()
         _ = cpu.render(measure: false, profile: nil)
         let buf = cpu.output.buf
-        let dry = buf.mat.indices.map { buf.mat[$0] == 0 ? .zero : buf.par[$0] * buf.lum[$0] }
         let repeated = replay.makeCPU()
         _ = repeated.render(measure: false, profile: nil)
         guard buf.color == repeated.output.buf.color, buf.glyph == repeated.output.buf.glyph else {
@@ -57,19 +56,31 @@ struct RainResolveTests {
         }
         let rainGlyphs = [ch("|"), ch("/"), ch("\\")]
         var reflections = 0, drops = 0, foreground = 0
-        for i in dry.indices where buf.color[i] != dry[i] {
+        for i in buf.mat.indices {
+            let glyph = buf.glyph[i]
+            let isExplicit = (glyph & explicitGlyphBit) != 0
+            let baseGlyph = glyph & ~explicitGlyphBit
             switch buf.mat[i] {
             case OceanDriveGeometry.Finish.paving.rawValue:
-                if buf.glyph[i] == ch("=") || buf.glyph[i] == ch("-") { reflections += 1 }
+                if !isExplicit && (glyph == ch("=") || glyph == ch("-")) { reflections += 1 }
             case 0:
-                if buf.glyph[i] != 0 { drops += 1 }
-            case OceanDriveGeometry.Finish.neon.rawValue, OceanDriveGeometry.Finish.window.rawValue:
-                throw VerificationFailure("Wet resolve painted over an emissive surface.")
-            default:
-                guard rainGlyphs.contains(buf.glyph[i] & ~explicitGlyphBit) else {
-                    throw VerificationFailure("Expected a foreground rain stroke over geometry.")
+                if isExplicit {
+                    guard rainGlyphs.contains(baseGlyph) else {
+                        throw VerificationFailure("Expected explicit sky cell to be a rain stroke.")
+                    }
+                    drops += 1
                 }
-                foreground += 1
+            case OceanDriveGeometry.Finish.neon.rawValue, OceanDriveGeometry.Finish.window.rawValue:
+                if isExplicit || rainGlyphs.contains(baseGlyph) {
+                    throw VerificationFailure("Wet resolve painted over an emissive surface.")
+                }
+            default:
+                if isExplicit {
+                    guard rainGlyphs.contains(baseGlyph) else {
+                        throw VerificationFailure("Expected a foreground rain stroke over geometry.")
+                    }
+                    foreground += 1
+                }
             }
         }
         guard reflections > 0, drops > 0, foreground > 0 else {

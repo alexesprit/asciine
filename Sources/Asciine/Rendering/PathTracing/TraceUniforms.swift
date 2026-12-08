@@ -80,6 +80,8 @@ struct TraceFrameUniforms {
     let exportedSpotlightCount: UInt32
     // periphery:ignore - Read by path_trace.
     let lightBins: UInt32
+    let secondaryDirection: V3
+    let secondaryDirectional: V3
 
     init(
         _ lighting: TraceLighting, lightCount: Int, lightBins: UInt32,
@@ -104,5 +106,19 @@ struct TraceFrameUniforms {
             exportsSpotlightIrradiance
             ? UInt32(max(0, min(lighting.exportedSpotlightCount, lighting.spotLights.count))) : 0
         self.lightBins = lightBins
+        secondaryDirection = lighting.secondaryDirection
+        secondaryDirectional = lighting.secondaryDirectional
+    }
+}
+
+struct TraceAtmosphereUniforms {
+    // periphery:ignore - Read by path_trace_v2.
+    let hazeColorAndDensity: SIMD4<Float>
+    // periphery:ignore - Read by path_trace_v2.
+    let hazeMaxAndEmissionKeep: SIMD4<Float>
+
+    init(_ atmosphere: TraceAtmosphere) {
+        hazeColorAndDensity = SIMD4(atmosphere.hazeColor, atmosphere.hazeDensity)
+        hazeMaxAndEmissionKeep = SIMD4(atmosphere.hazeMaxOpacity, atmosphere.hazeEmissionKeep, 0, 0)
     }
 }

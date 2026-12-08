@@ -66,7 +66,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
                     vertex.deformationPart == nil && primitive < streetEnd
                     ? surface?.normal ?? vertex.normal : vertex.normal
                 let shade = OceanDriveSurface(
-                    normal: normal, midpoint: midpoint, pigment: pigment, tag: tag, facadeSpill: facadeSpill)
+                    normal: normal, midpoint: midpoint, pigment: pigment, tag: tag, facadeSpill: facadeSpill,
+                    environment: nil)
                 let key = RasterCorner(
                     vertex: index, tag: tag, normal: normal, shade: shade.attributes,
                     paintOrRoom: paintOrRoom, headlight: headlight)
@@ -105,6 +106,9 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<RasterVertex>.offset(of: \.twoSided) == 56,
             MemoryLayout<RasterVertex>.offset(of: \.headlight) == 58,
             MemoryLayout<RasterVertex>.offset(of: \.paintOrRoom) == 60,
+            MemoryLayout<OceanDriveRasterLighting>.stride == 96,
+            MemoryLayout<OceanDriveRasterAtmosphere>.stride == 64,
+            MemoryLayout<SkyField>.stride == 176,
             MemoryLayout<PalmPart>.stride == 48,
             let parts = device.makeBuffer(bytes: partData, length: partData.count * MemoryLayout<PalmPart>.stride),
             let mesh = IndexedBuffers(device: device, vertices: vertices, indices: indices)
@@ -156,14 +160,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
 
     func draw(on encoder: MTLRenderCommandEncoder) {
         var matrix = projection
-        let env = scene.environment
-        var light = SIMD4(env.direction, env.ambient)
-        var tint = SIMD4(env.tint, env.windows)
-        let unlitLensReflectance = env.roadLampsOn ? 0 : OceanDriveStreetLamp.lensReflectance
-        var emission = SIMD4(env.neon, env.vehicleLamps, env.streetLamps, unlitLensReflectance)
-        encoder.setVertexBytes(&light, length: MemoryLayout.size(ofValue: light), index: 6)
-        encoder.setVertexBytes(&tint, length: MemoryLayout.size(ofValue: tint), index: 7)
-        encoder.setVertexBytes(&emission, length: MemoryLayout.size(ofValue: emission), index: 8)
+        var lighting = OceanDriveRasterLighting(scene.environment)
+        encoder.setVertexBytes(&lighting, length: MemoryLayout<OceanDriveRasterLighting>.stride, index: 6)
         encoder.setVertexBuffer(windowBuffer, offset: 0, index: 9)
         encoder.setRenderPipelineState(raster)
         encoder.setVertexBytes(&matrix, length: MemoryLayout.size(ofValue: matrix), index: 0)
@@ -197,7 +195,11 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             rain.grid.x, rain.grid.y, rain.grid.z, scene.weather.wetness > 0 ? UInt32(footprints.count) : 0)
         var wetness = scene.weather.wetness
         var splash = rain.splash
+        var sky = scene.environment.skyField(cloudShadowStrength: scene.environment.cloudShadowStrength)
+        var atmosphere = OceanDriveRasterAtmosphere(scene.environment)
         encoder.setBytes(&splash, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 8)
+        encoder.setBytes(&sky, length: MemoryLayout<SkyField>.stride, index: 9)
+        encoder.setBytes(&atmosphere, length: MemoryLayout<OceanDriveRasterAtmosphere>.stride, index: 10)
         encoder.setBytes(&wetness, length: 4, index: 2)
         encoder.setBytes(&rain.count, length: 4, index: 3)
         encoder.setBytes(&rain.samples, length: MemoryLayout<simd_float4x4>.stride, index: 4)
@@ -218,6 +220,31 @@ private struct RasterCorner: Hashable {
     let shade: SIMD4<Float>
     let paintOrRoom: Float
     let headlight: Bool
+}
+
+private struct OceanDriveRasterLighting {
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let sunDirectionAndStrength: SIMD4<Float>
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let sunColorAndWindows: SIMD4<Float>
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let moonDirectionAndStrength: SIMD4<Float>
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let moonColorAndNeon: SIMD4<Float>
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let ambientColorAndVehicleLamps: SIMD4<Float>
+    // periphery:ignore - Read by oceanDrive_v2_vertex.
+    let emissionExtra: SIMD4<Float>
+
+    init(_ env: OceanDriveEnvironment) {
+        sunDirectionAndStrength = SIMD4(env.sunDirection, env.sunRasterStrength)
+        sunColorAndWindows = SIMD4(env.sunColor, env.windows)
+        moonDirectionAndStrength = SIMD4(env.moonDirection, env.moonRasterStrength)
+        moonColorAndNeon = SIMD4(env.moonColor, env.neon)
+        ambientColorAndVehicleLamps = SIMD4(env.ambientColor, env.vehicleLamps)
+        let unlitLensReflectance = env.roadLampsOn ? 0 : OceanDriveStreetLamp.lensReflectance
+        emissionExtra = SIMD4(env.streetLamps, unlitLensReflectance, 0, 0)
+    }
 }
 
 private struct RasterVertex {

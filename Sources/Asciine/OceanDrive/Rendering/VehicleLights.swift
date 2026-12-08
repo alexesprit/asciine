@@ -14,6 +14,7 @@ extension OceanDriveScene {
     func vehicleSpotLights() -> (lights: [TraceSpotLight], headlightCount: Int) {
         var headlights: [TraceSpotLight] = []
         var tailLights: [TraceSpotLight] = []
+        let spotGain = environment.vehicleSpotGain
         for car in traffic.cars {
             let pose = car.pose(in: traffic.settings.lanes[car.lane])
             for lamp in lamps.cars[car.appearance] {
@@ -23,7 +24,7 @@ extension OceanDriveScene {
                 // Start outside the lens so it cannot shadow its own projected light.
                 let origin = pose.position(lamp.center + V3(0.12 * forward, 0, 0))
                 let pigment = rear ? lamp.pigment : car.headlightTint?.pigment ?? lamp.pigment
-                let intensity = pigment * (rear ? 10 * car.tailIntensity : 85 * car.lampGain)
+                let intensity = pigment * (rear ? 10 * car.tailIntensity : 85 * car.lampGain) * spotGain
                 let light = TraceSpotLight(
                     positionAndRange: SIMD4(origin, rear ? 4 : 16),
                     directionAndOuterCos: SIMD4(direction, rear ? 0.65 : 0.95),
@@ -53,9 +54,20 @@ struct RasterRoadLighting {
         stepX = camera.right / (camera.focal * camera.aspect)
         stepY = -camera.up / camera.focal
         firstRay = camera.fwd + (0.5 - camera.cx) * stepX + (0.5 - camera.cy) * stepY
-        eyeAndExposure = SIMD4(camera.pos, 0.8 / scene.environment.daylightGain)
+        eyeAndExposure = SIMD4(camera.pos, scene.environment.roadLightExposure)
         self.lightCount = UInt32(lightCount)
         self.headlightCount = UInt32(headlightCount)
+    }
+
+    var origin: V3 { V3(eyeAndExposure.x, eyeAndExposure.y, eyeAndExposure.z) }
+
+    func rayDirection(x: Int, y: Int) -> V3 {
+        simd_normalize(firstRay + Float(x) * stepX + Float(y) * stepY)
+    }
+
+    func worldPointAndDistance(x: Int, y: Int, depth: Float) -> (point: V3, distance: Float) {
+        let ray = firstRay + Float(x) * stepX + Float(y) * stepY
+        return (origin + ray * depth, depth * simd_length(ray))
     }
 
     func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: ArraySlice<TraceSpotLight>) -> V3 {

@@ -58,6 +58,13 @@ struct RaytraceOptions {
     var scene = SceneChoice.spheres
     var clock = OceanDriveClock.fixed(0)
     var rain = RainMode.off
+    var weatherPreset: WeatherPreset?
+    var weatherSpeed: Float = 1
+    var cloudCoverage: Float?
+    var cloudDensity: Float?
+    var haze: Float?
+    var moonPhase: Float?
+    var moonAngleDegrees: Float?
     var emission = Emission.transport
     var wetness: Float?
     var eyeHeight: Float?
@@ -236,6 +243,37 @@ struct RaytraceOptions {
                         throw offscreenFailure("Expected --rain-mode off|on|dynamic.")
                     }
                     self.rain = rain
+                    oceanOptions = true
+                case "--weather-preset":
+                    guard let preset = WeatherPreset(rawValue: value) else {
+                        throw offscreenFailure(
+                            "Expected --weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain."
+                        )
+                    }
+                    weatherPreset = preset
+                    oceanOptions = true
+                case "--weather-speed":
+                    guard let speed = Float(value), speed > 0, speed <= 100 else {
+                        throw offscreenFailure("Expected --weather-speed in (0, 100].")
+                    }
+                    weatherSpeed = speed
+                    oceanOptions = true
+                case "--cloud-coverage", "--cloud-density", "--haze", "--moon-phase":
+                    guard let number = Float(value), (0...1).contains(number) else {
+                        throw offscreenFailure("Expected \(option) in 0...1.")
+                    }
+                    switch option {
+                    case "--cloud-coverage": cloudCoverage = number
+                    case "--cloud-density": cloudDensity = number
+                    case "--haze": haze = number
+                    default: moonPhase = number
+                    }
+                    oceanOptions = true
+                case "--moon-angle":
+                    guard let deg = Float(value), deg.isFinite else {
+                        throw offscreenFailure("Expected --moon-angle in degrees.")
+                    }
+                    moonAngleDegrees = deg
                     oceanOptions = true
                 case "--mode":
                     guard let mode = Mode(rawValue: value) else {
@@ -492,8 +530,17 @@ final class RaytraceExperiment {
             pixels: options.pixels,
             cellWidth: GridMetrics.cellWidth(pixels: options.pixels, scale: options.scale, cellScale: options.cellScale)
         )
+        var weatherOverride = options.weatherPreset.map(WeatherOverride.init(preset:))
+        if options.cloudCoverage != nil || options.cloudDensity != nil || options.haze != nil {
+            var override = weatherOverride ?? WeatherOverride()
+            if let cov = options.cloudCoverage { override.cloudCoverage = cov }
+            if let den = options.cloudDensity { override.cloudDensity = den }
+            if let hz = options.haze { override.haze = hz }
+            weatherOverride = override
+        }
         let sceneOptions = SceneOptions(
-            rain: options.rain, clock: options.clock, environment: ProcessInfo.processInfo.environment)
+            rain: options.rain, clock: options.clock, environment: ProcessInfo.processInfo.environment,
+            weatherOverride: weatherOverride, weatherSpeed: options.weatherSpeed)
         let aspect = Float(metrics.cellH) / Float(metrics.cellW)
         var inspected = inspection
         if inspected == nil, let path = options.asset {
@@ -504,7 +551,9 @@ final class RaytraceExperiment {
         if let inspected {
             let ocean = try inspected.asset.makeScene(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
-                lens: inspected.lens, ground: options.rain != .off || (options.wetness ?? 0) > 0)
+                lens: inspected.lens,
+                ground: options.rain != .off || (options.wetness ?? weatherOverride?.wetness ?? 0) > 0
+                    || (weatherOverride?.rainIntensity ?? 0) > 0)
             ocean.configure(sceneOptions)
             scene = ocean
         } else if options.streetLampClose || options.eyeHeight != nil {
@@ -518,7 +567,9 @@ final class RaytraceExperiment {
             lens.eye.y = options.eyeHeight ?? lens.eye.y
             let ocean = OceanDriveScene(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
-                lens: lens, trafficEnabled: sceneOptions.trafficEnabled, clock: sceneOptions.clock)
+                lens: lens, trafficEnabled: sceneOptions.trafficEnabled, clock: sceneOptions.clock,
+                weatherRates: WeatherRates(atmosphereScale: sceneOptions.weatherSpeed),
+                weatherOverride: sceneOptions.weatherOverride, celestial: sceneOptions.celestial)
             ocean.rainMode = sceneOptions.rain
             scene = ocean
         } else {
@@ -526,6 +577,9 @@ final class RaytraceExperiment {
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
                 options: sceneOptions)
         }
+        (scene as? OceanDriveScene)?.configureMoon(
+            phase: options.moonPhase.map(Double.init),
+            angle: options.moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
         scene.advance(options.time)
         if options.requireAssets, let ocean = scene as? OceanDriveScene {
             let missing = ocean.geometry.missingBundledAssets(traffic: sceneOptions.trafficEnabled)
@@ -652,6 +706,8 @@ func runRaytrace(_ arguments: [String]) throws {
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
               [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
+              [--weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain] [--weather-speed N]
+              [--cloud-coverage 0...1] [--cloud-density 0...1] [--haze 0...1] [--moon-phase 0...1] [--moon-angle DEG]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
               RT4: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
@@ -706,6 +762,9 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
     print(
         "\(options.width)x\(options.height), grid \(metrics.cols)x\(metrics.rows), cell \(metrics.cellW)x\(metrics.cellH) px, scale \(options.cellScale.rawValue)"
     )
+    if let ocean = experiment.scene as? OceanDriveScene {
+        print("environment: \(ocean.environment.diagnosticSummary)")
+    }
     if let acceleration = experiment.raytracer?.acceleration {
         print(
             "primary_rays/frame=\(metrics.cols * metrics.rows) blas_triangles=\(acceleration.triangleCount) instances=\(acceleration.instanceCount) area_lights=\(experiment.raytracer?.areaLightCount ?? 0)"

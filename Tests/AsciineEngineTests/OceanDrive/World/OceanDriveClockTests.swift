@@ -53,7 +53,7 @@ struct OceanDriveClockTests {
             day.ambient > midnight.ambient, day.direction != midnight.direction,
             day.skyBottom != midnight.skyBottom, day.skyTop != midnight.skyTop
         else { throw VerificationFailure("Missing day/night lighting response.") }
-        var previous = midnight
+        var previous = OceanDriveEnvironment(seconds: 0)
         for minute in 1...1440 {
             let next = OceanDriveEnvironment(seconds: Double(minute % 1440 * 60))
             guard simd_distance(previous.direction, next.direction) < 0.035,
@@ -71,4 +71,79 @@ struct OceanDriveClockTests {
                 == scene.geometry.mesh.triangles.withUnsafeBufferPointer({ $0.baseAddress })
         else { throw VerificationFailure("Changing the clock replaced geometry or advanced simulation.") }
     }
+
+    @Test func solarPathOverrideAdjustsTrajectoryInPlaceAndResetsCleanly() {
+        let noon = 12.0 * 3600
+        let baseline = OceanDriveEnvironment(seconds: noon)
+        let explicitDefault = OceanDriveEnvironment(seconds: noon, solarPath: OceanDriveSolarPath())
+        #expect(simd_distance(baseline.sunDirection, explicitDefault.sunDirection) < 1e-5)
+        #expect(abs(baseline.sunElevation - explicitDefault.sunElevation) < 1e-5)
+
+        let scene = OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .fixed(12 * 3600))
+        scene.advance(2)
+        let beforeOverride = scene.environment
+        let carIDsBefore = scene.traffic.cars.map(\.id)
+        let cloudDisplacementBefore = scene.weather.atmosphere.cloudDisplacement
+
+        scene.solarPathOverride = OceanDriveSolarPath(azimuthDegrees: 25, peakElevationDegrees: 45)
+        #expect(simd_distance(scene.environment.sunDirection, beforeOverride.sunDirection) > 0.1)
+        #expect(abs(scene.environment.sunElevation - sin(45 * Float.pi / 180)) < 1e-4)
+        #expect(scene.traffic.cars.map(\.id) == carIDsBefore)
+        #expect(scene.weather.atmosphere.cloudDisplacement == cloudDisplacementBefore)
+
+        scene.solarPathOverride = nil
+        #expect(scene.environment == beforeOverride)
+    }
+
+    @Test func civilTimeFreezeAndCycleSpeedPreserveWeatherAndTrafficProgression() {
+        let scene = OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .cycle)
+        scene.advance(10)
+        let frozenCivil = scene.civilSeconds
+        let displacementBefore = scene.weather.atmosphere.cloudDisplacement
+        let carDistancesBefore = scene.traffic.cars.map(\.distance)
+
+        scene.civilTimeFrozen = true
+        scene.advance(5)
+        #expect(scene.civilSeconds == frozenCivil)
+        #expect(scene.weather.atmosphere.cloudDisplacement != displacementBefore)
+        #expect(scene.traffic.cars.map(\.distance) != carDistancesBefore)
+
+        scene.civilTimeFrozen = false
+        scene.clockSpeed = 2
+        scene.advance(5)
+        let expected = (frozenCivil + 5 * 720 * 2).truncatingRemainder(dividingBy: 86400)
+        #expect(abs(scene.civilSeconds - expected) < 1e-3)
+    }
+    @Test func cycleTrafficSamplesTheEffectiveClockAtEachTrafficTick() {
+        func street() -> OceanDriveScene {
+            OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
+        }
+        let coarse = street(), fine = street()
+        let hz = Double(OceanDriveTraffic.hz)
+        var expected = coarse.traffic
+
+        func check(duration: Int, civilAtTick: (Double) -> Double) {
+            let start = expected.tick
+            expected.advance(to: start + duration * Int(hz)) { tick in
+                OceanDriveTraffic.arrivalRate(at: civilAtTick(Double(tick - start) / hz))
+            }
+            coarse.advance(Float(duration))
+            for _ in 0..<(duration * 8) { fine.advance(0.125) }
+            #expect(coarse.traffic.cars == expected.cars)
+            #expect(fine.traffic.cars == expected.cars)
+            #expect(coarse.civilSeconds == fine.civilSeconds)
+        }
+
+        check(duration: 40) { $0 * 720 }
+        for scene in [coarse, fine] { scene.civilTimeFrozen = true }
+        check(duration: 30) { _ in 28_800 }
+        for scene in [coarse, fine] {
+            scene.clockSpeed = 3
+            scene.civilTimeFrozen = false
+        }
+        check(duration: 35) { (28_800 + $0 * 2160).truncatingRemainder(dividingBy: 86400) }
+        for scene in [coarse, fine] { scene.clockSpeed = 1 }
+        check(duration: 20) { 18_000 + $0 * 720 }
+    }
+
 }

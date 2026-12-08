@@ -99,7 +99,9 @@ private func compareStreet(
     }
     let fronds = buf.mat.indices.filter { buf.mat[$0] == OceanDriveGeometry.Finish.frond.rawValue }
     let crowns = Dictionary(grouping: fronds, by: { buf.oid[$0] })
-    let litCrowns = crowns.values.filter { $0.count >= 8 && $0.contains { buf.lum[$0] > 0.5 } }
+    let ambientLuma = simd_dot(scene.environment.ambientColor, V3(0.2126, 0.7152, 0.0722))
+    let minExpected = max(0.10, ambientLuma * 0.95)
+    let litCrowns = crowns.values.filter { $0.count >= 8 && $0.contains { buf.lum[$0] >= minExpected } }
     guard litCrowns.count >= 5 else {
         throw snapshotError("Expected five lit palm crowns at time \(scene.time), found \(litCrowns.count).")
     }

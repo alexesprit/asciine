@@ -58,8 +58,8 @@ kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[tex
     }
     if (rain) {
         bool allowDistant = finish == 0 || finish == 2u;
-        if (allowDistant && !traffic.z && !splashed) {
-            float4 surface = finish == 0 ? float4(0) : attributes.read(p);
+        if (finish == 2u && !traffic.z && !splashed) {
+            float4 surface = attributes.read(p);
             cell.color = surface.rgb * surface.w;
         }
         splashed = addOceanRain(p, weather.xyz, weather.w, births, allowDistant, cell.color, cell.glyph) || splashed;

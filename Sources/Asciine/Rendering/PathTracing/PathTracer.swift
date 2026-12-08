@@ -2,34 +2,6 @@ import Metal
 import QuartzCore
 import simd
 
-private struct CameraRay: Equatable {
-    // periphery:ignore - Read by path_trace.
-    let positionAndNear: SIMD4<Float>
-    // periphery:ignore - Read by path_trace.
-    let forwardAndFar: SIMD4<Float>
-    // periphery:ignore - Read by path_trace.
-    let firstCell: SIMD4<Float>
-    // periphery:ignore - Read by path_trace.
-    let stepX: SIMD4<Float>
-    // periphery:ignore - Read by path_trace.
-    let stepY: SIMD4<Float>
-
-    init(_ camera: Camera, grid: GridMetrics) {
-        // Camera.project returns grid coordinates. Match them to the presenter's pixel-space grid.
-        let pitch = SIMD2(Float(grid.cellW), Float(grid.cellH))
-        let origin = SIMD2(grid.originX, grid.originY)
-        let lens = origin + SIMD2(camera.cx, camera.cy) * pitch
-        let delta = (origin + 0.5 * pitch - lens) / pitch
-        let right = camera.right / (camera.focal * camera.aspect)
-        let down = -camera.up / camera.focal
-        positionAndNear = SIMD4(camera.pos, Camera.nearDistance)
-        forwardAndFar = SIMD4(camera.fwd, 64)
-        firstCell = SIMD4(right * delta.x + down * delta.y, camera.orthographic ? 1 : 0)
-        stepX = SIMD4(right, 0)
-        stepY = SIMD4(down, 0)
-    }
-}
-
 struct RaytraceSampling {
     var samples: UInt32 = 1
     var bounces: UInt32 = 2
@@ -192,8 +164,13 @@ final class PathTracer {
         } else {
             accumulation = nil
         }
-        precondition(MemoryLayout<CameraRay>.stride == 80 && MemoryLayout<TraceFrameUniforms>.stride == 128)
-        precondition(MemoryLayout<TraceFrameUniforms>.offset(of: \.exportedSpotlightCount) == 120)
+        precondition(
+            MemoryLayout<CameraRay>.stride == 80 && MemoryLayout<TraceFrameUniforms>.stride == 160
+                && MemoryLayout<SkyField>.stride == 176 && MemoryLayout<TraceAtmosphereUniforms>.stride == 32)
+        precondition(
+            MemoryLayout<TraceFrameUniforms>.offset(of: \.exportedSpotlightCount) == 120
+                && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirection) == 128
+                && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirectional) == 144)
         let library = try ShaderLibrary.load("PathTrace", device: device)
         let constants = MTLFunctionConstantValues()
         var mode = stage
@@ -303,29 +280,18 @@ final class PathTracer {
             // Bounded history checks the updated surface identity before reusing a cell.
             if temporal == nil { resetHistory() }
         }
-        var frameProjection = CameraRay(camera, grid: metrics)
+        var frameProjection = CameraRay(camera)
         let moved = try acceleration.update(instances, command: command, timings: counter)
         let lighting = input.lighting()
         // Tone compression only affects ASCII resolve. Keep the accumulated linear radiance.
-        var transportLighting = lighting
-        transportLighting.toneCompression = 0
-        transportLighting.exportedSpotlightCount = 0
+        let transportLighting = lighting.withoutResolveOnlyFields()
         var temporalReset: TemporalReset = .continuous
         if temporal != nil {
             if cameraCut {
                 temporalReset = .camera
             } else if invalidateTransport {
                 temporalReset = .reset
-            } else if let previous = lastTransportLighting,
-                abs(previous.gloss.coverage - transportLighting.gloss.coverage) > 0.04
-                    || previous.gloss.roughness != transportLighting.gloss.roughness
-                    || simd_length(previous.skyHigh - transportLighting.skyHigh) > 0.12
-                    || simd_length(previous.skyLow - transportLighting.skyLow) > 0.12
-                    || simd_length(previous.directional - transportLighting.directional) > 0.12
-                    || simd_length(previous.direction - transportLighting.direction) > 0.08
-                    || simd_length(previous.emissionScale - transportLighting.emissionScale) > 0.12
-                    || previous.emissionTransport != transportLighting.emissionTransport
-            {
+            } else if let previous = lastTransportLighting, transportLighting.hasLightingCut(from: previous) {
                 temporalReset = .lighting
             }
         }
@@ -341,6 +307,9 @@ final class PathTracer {
             lightBins: stage == 4 ? acceleration.areaLights.prepare(lighting) : 0,
             bloomThreshold: input.bloomThreshold,
             exportsSpotlightIrradiance: spotlightIrradiance != nil)
+        var skyField = lighting.sky ?? .disabled
+        var presentationSky = input.presentationSky?() ?? .disabled
+        var atmosphereUniforms = TraceAtmosphereUniforms(lighting.atmosphere)
         // Metal copies up to 4 KiB of inline data. Larger scenes need a dedicated buffer.
         let spotBuffer = try lighting.spotLights.withUnsafeBytes { bytes -> MTLBuffer? in
             guard bytes.count > 4096 else { return nil }
@@ -391,6 +360,8 @@ final class PathTracer {
             }
             encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 6)
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 7)
+            encoder.setBytes(&skyField, length: MemoryLayout<SkyField>.stride, index: 14)
+            encoder.setBytes(&atmosphereUniforms, length: MemoryLayout<TraceAtmosphereUniforms>.stride, index: 15)
             if stage == 4 {
                 var frame = sampling
                 frame.samples = samples ?? frame.samples
@@ -454,9 +425,11 @@ final class PathTracer {
                 encoder.setTexture(texture, index: index)
             }
             acceleration.bindMaterials(encoder, index: 2)
+            encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 3)
             encoder.setTexture(materialSlots, index: 7)
             if let historyGuide { encoder.setTexture(historyGuide, index: 9) }
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 6)
+            encoder.setBytes(&presentationSky, length: MemoryLayout<SkyField>.stride, index: 8)
             encoder.setTexture(rawAttributes, index: 8)
             if let indirect {
                 encoder.setTexture(indirect, index: 4)
@@ -476,7 +449,6 @@ final class PathTracer {
                         let old = priorByID[instance.id]?.translation ?? instance.translation
                         return SIMD4<Float>(old - instance.translation, 0)
                     }
-                    encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 3)
                     encoder.setBytes(&priorView, length: MemoryLayout<simd_float4x4>.stride, index: 4)
                     offsets.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 5) }
                 }

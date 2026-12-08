@@ -49,7 +49,7 @@ $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
 		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -fmetal-math-mode=safe \
-		-c $(filter %.metal,$^) -o $@
+		-MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
 
 $(SHADER_DIR)/OceanDriveTrace.metallib: $(METAL_DIR)/OceanDriveTrace.air
 
@@ -57,13 +57,13 @@ $(METAL_DIR)/OceanDriveTrace.air: $(ASCIINE_SRC)/OceanDrive/Rendering/TraceShade
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
 		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -I$(call scene_shader_dir,OceanDrive) \
-		-fmetal-math-mode=safe -fmetal-math-fp32-functions=fast -c $(filter %.metal,$^) -o $@
+		-fmetal-math-mode=safe -fmetal-math-fp32-functions=fast -MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
 
 $(SHADER_LIBS):
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metallib $(filter %.air,$^) -o $@
 
--include $(addsuffix .d,$(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT))
+-include $(addsuffix .d,$(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT) $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air $(METAL_DIR)/OceanDriveTrace.air)
 
 # Standalone developer tools expect Shaders/ beside their binaries in $(TOOLS_DIR).
 ifeq ($(SAVER_DIR),$(TOOLS_DIR))

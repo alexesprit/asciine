@@ -55,7 +55,7 @@ check-host: $(SAVER) $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-lifecycle-ch
 	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))"
 
 test-host: check-host
-	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)"
+	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
 
 raytrace: $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-host | $(TOOL_SHADERS)
 

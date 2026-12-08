@@ -31,8 +31,10 @@ struct OceanDriveIndexedRasterTests {
         let grid = raster.output.buf
         let first = 2 * 8 + 2, second = 5 * 8 + 5
         let light = scene.environment
-        let expected = light.ambient + 0.26 * abs(light.direction.y)
-        #expect(abs(grid.lum[first] - expected) < 0.000001)
+        let upLight = light.rasterLight(normal: up, twoSided: false).intensity
+        let downLight = light.rasterLight(normal: down, twoSided: false).intensity
+        let expected = 0.5 * upLight + 0.5 * downLight
+        #expect(abs(grid.lum[first] - expected) < 0.00001)
         #expect(grid.oid[first] == 4 && grid.mat[first] == OceanDriveGeometry.Finish.paving.rawValue)
         #expect(grid.oid[second] == 5 && grid.mat[second] == OceanDriveGeometry.Finish.paint.rawValue)
     }

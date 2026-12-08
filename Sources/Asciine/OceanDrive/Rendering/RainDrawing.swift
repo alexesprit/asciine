@@ -1,9 +1,12 @@
 import simd
 
 extension OceanDriveScene {
-    func shadeWeather(_ buf: CellBuffer, headlights: ArraySlice<TraceSpotLight>) {
+    func shadeRoadSurface(_ buf: CellBuffer, headlights: ArraySlice<TraceSpotLight>) {
         let splashes = weather.intensity > 0 && !headlights.isEmpty
         if weather.wetness > 0 || splashes { shadeRoad(buf, headlights: splashes ? headlights : []) }
+    }
+
+    func drawRainDrops(_ buf: CellBuffer) {
         if weather.hasDrops {
             let tile = RainGeneration.tile(rows: rows, aspect: cam.aspect)
             for birth in weather.births where birth.intensity > 0 {

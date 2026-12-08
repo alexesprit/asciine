@@ -21,6 +21,7 @@ private struct CompositeUniforms {
 
 final class ASCIIPresenter {
     private let device: MTLDevice
+    private let library: MTLLibrary
     private let pipeline: MTLRenderPipelineState
     private(set) var atlas: MTLTexture?
     private var experimentalPipeline: MTLRenderPipelineState?
@@ -38,11 +39,19 @@ final class ASCIIPresenter {
         self.device = device
         self.pixelFormat = pixelFormat
         let lib = try ShaderLibrary.load("ASCII", device: device)
+        library = lib
+        pipeline = try Self.makePipeline(
+            device: device, library: lib, fragmentName: "ascii_fragment", pixelFormat: pixelFormat)
+    }
+
+    private static func makePipeline(
+        device: MTLDevice, library: MTLLibrary, fragmentName: String, pixelFormat: MTLPixelFormat
+    ) throws -> MTLRenderPipelineState {
         let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = lib.makeFunction(name: "ascii_vertex")
-        d.fragmentFunction = lib.makeFunction(name: "ascii_fragment")
+        d.vertexFunction = library.makeFunction(name: "ascii_vertex")
+        d.fragmentFunction = library.makeFunction(name: fragmentName)
         d.colorAttachments[0].pixelFormat = pixelFormat
-        pipeline = try device.makeRenderPipelineState(descriptor: d)
+        return try device.makeRenderPipelineState(descriptor: d)
     }
 
     func resizeAtlas(cw: Int, ch: Int) {
@@ -65,12 +74,8 @@ final class ASCIIPresenter {
         guard let alternate else { return false }
         if glyphStyle == .classic {
             do {
-                let lib = try ShaderLibrary.load("ASCII", device: device)
-                let descriptor = MTLRenderPipelineDescriptor()
-                descriptor.vertexFunction = lib.makeFunction(name: "ascii_vertex")
-                descriptor.fragmentFunction = lib.makeFunction(name: "scalar_fragment")
-                descriptor.colorAttachments[0].pixelFormat = pixelFormat
-                experimentalPipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+                experimentalPipeline = try Self.makePipeline(
+                    device: device, library: library, fragmentName: "scalar_fragment", pixelFormat: pixelFormat)
             } catch {
                 return false
             }
@@ -159,6 +164,7 @@ final class ASCIIPresenter {
         command: MTLCommandBuffer, pass: MTLRenderPassDescriptor, timings: GPUStageTimings?
     ) -> Bool {
         guard let atlas else { return false }
+        let activePipeline = experimentalPipeline ?? pipeline
         var uniforms = CompositeUniforms(
             cell: SIMD4(origin.x, origin.y, Float(cellSize.x), Float(cellSize.y)),
             dimensions: SIMD4(
@@ -174,7 +180,7 @@ final class ASCIIPresenter {
         }
         guard let enc = command.makeRenderCommandEncoder(descriptor: compositePass) else { return false }
         enc.label = "Final compositing"
-        enc.setRenderPipelineState(experimentalPipeline ?? pipeline)
+        enc.setRenderPipelineState(activePipeline)
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         enc.setFragmentTexture(grid.cells, index: 0)
         enc.setFragmentTexture(glyphStyle.isScalar ? experimentalAtlas : atlas, index: 1)

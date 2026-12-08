@@ -246,8 +246,12 @@ final class TraceAcceleration {
         current = initial
     }
 
+    // Low byte is material; temporal history stores two 16-bit render owners.
+    private static let maximumTag: UInt32 = 0x00ff_ffff
+
     private static func validMesh(_ mesh: TraceMesh) -> Bool {
         !mesh.faces.isEmpty && mesh.indices.count == mesh.faces.count * 3
+            && mesh.faces.allSatisfy { $0.tag <= maximumTag }
             && mesh.indices.allSatisfy { $0 < mesh.vertices.count }
             && mesh.vertices.allSatisfy { finite($0.position) && finite($0.normal) }
     }
@@ -266,7 +270,8 @@ final class TraceAcceleration {
     func updateAppearance(
         _ appearance: TraceAppearance, instances next: [TraceInstance], scene: TraceScene, device: MTLDevice
     ) throws {
-        guard appearance.faces.count == triangleCount
+        guard appearance.faces.count == triangleCount,
+            appearance.faces.allSatisfy({ $0.tag <= Self.maximumTag })
         else { throw PathTracingError("Invalid path tracing appearance update.") }
         var limits: [UInt32] = []
         var needsTag: [Bool] = []
@@ -299,7 +304,8 @@ final class TraceAcceleration {
             return false
         }
         return instances.allSatisfy { instance in
-            limits.indices.contains(instance.mesh) && (!needsTag[instance.mesh] || instance.tag >> 8 != 0)
+            limits.indices.contains(instance.mesh) && instance.tag <= maximumTag
+                && (!needsTag[instance.mesh] || instance.tag >> 8 != 0)
                 && UInt64(limits[instance.mesh]) + UInt64(instance.materialBase) < materialCount
                 && finite(instance.translation) && instance.linear.determinant.isFinite
                 && abs(instance.linear.determinant) > 0

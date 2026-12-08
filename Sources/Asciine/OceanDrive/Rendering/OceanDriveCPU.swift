@@ -91,7 +91,7 @@ final class OceanDriveCPU: CPURasterAdapter {
     private func shading(
         _ source: OceanDriveIndexedMesh.Triangle, car: StreetCar?, environment: OceanDriveEnvironment,
         useSurfaceNormal: Bool, paint: V3
-    ) -> (tag: UInt32, color: V3, light: V3) {
+    ) -> (tag: UInt32, colorA: V3, colorB: V3, colorC: V3, light: V3) {
         let ids = source.indices
         let a = posed[Int(ids.x)], b = posed[Int(ids.y)], c = posed[Int(ids.z)]
         let surface = source.surface.map { scene.geometry.mesh.surfaces[$0] }
@@ -107,11 +107,16 @@ final class OceanDriveCPU: CPURasterAdapter {
                 facadeSpill: facadeSpill, environment: environment)
         }
         let first = shade(flat ?? a.normal)
-        let color = first.attributes
-        let light =
-            flat != nil || (a.normal == b.normal && a.normal == c.normal)
-            ? V3(repeating: color.w) : V3(color.w, shade(b.normal).attributes.w, shade(c.normal).attributes.w)
-        return (first.tag, V3(color.x, color.y, color.z), light)
+        let ca = V3(first.attributes.x, first.attributes.y, first.attributes.z)
+        if flat != nil || (a.normal == b.normal && a.normal == c.normal) {
+            return (first.tag, ca, ca, ca, V3(repeating: first.attributes.w))
+        }
+        let second = shade(b.normal).attributes
+        let third = shade(c.normal).attributes
+        return (
+            first.tag, ca, V3(second.x, second.y, second.z), V3(third.x, third.y, third.z),
+            V3(first.attributes.w, second.w, third.w)
+        )
     }
 
     private func submit(
@@ -124,10 +129,18 @@ final class OceanDriveCPU: CPURasterAdapter {
         let finish = UInt8(truncatingIfNeeded: shade.tag)
         let material =
             finish == OceanDriveGeometry.Finish.canopyLamp.rawValue ? OceanDriveGeometry.Finish.neon.rawValue : finish
-        let smooth = shade.light.x != shade.light.y || shade.light.x != shade.light.z
+        let smooth =
+            shade.light.x != shade.light.y || shade.light.x != shade.light.z
+            || shade.colorA != shade.colorB || shade.colorA != shade.colorC
         func corner(_ point: Projection) -> Vtx {
-            let light = smooth ? simd_dot(shade.light, point.weights) * -point.screen.z : shade.light.x
-            return Vtx(s: point.screen, lum: light, p: shade.color)
+            if smooth {
+                let w = point.weights
+                let invZ = -point.screen.z
+                let light = simd_dot(shade.light, w) * invZ
+                let color = (shade.colorA * w.x + shade.colorB * w.y + shade.colorC * w.z) * invZ
+                return Vtx(s: point.screen, lum: light, p: color)
+            }
+            return Vtx(s: point.screen, lum: shade.light.x, p: shade.colorA)
         }
         let a = corner(polygon[0])
         for i in 2..<polygon.count {
@@ -138,10 +151,12 @@ final class OceanDriveCPU: CPURasterAdapter {
         }
     }
 
-    // Keep the clipped projection when the sun moves or room lights toggle.
+    // Keep the clipped projection when lighting or room lights change.
     private func relightStreet() {
         let frame = scene.windowFrame
-        guard lighting != scene.environment || windows.revision != frame.revision else { return }
+        guard lighting.needsCPURelight(comparedTo: scene.environment) || windows.revision != frame.revision else {
+            return
+        }
         lighting = scene.environment
         windows = frame
         // Reuse the draw array's capacity and the stored geometry projections.
@@ -201,15 +216,43 @@ final class OceanDriveCPU: CPURasterAdapter {
         let resolveCPU = profile != nil ? threadCPUTime() : 0
         let (lamps, headlightCount) = scene.vehicleSpotLights()
         let road = RasterRoadLighting(scene: scene, lightCount: lamps.count)
-        for i in 0..<buf.count where buf.mat[i] != 0 {
+        let env = scene.environment
+        let sky = env.skyField(cloudShadowStrength: env.cloudShadowStrength)
+        let atmo = OceanDriveRasterAtmosphere(env)
+        let applyCloudShadow = sky.cloudShadowStrength > 0.001
+        let sunDir = V3(atmo.sunDirAndWeight.x, atmo.sunDirAndWeight.y, atmo.sunDirAndWeight.z)
+        let moonDir = V3(atmo.moonDirAndWeight.x, atmo.moonDirAndWeight.y, atmo.moonDirAndWeight.z)
+        let sunWeight = atmo.sunDirAndWeight.w
+        let moonWeight = atmo.moonDirAndWeight.w
+        let skyOrigin = road.origin
+        for i in 0..<buf.count {
+            if buf.mat[i] == 0 {
+                let x = i % scene.cols, y = i / scene.cols
+                if let cell = ASCIISky.resolve(sky: sky, origin: skyOrigin, direction: road.rayDirection(x: x, y: y)) {
+                    buf.glyph[i] = cell.glyph
+                    buf.color[i] = cell.color
+                }
+                continue
+            }
             if buf.mat[i] & Self.perspectiveLight != 0 {
-                buf.lum[i] /= -buf.depth[i]
+                let z = -buf.depth[i]
+                buf.lum[i] /= z
+                buf.par[i] /= z
                 buf.mat[i] &= ~Self.perspectiveLight
             }
             buf.depth[i] = -1 / buf.depth[i]
-            let light = buf.lum[i]
+            let finish = OceanDriveGeometry.Finish(rawValue: buf.mat[i])
+            let emissive = finish == .window || finish == .neon
+            var light = buf.lum[i]
+            if applyCloudShadow && !emissive {
+                let (point, _) = road.worldPointAndDistance(x: i % scene.cols, y: i / scene.cols, depth: buf.depth[i])
+                let sunT = sunWeight > 0.001 ? sky.cloudTransmittance(point: point, lightDirection: sunDir) : 1
+                let moonT = moonWeight > 0.001 ? sky.cloudTransmittance(point: point, lightDirection: moonDir) : 1
+                let shadow = 1 - (1 - sunT) * sunWeight - (1 - moonT) * moonWeight
+                light *= shadow
+            }
             buf.color[i] = buf.par[i] * light
-            switch OceanDriveGeometry.Finish(rawValue: buf.mat[i]) {
+            switch finish {
             case .paving:
                 buf.glyph[i] = ch(".")
                 if !lamps.isEmpty {
@@ -226,7 +269,22 @@ final class OceanDriveCPU: CPURasterAdapter {
             default: buf.glyph[i] = Self.ramp[Int(clamp01(light) * 8)]
             }
         }
-        scene.shadeWeather(buf, headlights: lamps.prefix(headlightCount))
+        scene.shadeRoadSurface(buf, headlights: lamps.prefix(headlightCount))
+        let hazeDensity = atmo.hazeColorAndDensity.w
+        let hazeMax = atmo.hazeMaxAndEmissionKeep.x
+        if hazeDensity > 0 && hazeMax > 0 {
+            let hazeColor = V3(atmo.hazeColorAndDensity.x, atmo.hazeColorAndDensity.y, atmo.hazeColorAndDensity.z)
+            let emissionKeep = atmo.hazeMaxAndEmissionKeep.y
+            for i in 0..<buf.count where buf.mat[i] != 0 {
+                let (_, dist) = road.worldPointAndDistance(x: i % scene.cols, y: i / scene.cols, depth: buf.depth[i])
+                let haze = hazeMax * (1 - exp(-hazeDensity * dist))
+                let finish = OceanDriveGeometry.Finish(rawValue: buf.mat[i])
+                let emissive = finish == .window || finish == .neon
+                let transmit = lerp(1 - haze, 1, emissive ? emissionKeep : 0)
+                buf.color[i] = buf.color[i] * transmit + hazeColor * haze
+            }
+        }
+        scene.drawRainDrops(buf)
         if let profile {
             profile.softwareRaster += resolveCPU - cpuStart
             profile.resolve += threadCPUTime() - resolveCPU

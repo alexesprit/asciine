@@ -71,11 +71,22 @@ struct TraceSpotLight: Equatable {
     let intensityAndInnerCos: SIMD4<Float>
 }
 
+/// Analytical distance-dependent atmospheric attenuation and in-scattering for path tracing.
+struct TraceAtmosphere: Equatable {
+    static let none = Self()
+    var hazeColor: V3 = .zero
+    var hazeDensity: Float = 0
+    var hazeMaxOpacity: Float = 0
+    var hazeEmissionKeep: Float = 0
+}
+
 struct TraceLighting: Equatable {
     var direction: V3
     var skyLow = V3(0.16, 0.19, 0.25)
     var skyHigh = V3(0.33, 0.39, 0.48)
     var directional = V3(repeating: 0.82)
+    var secondaryDirection = V3(0, 1, 0)
+    var secondaryDirectional = V3.zero
     var emissionScale: SIMD4<Float> = .zero
     var diagnosticAmbient: Float = 0.18
     var emissionTransport = false
@@ -84,6 +95,38 @@ struct TraceLighting: Equatable {
     var toneCompression: Float = 0
     // Export shadow-tested irradiance from this prefix of spotLights at the primary hit.
     var exportedSpotlightCount: Int = 0
+    var sky: SkyField?
+    var atmosphere = TraceAtmosphere.none
+
+    func withoutResolveOnlyFields() -> TraceLighting {
+        var copy = self
+        copy.toneCompression = 0
+        copy.exportedSpotlightCount = 0
+        return copy
+    }
+
+    func hasLightingCut(from previous: TraceLighting) -> Bool {
+        let primaryActive = simd_length(previous.directional) > 0.02 && simd_length(directional) > 0.02
+        let secondaryActive =
+            simd_length(previous.secondaryDirectional) > 0.02 && simd_length(secondaryDirectional) > 0.02
+        let skyChanged = (sky ?? .disabled).hasSignificantChange(from: previous.sky ?? .disabled)
+        let atmosphereChanged =
+            abs(previous.atmosphere.hazeDensity - atmosphere.hazeDensity) > 0.015
+            || abs(previous.atmosphere.hazeMaxOpacity - atmosphere.hazeMaxOpacity) > 0.12
+            || simd_length(previous.atmosphere.hazeColor - atmosphere.hazeColor) > 0.12
+        return skyChanged
+            || atmosphereChanged
+            || abs(previous.gloss.coverage - gloss.coverage) > 0.04
+            || previous.gloss.roughness != gloss.roughness
+            || simd_length(previous.skyHigh - skyHigh) > 0.12
+            || simd_length(previous.skyLow - skyLow) > 0.12
+            || simd_length(previous.directional - directional) > 0.12
+            || (primaryActive && simd_length(previous.direction - direction) > 0.08)
+            || simd_length(previous.secondaryDirectional - secondaryDirectional) > 0.12
+            || (secondaryActive && simd_length(previous.secondaryDirection - secondaryDirection) > 0.08)
+            || simd_length(previous.emissionScale - emissionScale) > 0.12
+            || previous.emissionTransport != emissionTransport
+    }
 }
 
 struct TraceDeformation {
@@ -119,6 +162,8 @@ struct TraceScene {
     var overlay: TraceOverlay?
     var exportsSpotlightIrradiance = false
     var compositeStyle: (() -> ASCIICompositeStyle)?
+    /// Optional display-referred sky field resolved into uncovered ASCII cells without affecting light transport.
+    var presentationSky: (() -> SkyField)?
     var needsHistoryReset: (() -> Bool)?
     var appearance: TraceAppearanceSource?
     let instances: () -> [TraceInstance]

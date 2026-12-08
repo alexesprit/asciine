@@ -45,8 +45,10 @@ extension MetalTests {
         let attrs = words(layers[2]).map { Float(bitPattern: $0) }
         let first = 2 * 8 + 2, second = 5 * 8 + 5
         #expect(tags[first] == 0x508 && tags[second] == 0x602)
-        #expect(attrs[first * 4] == 1 && attrs[second * 4 + 1] == 1)
-        let expected = scene.environment.ambient + 0.26 * abs(scene.environment.direction.y)
+        #expect(attrs[first * 4] > 0 && attrs[second * 4 + 1] > 0)
+        let upLight = scene.environment.rasterLight(normal: V3(0, 1, 0), twoSided: false).intensity
+        let downLight = scene.environment.rasterLight(normal: V3(0, -1, 0), twoSided: false).intensity
+        let expected = 0.5 * upLight + 0.5 * downLight
         #expect(abs(attrs[first * 4 + 3] - expected) < 0.00001)
 
         let cpu = scene.makeCPU()

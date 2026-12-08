@@ -130,6 +130,26 @@ func gridProjection(_ cam: Camera, cols: Int, rows: Int) -> simd_float4x4 {
     ])
 }
 
+/// Shared grid-space camera ray basis matching `CameraRay` in `SkyField.h` (80 bytes).
+struct CameraRay: Equatable {
+    let positionAndNear: SIMD4<Float>
+    let forwardAndFar: SIMD4<Float>
+    let firstCell: SIMD4<Float>
+    let stepX: SIMD4<Float>
+    let stepY: SIMD4<Float>
+
+    init(_ camera: Camera) {
+        let delta = SIMD2(0.5 - camera.cx, 0.5 - camera.cy)
+        let right = camera.right / (camera.focal * camera.aspect)
+        let down = -camera.up / camera.focal
+        positionAndNear = SIMD4(camera.pos, Camera.nearDistance)
+        forwardAndFar = SIMD4(camera.fwd, 64)
+        firstCell = SIMD4(right * delta.x + down * delta.y, camera.orthographic ? 1 : 0)
+        stepX = SIMD4(right, 0)
+        stepY = SIMD4(down, 0)
+    }
+}
+
 @inline(__always) func threadCPUTime() -> Double {
     Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
 }

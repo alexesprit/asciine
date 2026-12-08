@@ -2,11 +2,20 @@ struct SceneOptions {
     let rain: RainMode
     let clock: OceanDriveClock
     let trafficEnabled: Bool
+    let weatherOverride: WeatherOverride?
+    let weatherSpeed: Float
+    let celestial: OceanDriveCelestial?
 
-    init(rain: RainMode = .off, clock: OceanDriveClock = .fixed(0), environment: [String: String] = [:]) {
+    init(
+        rain: RainMode = .off, clock: OceanDriveClock = .fixed(0), environment: [String: String] = [:],
+        weatherOverride: WeatherOverride? = nil, weatherSpeed: Float = 1, celestial: OceanDriveCelestial? = nil
+    ) {
         self.rain = rain
         self.clock = clock
         trafficEnabled = environment["ASCIINE_OCEAN_NO_TRAFFIC"] != "1"
+        self.weatherOverride = weatherOverride
+        self.weatherSpeed = weatherSpeed
+        self.celestial = celestial
     }
 }
 
@@ -25,9 +34,11 @@ extension SceneChoice {
     {
         switch self {
         case .oceanDrive:
+            let rates = WeatherRates(atmosphereScale: options.weatherSpeed)
             let scene = OceanDriveScene(
                 cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled,
-                clock: options.clock)
+                clock: options.clock, weatherRates: rates, weatherOverride: options.weatherOverride,
+                celestial: options.celestial)
             scene.rainMode = options.rain
             return scene
         case .aquarium: return ReefScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)

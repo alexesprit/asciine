@@ -348,10 +348,6 @@ package enum Settings {
         set { apply(["cellScale": newValue.rawValue]) }
     }
 
-    static var sceneOptions: SceneOptions {
-        current().sceneOptions()
-    }
-
     static var oceanRain: RainMode {
         get { current().oceanRain }
         set { apply(["oceanRain": newValue.rawValue]) }

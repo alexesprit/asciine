@@ -440,6 +440,42 @@ private func checkStreetReframe() {
 
 checkStreetReframe()
 
+private func checkOceanWeatherSidebar(in root: NSView, view: AsciineView) {
+    func allViews(_ view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap(allViews)
+    }
+    let controls = allViews(root)
+    guard
+        let weather = controls.compactMap({ $0 as? NSPopUpButton }).first(where: {
+            $0.itemTitles.contains("Heavy Rain") && $0.itemTitles.contains("Custom")
+        }), let weatherAction = weather.action,
+        let clouds = controls.compactMap({ $0 as? NSStackView }).first(where: { row in
+            row.arrangedSubviews.contains { ($0 as? NSTextField)?.stringValue == "Clouds" }
+        })?.arrangedSubviews.compactMap({ $0 as? NSSlider }).first,
+        let cloudsAction = clouds.action
+    else { fail("Development sidebar could not load the saver’s weather presets.") }
+
+    weather.selectItem(withTitle: "Heavy Rain")
+    NSApp.sendAction(weatherAction, to: weather.target, from: weather)
+    view.animateOneFrame()
+    let authored = WeatherOverride(preset: .heavyRain)
+    guard let street = view.renderer?.cpuScene as? OceanDriveScene, street.weather.override == authored,
+        clouds.doubleValue == authored.cloudCoverage.map(Double.init)
+    else { fail("Sidebar did not display and apply the saver-authored Heavy Rain preset.") }
+
+    clouds.doubleValue = 0.63
+    NSApp.sendAction(cloudsAction, to: clouds.target, from: clouds)
+    var expected = authored
+    expected.cloudCoverage = 0.63
+    guard weather.titleOfSelectedItem == "Custom", street.weather.override == expected else {
+        fail("Editing the cloud slider changed another weather preset value.")
+    }
+
+    weather.selectItem(withTitle: "Dynamic")
+    NSApp.sendAction(weatherAction, to: weather.target, from: weather)
+    guard street.weather.override == nil else { fail("Dynamic weather did not clear the preset and slider overrides.") }
+}
+
 private func checkDevelopmentWindowLifecycle() {
     Settings.scene = .aquarium
     Settings.backend = .cpu
@@ -581,6 +617,18 @@ private func checkDevelopmentWindowLifecycle() {
     else { fail("Development glyph-style cycle did not keep settings, sidebar, and renderer in sync.") }
 
     // 7. Sidebar hide/restore and narrow resize without ambiguous layout, updating drawable backing size.
+    backendPopup.selectItem(withTitle: "CPU")
+    NSApp.sendAction(backendAction, to: backendPopup.target, from: backendPopup)
+    scenePopup.selectItem(withTitle: "Ocean Drive")
+    NSApp.sendAction(sceneAction, to: scenePopup.target, from: scenePopup)
+    view.animateOneFrame()
+    pump(0.35)
+    checkOceanWeatherSidebar(in: contentView, view: view)
+    scenePopup.selectItem(withTitle: "Spheres")
+    NSApp.sendAction(sceneAction, to: scenePopup.target, from: scenePopup)
+    backendPopup.selectItem(withTitle: "GPU")
+    NSApp.sendAction(backendAction, to: backendPopup.target, from: backendPopup)
+
     let saverWidthWithSidebar = view.frame.width
     controller.toggleSidebar()
     guard !controller.isSidebarVisible, !contentView.hasAmbiguousLayout,

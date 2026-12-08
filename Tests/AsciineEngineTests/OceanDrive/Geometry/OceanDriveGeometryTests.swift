@@ -130,7 +130,8 @@ struct OceanDriveGeometryTests {
         #expect(UInt8(truncatingIfNeeded: lit.tag) == OceanDriveGeometry.Finish.window.rawValue)
         #expect(V3(lit.attributes.x, lit.attributes.y, lit.attributes.z) == rgb(252, 180, 116))
         #expect(UInt8(truncatingIfNeeded: off.tag) == OceanDriveGeometry.Finish.glass.rawValue)
-        #expect(V3(off.attributes.x, off.attributes.y, off.attributes.z) == glass * lateNight.tint)
+        let expectedGlassTint = lateNight.rasterLight(normal: V3(0, 0, 1), twoSided: false).tint
+        #expect(V3(off.attributes.x, off.attributes.y, off.attributes.z) == glass * expectedGlassTint)
     }
 
     @Test func seededStreetMeshIsStableAndWithinDepthRange() throws {

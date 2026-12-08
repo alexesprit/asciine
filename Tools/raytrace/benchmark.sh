@@ -22,7 +22,7 @@ for size in 1080x680 3840x2160; do
             run "ocean-day-$size-$density-$mode" --scene ocean-drive --mode "$mode" \
                 --ocean-time 12:00 --rain-mode off --freeze "${grid[@]}" "${quality[@]}"
             run "ocean-wet-$size-$density-$mode" --scene ocean-drive --mode "$mode" \
-                --ocean-time 00:00 --rain-mode on "${grid[@]}" "${quality[@]}"
+                --ocean-time 00:00 --moon-phase 0.52 --rain-mode on "${grid[@]}" "${quality[@]}"
         done
     done
 done

@@ -8,7 +8,7 @@ struct OceanDriveSurface {
     init(
         normal: V3, midpoint: V3, pigment: V3, tag sourceTag: UInt32, car: StreetCar? = nil,
         headlight: Bool = false, roomLit: Bool? = nil, facadeSpill: OceanDriveGeometry.FacadeSpill? = nil,
-        environment: OceanDriveEnvironment = .midnight
+        environment: OceanDriveEnvironment? = .midnight
     ) {
         let tail = UInt8(truncatingIfNeeded: sourceTag) == OceanDriveGeometry.Finish.tailLamp.rawValue
         var resolvedTag: UInt32
@@ -19,30 +19,29 @@ struct OceanDriveSurface {
         }
         var color = pigment
         let finish = OceanDriveGeometry.Finish(rawValue: UInt8(truncatingIfNeeded: resolvedTag))
-        let cosine = simd_dot(normal, environment.direction)
-        let diffuse = finish?.isTwoSided == true ? abs(cosine) : max(0, cosine)
-        var light = environment.ambient + 0.52 * diffuse
+        let shaded = environment?.rasterLight(normal: normal, twoSided: finish?.isTwoSided == true)
+        var light = shaded?.intensity ?? 1
         var emissive = false
         switch finish {
         case .neon:
             emissive = true
             if let car {
-                light = environment.vehicleLamps
+                light = environment?.vehicleLamps ?? 1
                 if tail { light *= car.tailIntensity }
                 if headlight {
                     light *= car.lampGain
                     color = car.headlightTint?.pigment ?? pigment
                 }
             } else {
-                light = environment.neon
+                light = environment?.neon ?? 1
             }
         case .canopyLamp:
-            if OceanDriveGeometry.isStreetLampOwner(sourceTag >> 8) && !environment.roadLampsOn {
+            if let environment, OceanDriveGeometry.isStreetLampOwner(sourceTag >> 8) && !environment.roadLampsOn {
                 resolvedTag = (resolvedTag & ~255) | UInt32(OceanDriveGeometry.Finish.glass.rawValue)
                 color *= OceanDriveStreetLamp.lensReflectance
             } else {
                 emissive = true
-                light = environment.streetLamps
+                light = environment?.streetLamps ?? 1
             }
         case .window:
             if roomLit == false {
@@ -50,7 +49,7 @@ struct OceanDriveSurface {
             } else {
                 if roomLit == true { color = rgb(252, 180, 116) }
                 emissive = true
-                light = environment.windows
+                light = environment?.windows ?? 1
             }
         case .stucco:
             if let facadeSpill {
@@ -61,7 +60,7 @@ struct OceanDriveSurface {
         default: break
         }
         tag = resolvedTag
-        attributes = SIMD4(emissive ? color : color * environment.tint, light)
+        attributes = SIMD4(emissive || shaded == nil ? color : color * shaded!.tint, light)
     }
 
 }

@@ -63,4 +63,84 @@ struct NativeHostTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
         #expect(world.tick == stopped)
     }
+    @Test func developmentPlaybackIsIndependentOfOceanDiagnostics() throws {
+        let original = Settings.environment
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            _ = try? Settings.configure(original)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Settings.configure(.custom(directory.appendingPathComponent("settings.plist")))
+        try #require(AsciineView.configureHostLifecycle(.standalone))
+        Settings.apply(["scene": "ocean-drive", "backend": "cpu", "frameLimit": 30])
+        let rect = NSRect(x: 0, y: 0, width: 480, height: 300)
+        let view = try #require(AsciineView(frame: rect, isPreview: false))
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.startAnimation()
+        defer {
+            view.stopAnimation()
+            window.close()
+        }
+
+        func draw() throws -> RenderScene {
+            view.animateOneFrame()
+            return try #require(Mirror(reflecting: view).children.first { $0.label == "scene" }?.value as? RenderScene)
+        }
+
+        view.applyOceanDiagnostics([
+            "oceanTime": "14:00", "weatherSpeed": 100, "paused": true, "renderTechnique": "raster",
+        ])
+        let ocean = try #require(try draw() as? OceanDriveScene)
+        #expect(ocean.civilSeconds == 14 * 3600 && ocean.time > 0)
+        #expect(ocean.weather.rates.atmosphereScale == 100)
+        #expect(view.renderedBackend == "cpu")
+        view.applyOceanDiagnostics(["oceanTime": "14:00", "weatherSpeed": 1e22])
+        #expect(ocean.weather.rates.atmosphereScale == 1)
+        view.applyOceanDiagnostics(["oceanTime": "14:00", "weatherSpeed": 20])
+        #expect(ocean.weather.rates.atmosphereScale == 20)
+
+        let beforePause = ocean.time
+        view.applyDevelopmentPlayback(["paused": true, "renderTechnique": "raster"])
+        #expect(try draw() === ocean)
+        #expect(ocean.time == beforePause)
+        #expect(view.renderedBackend == "gpu")
+
+        Settings.apply(["scene": "aquarium"])
+        view.restartSimulation()
+        let aquarium = try #require(try draw() as? ReefScene)
+        let pausedAquariumTime = aquarium.time
+        view.applyOceanDiagnostics(nil)
+        #expect(try draw() === aquarium)
+        #expect(aquarium.time == pausedAquariumTime)
+        #expect(view.renderedBackend == "gpu")
+
+        Settings.apply(["scene": "ocean-drive"])
+        view.restartSimulation()
+        #expect(try draw().time == 0)
+        view.applyDevelopmentPlayback(["simulationSpeed": 4])
+        view.restartSimulation()
+        let fast = try draw()
+        #expect(fast is OceanDriveScene)
+        #expect(abs(Double(fast.time) - view.animationTimeInterval * 4) < 1e-5)
+        #expect(view.renderedBackend == "cpu")
+
+        Settings.apply(["scene": "aquarium"])
+        view.restartSimulation()
+        let fastAquarium = try #require(try draw() as? ReefScene)
+        let initialized = Mirror(reflecting: fastAquarium).children.first { $0.label == "startedLive" }
+        #expect(initialized?.value as? Bool == true)
+
+        view.applyDevelopmentPlayback(nil)
+        Settings.apply(["scene": "spheres"])
+        view.restartSimulation()
+        let spheres = try draw()
+        #expect(spheres is SpheresIndependentScene)
+        #expect(abs(Double(spheres.time) - view.animationTimeInterval) < 1e-5)
+        #expect(view.renderedBackend == "cpu")
+        #expect(view.renderedTechnique == "rasterization")
+    }
+
 }

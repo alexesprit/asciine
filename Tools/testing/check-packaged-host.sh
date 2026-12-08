@@ -33,6 +33,16 @@ if [ "${2:-}" = "--path-tracing" ]; then
 fi
 
 build/asciine-lifecycle-check --settings "$settings"
+for speed in 0 101 1e22 nan; do
+    result=0
+    output=$(build/asciine-host "$saver" --weather-speed "$speed" --frames 5 2>&1) || result=$?
+    test "$result" -eq 1
+    case "$output" in
+        *'Expected --weather-speed in (0, 100].'*) ;;
+        *) printf '%s\n' "$output" >&2; exit 1 ;;
+    esac
+done
+
 for backend in cpu gpu; do
     plutil -create xml1 "$settings"
     plutil -insert backend -string "$backend" "$settings"

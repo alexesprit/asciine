@@ -36,13 +36,17 @@ protocol RenderScene: AnyObject {
 }
 
 enum LiveStep {
-    // At 60 Hz a stalled stateful simulation resumes with at most six ticks.
+    // Cap stateful catch-up at six 60 Hz ticks before scaling playback.
     static let maximumTicks = 6
     static let maximumSeconds = Double(maximumTicks) / 60
+
+    static func simulationDelta(elapsed: Double, playbackRate: Double) -> Float {
+        Float(min(max(elapsed, 0), maximumSeconds) * playbackRate)
+    }
 }
 
 extension IndependentScene {
-    func advanceLive(elapsed: Double) { advance(Float(min(max(elapsed, 0), LiveStep.maximumSeconds))) }
+    func advanceLive(elapsed: Double) { advanceLive(elapsed: elapsed, playbackRate: 1) }
 
     // Retain the established rollover for worlds accumulating Float simulation time.
     var needsRestart: Bool { time > 6 * 3600 }
@@ -53,7 +57,7 @@ extension IndependentScene {
 
 protocol IndependentScene: RenderScene {
     var needsRestart: Bool { get }
-    func advanceLive(elapsed: Double)
+    func advanceLive(elapsed: Double, playbackRate: Double)
     func configure(_ options: SceneOptions)
     /// Return a new projection of this simulation, or request fresh construction.
     func reframed(cols: Int, rows: Int, cellAspect: Float) -> IndependentScene?

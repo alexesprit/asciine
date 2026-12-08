@@ -19,24 +19,25 @@ vertex VOut ascii_vertex(uint vid [[vertex_id]]) {
 }
 
 template <bool scalar>
-static float4 composite(VOut in, constant Uniforms &u, texture2d<float> cells,
-                        texture2d<float> atlas, texture2d<float> glow,
+static float4 composite(VOut in, constant Uniforms &u,
+                        texture2d<float> cells, texture2d<float> atlas, texture2d<float> glow,
                         texture2d<uint, access::read> coverage) {
     constexpr sampler lin(filter::linear, address::clamp_to_edge);
     float2 frag = in.pos.xy;
     float2 uv = frag / float2(u.rw, u.rh);
-
-    // deep water: a little lighter where the light comes in
-    float3 col = mix(u.gradientTop.rgb, u.gradientBottom.rgb, smoothstep(0.0, 0.9, uv.y));
-    float2 v = uv - float2(0.5, 0.42);
-    col *= 1.0 - 0.55 * dot(v, v);
 
     float2 px = frag - float2(u.ox, u.oy);
     float2 cf = px / float2(u.cw, u.ch);
     float3 halo = glow.sample(lin, cf / float2(u.gw, u.gh)).rgb;
     int2 ci = int2(floor(cf));
     bool inGrid = all(ci >= int2(0)) && all(ci < int2(u.gw, u.gh));
-    if (u.surfaceBacking.a > 0 && inGrid && coverage.read(uint2(ci)).r != 0) {
+    bool covered = inGrid && !is_null_texture(coverage) && coverage.read(uint2(ci)).r != 0;
+
+    // Continuous atmospheric / deep-water backdrop gradient with subtle vignette.
+    float3 col = mix(u.gradientTop.rgb, u.gradientBottom.rgb, smoothstep(0.0, 0.9, uv.y));
+    float2 v = uv - float2(0.5, 0.42);
+    col *= 1.0 - 0.55 * dot(v, v);
+    if (u.surfaceBacking.a > 0 && covered) {
         col = mix(col, u.surfaceBacking.rgb, u.surfaceBacking.a);
     }
     col += halo * u.gradientTop.w;
@@ -67,10 +68,10 @@ fragment float4 ascii_fragment(VOut in [[stage_in]],
 }
 
 fragment float4 scalar_fragment(VOut in [[stage_in]],
-                               constant Uniforms &u [[buffer(0)]],
-                               texture2d<float> cells [[texture(0)]],
-                               texture2d<float> atlas [[texture(1)]],
-                               texture2d<float> glow [[texture(2)]],
-                               texture2d<uint, access::read> coverage [[texture(3)]]) {
+                                constant Uniforms &u [[buffer(0)]],
+                                texture2d<float> cells [[texture(0)]],
+                                texture2d<float> atlas [[texture(1)]],
+                                texture2d<float> glow [[texture(2)]],
+                                texture2d<uint, access::read> coverage [[texture(3)]]) {
     return composite<true>(in, u, cells, atlas, glow, coverage);
 }

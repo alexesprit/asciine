@@ -39,7 +39,7 @@ if [ "$selected" -eq 0 ]; then
 fi
 
 case "$suite" in
-    AsciineMetalTests)
+    AsciineMetalTests|AsciineHostTests)
         case "$shaders" in /*) ;; *) printf 'Expected an absolute shader directory\n' >&2; exit 1 ;; esac
         bin=$(xcrun swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
         runner="$bin/$suite.xctest/Contents/MacOS"
@@ -51,10 +51,11 @@ case "$suite" in
         fi
         ln -sh "$shaders" "$destination"
         staged="$destination"
-        export ASCIINE_RUN_METAL=1
-        ;;
-    AsciineHostTests)
-        export ASCIINE_RUN_HOST=1
+        if [ "$suite" = AsciineMetalTests ]; then
+            export ASCIINE_RUN_METAL=1
+        else
+            export ASCIINE_RUN_HOST=1
+        fi
         ;;
     AsciineCLITests.*)
         test -x "$shaders" || { printf 'Expected an executable asciine-render binary: %s\n' "$shaders" >&2; exit 1; }

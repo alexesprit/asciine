@@ -6,7 +6,7 @@ Asciine scenes share the ASCII grid, font atlas, and compositor. Each scene owns
 
 For source locations and type names, see the [scene organization guide](scene-organization.md).
 
-In independent mode the scene factory takes the scene choice, grid dimensions, cell aspect and seed. The host advances each independent scene on its own callback. In either mode the render scene supplies a camera, composite style and backend adapters. The renderer draws the scene into a grid of ASCII cells. The compositor draws status and performance glyphs after the scene blur.
+In independent mode the scene factory takes the scene choice, grid dimensions, cell aspect and seed. The host advances each independent scene on its own callback. In either mode the render scene supplies a camera, composite style and backend adapters. The renderer draws the scene into a grid of ASCII cells. For scenes with procedural skies, `SkyField` owns physical environmental radiance and cloud transmittance, `ASCIISky` resolves uncovered sky cells into ASCII glyphs and colors inside CPU raster, Metal raster, and Metal path-tracing resolve (`TraceScene.presentationSky`), and the compositor renders only the continuous backdrop gradient, surface backing, glow, and glyph atlas. The compositor draws status and performance glyphs after the scene blur.
 
 | Backend | Scene adapter | Shared rendering code |
 | --- | --- | --- |
@@ -21,11 +21,13 @@ Spheres, for example, uploads its sphere and plane meshes at setup and issues fo
 
 ## Simulation time
 
-The host advances live state before the adapters draw it. Stateful live scenes discard elapsed time beyond six ticks per callback. A shared analytical world can evaluate its full scheduled tick directly. Offscreen capture advances the scene explicitly. Reef and independent Spheres restart their Float clocks after six hours to limit precision loss.
+The host advances live state before the adapters draw it. Stateful live scenes cap elapsed time at six ticks per callback before applying the standalone playback rate. Independent Spheres scales the full elapsed time. Shared Spheres evaluates its scheduled tick directly. Offscreen capture advances the scene explicitly. Reef and independent Spheres restart their Float clocks after six hours to limit precision loss.
 
 ## Settings lifetime
 
 Each saver activation snapshots its settings when animation starts and uses that snapshot for rendering and scene construction until the activation ends. The active saver does not poll the settings file; changes take effect on the next activation. The standalone development host refreshes the snapshot and recreates its scene after a settings control change or an explicit restart. Settings previews refresh live.
+
+The standalone window's Playback section applies a session-only renderer override, pause, and speed to the independent preview across scene changes. The Saved renderer choice restores the requested settings and the usual capability fallback. Ocean Drive's diagnostic controls apply its civil-time, weather, and celestial overrides when Ocean Drive is active. Playback controls require a standalone host and saver bundle from matching builds.
 
 ## Select and capture a scene
 

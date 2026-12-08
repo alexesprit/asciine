@@ -1,4 +1,4 @@
-#include "Grid.h"
+#include "ASCIISky.h"
 #include <metal_raytracing>
 using namespace raytracing;
 
@@ -23,15 +23,6 @@ struct Sampling {
 struct Vertex {
     float3 position;
     float3 normal;
-};
-
-struct CameraRay {
-    float4 positionAndNear;
-    float4 forwardAndFar;
-    float4 firstCell;
-    float4 stepX;
-    float4 stepY;
-
 };
 
 struct Hit {
@@ -62,11 +53,20 @@ struct Lighting {
     float toneCompression;
     uint exportedSpotlightCount;
     uint lightBins;
+    float3 secondaryDirection, secondaryDirectional;
 };
 
-static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 128, "Match the Swift trace uniforms");
+static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 160, "Match the Swift trace uniforms");
 static_assert(__builtin_offsetof(Lighting, lightBins) == 124, "Match the Swift light CDF size");
 static_assert(__builtin_offsetof(Lighting, exportedSpotlightCount) == 120, "Match the Swift spotlight export count");
+static_assert(__builtin_offsetof(Lighting, secondaryDirection) == 128, "Match the Swift secondary light direction");
+static_assert(__builtin_offsetof(Lighting, secondaryDirectional) == 144, "Match the Swift secondary light radiance");
+
+struct Atmosphere {
+    float4 hazeColorAndDensity;     // rgb = linear in-scatter color, w = exponential density
+    float4 hazeMaxAndEmissionKeep;  // x = max haze opacity, y = emissive transmission preservation
+};
+static_assert(sizeof(Atmosphere) == 32, "Match the Swift trace atmosphere uniforms");
 
 struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
 struct AreaLight { float3 a, b, c; float area; uint material; float gain; uint cumulative; };
@@ -139,15 +139,50 @@ static uint blocker(float3 point, float3 normal, float3 light, instance_accelera
     return (tag | instance.identity.x) >> 8;
 }
 
+static uint hash(uint n) {
+    n ^= n >> 16;
+    n *= 0x7feb352du;
+    n ^= n >> 15;
+    n *= 0x846ca68bu;
+    return n ^ (n >> 16);
+}
+
+static uint packBlocker(uint occluder1, uint occluder2) {
+    return (occluder1 & 0xFFFFu) | ((occluder2 & 0xFFFFu) << 16);
+}
+
+static float effectBlocker(uint occluder1, uint occluder2) {
+    if (occluder2 == 0u) return float(occluder1);
+    if (occluder1 == 0u) return float(occluder2);
+    return float((hash(occluder1 ^ hash(occluder2)) & 0xFFFFFFu) | 1u);
+}
+
 static float direct(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene, Meshes meshes,
                     thread uint &occluder, thread bool &shadowRay) {
     float3 light = lighting.direction;
-    shadowRay = mode >= 2 && hit.tag && hit.diffuse > 0.0f && dot(hit.geometricNormal, light) > 0.0f;
-    occluder = shadowRay ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes) : 0;
-    return lighting.diagnosticAmbient + lighting.directional.r * (occluder ? 0.0f : hit.diffuse);
+    bool primaryActive = any(lighting.directional > 0.0f);
+    bool primaryShadow = primaryActive && mode >= 2 && hit.tag && hit.diffuse > 0.0f && dot(hit.geometricNormal, light) > 0.0f;
+    uint occ1 = primaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes) : 0;
+    float total = lighting.diagnosticAmbient + (primaryActive && !occ1 ? lighting.directional.r * hit.diffuse : 0.0f);
+    bool secondaryActive = any(lighting.secondaryDirectional > 0.0f);
+    float cos2 = 0.0f;
+    if (secondaryActive) {
+        float c = dot(hit.normal, lighting.secondaryDirection);
+        cos2 = meshes.materials[hit.material].twoSided ? abs(c) : max(0.0f, c);
+    }
+    bool secondaryShadow = secondaryActive && mode >= 2 && hit.tag && cos2 > 0.0f && dot(hit.geometricNormal, lighting.secondaryDirection) > 0.0f;
+    uint occ2 = secondaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, lighting.secondaryDirection, scene, meshes) : 0;
+    if (secondaryActive && !occ2) total += lighting.secondaryDirectional.r * cos2;
+    shadowRay = primaryShadow || secondaryShadow;
+    occluder = occ2 == 0u ? occ1 : (occ1 == 0u ? occ2 : ((hash(occ1 ^ hash(occ2)) & 0xFFFFFFu) | 1u));
+    return total;
 }
 
-static float3 environment(float3 direction, constant Lighting &lighting) {
+static float3 environment(float3 origin, float3 direction, constant Lighting &lighting,
+                          constant SkyField &sky, bool includeDisks) {
+    if (sky.skyLow.w > 0.5f) {
+        return sampleSkyField(origin, direction, sky, includeDisks);
+    }
     return mix(lighting.skyLow, lighting.skyHigh, saturate(direction.y));
 }
 
@@ -155,14 +190,6 @@ static float4 resolveInput(float3 radiance, float3 pigment) {
     constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     float illumination = max(0.001f, saturate(dot(radiance, luma) / max(0.000001f, dot(pigment, luma))));
     return float4(radiance / illumination, illumination);
-}
-
-static uint hash(uint n) {
-    n ^= n >> 16;
-    n *= 0x7feb352du;
-    n ^= n >> 15;
-    n *= 0x846ca68bu;
-    return n ^ (n >> 16);
 }
 
 static float random(thread uint &state) {
@@ -222,18 +249,34 @@ static bool visibleSource(float3 point, float3 normal, float3 direction, float3 
     return query.intersect(shadow, scene, 0xff).type == intersection_type::none;
 }
 
-static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene,
-                         Meshes meshes, thread uint &occluder, thread uint &shadowCount,
+static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant SkyField &sky,
+                         instance_acceleration_structure scene, Meshes meshes,
+                         thread uint &occluder1, thread uint &occluder2, thread uint &shadowCount,
                          uint exportedSpotlightCount, thread float3 &spotlightIrradiance) {
-    float3 light = lighting.direction;
     Material material = meshes.materials[hit.material];
-    float cosLight = dot(hit.normal, light);
     float3 point = r.origin + r.direction * hit.distance;
     float3 irradiance = 0.0f;
-    if (cosLight > 0.0f && dot(hit.geometricNormal, light) > 0.0f) {
-        shadowCount++;
-        occluder = blocker(point, hit.geometricNormal, light, scene, meshes);
-        if (!occluder) irradiance = lighting.directional * cosLight;
+    occluder1 = 0;
+    occluder2 = 0;
+    if (any(lighting.directional > 0.0f)) {
+        float3 light = lighting.direction;
+        float cosLight = dot(hit.normal, light);
+        if (cosLight > 0.0f && dot(hit.geometricNormal, light) > 0.0f) {
+            shadowCount++;
+            occluder1 = blocker(point, hit.geometricNormal, light, scene, meshes);
+            if (!occluder1) irradiance += lighting.directional * (cosLight * skyCloudTransmittance(point, light, sky));
+        }
+    }
+    if (any(lighting.secondaryDirectional > 0.0f)) {
+        float3 light2 = lighting.secondaryDirection;
+        float cos2 = dot(hit.normal, light2);
+        if (cos2 > 0.0f && dot(hit.geometricNormal, light2) > 0.0f) {
+            shadowCount++;
+            occluder2 = blocker(point, hit.geometricNormal, light2, scene, meshes);
+            if (!occluder2) {
+                irradiance += lighting.secondaryDirectional * (cos2 * skyCloudTransmittance(point, light2, sky));
+            }
+        }
     }
     for (uint i = 0; i < lighting.spotCount; ++i) {
         SpotLight spot = meshes.spots[i];
@@ -362,7 +405,8 @@ static float emitterHitWeight(Hit hit, Hit previous, ray incoming, ray bounce, b
 }
 
 static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
-                       constant Lighting &lighting, uint primaryPick, uint depth, thread uint &state,
+                       constant Lighting &lighting, constant SkyField &sky, uint primaryPick, uint depth,
+                       thread uint &state,
                        thread uint &pathCount, thread uint &shadowCount) {
     float3 total = float3(0.0f), throughput = float3(1.0f);
     for (uint bounce = 0; bounce < depth; ++bounce) {
@@ -391,7 +435,7 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         pathCount++;
         hit = surface(r, scene, meshes, lighting.direction);
         if (!hit.tag) {
-            total += throughput * environment(direction, lighting);
+            total += throughput * environment(r.origin, direction, lighting, sky, specular);
             break;
         }
         if (dot(hit.geometricNormal, r.direction) >= 0.0f) break;
@@ -401,9 +445,9 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
             total += weight * throughput
                 * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
         }
-        uint occluder = 0;
+        uint occluder1 = 0, occluder2 = 0;
         float3 unusedIrradiance = 0.0f;
-        total += throughput * pathDirect(hit, r, lighting, scene, meshes, occluder, shadowCount, 0, unusedIrradiance);
+        total += throughput * pathDirect(hit, r, lighting, sky, scene, meshes, occluder1, occluder2, shadowCount, 0, unusedIrradiance);
         if (bounce + 1 == depth)
             total += throughput * sampleLight(hit, r, scene, meshes, lighting, randomLightPick, false, state, shadowCount);
     }
@@ -411,7 +455,8 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
 }
 
 struct TemporalFrame {
-    float4 directAndBlocker;
+    packed_float3 direct;
+    uint blocker;
     float4 stochasticAndMoment;
     // A zero forward depth indicates that no paths were traced.
     float4 surface;
@@ -431,6 +476,8 @@ kernel void path_trace_v3(
     const device SpotLight *spots [[buffer(11)]],
     device TemporalFrame *temporalFrames [[buffer(12), function_constant(usesTemporal)]],
     device DeformingHit *deformingHits [[buffer(13), function_constant(hasDeformationHistory)]],
+    constant SkyField &sky [[buffer(14)]],
+    constant Atmosphere &atmosphere [[buffer(15)]],
     texture2d<float, access::write> attributes [[texture(0)]],
     texture2d<uint, access::write> tags [[texture(1)]],
     texture2d<float, access::write> diagnostics [[texture(2)]],
@@ -442,11 +489,8 @@ kernel void path_trace_v3(
     uint2 p [[thread_position_in_grid]]) {
     if (p.x >= attributes.get_width() || p.y >= attributes.get_height()) return;
 
-    float3 displacement = cam.firstCell.xyz + float(p.x) * cam.stepX.xyz + float(p.y) * cam.stepY.xyz;
-    bool ortho = cam.firstCell.w != 0.0f;
     ray primary;
-    primary.origin = cam.positionAndNear.xyz + (ortho ? displacement : float3(0.0f));
-    primary.direction = ortho ? cam.forwardAndFar.xyz : normalize(cam.forwardAndFar.xyz + displacement);
+    cameraCellRay(p, cam, primary.origin, primary.direction);
     float forward = dot(primary.direction, cam.forwardAndFar.xyz);
     primary.min_distance = cam.positionAndNear.w / forward;
     primary.max_distance = cam.forwardAndFar.w / forward;
@@ -454,7 +498,7 @@ kernel void path_trace_v3(
     Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots};
     DeformingHit correspondence;
     Hit hit = surface(primary, scene, meshes, lighting.direction, &correspondence);
-    uint occluder = 0, reflectionObject = 0;
+    uint occluder = 0, occluder2 = 0, reflectionObject = 0;
     bool shadowRay = false, reflectionShadow = false;
     uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
     float4 value = float4(0.0f), indirectLight = float4(0.0f);
@@ -465,9 +509,17 @@ kernel void path_trace_v3(
         if (hasDeformationHistory && instances[hit.slot].offsets.x == deformingVertexBase)
             deformingHits[cell] = correspondence;
         float3 pigment = meshes.materials[hit.material].pigment;
-        float3 sun = pathDirect(hit, primary, lighting, scene, meshes, occluder, primaryShadows,
-                                lighting.exportedSpotlightCount, exportedIrradiance);
-        sun += emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
+        float3 directSurface = pathDirect(hit, primary, lighting, sky, scene, meshes, occluder, occluder2,
+                                          primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance);
+        float3 emitted = emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
+        float hazeDensity = atmosphere.hazeColorAndDensity.w;
+        float hazeMax = atmosphere.hazeMaxAndEmissionKeep.x;
+        float haze = (hazeDensity > 0.0f && hazeMax > 0.0f)
+            ? hazeMax * (1.0f - exp(-hazeDensity * hit.distance))
+            : 0.0f;
+        float transmit = 1.0f - haze;
+        float emitTransmit = mix(transmit, 1.0f, saturate(atmosphere.hazeMaxAndEmissionKeep.y));
+        float3 sun = directSurface * transmit + emitted * emitTransmit + atmosphere.hazeColorAndDensity.rgb * haze;
         // A shared random rotation gives each point a uniform marginal while spreading the batch across the CDF.
         uint shift = hash(cell ^ hash(sampling.seed + 0xc2b2ae35u) ^ hash(sampling.firstSample)) >> 8;
         float3 total = float3(0.0f);
@@ -477,7 +529,7 @@ kernel void path_trace_v3(
             uint pick = randomLightPick;
             if (lighting.lightBins && stratifyLights && sampling.samples > 1)
                 pick = (shift + sample * lighting.lightBins / sampling.samples) & (lighting.lightBins - 1u);
-            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, pick, sampling.bounces,
+            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, sky, pick, sampling.bounces,
                                           rng, pathCount, pathShadows);
             total += sampleValue;
             if (usesTemporal) {
@@ -491,9 +543,11 @@ kernel void path_trace_v3(
             accumulation[cell] = float4(total, 0.0f);
             count += sampling.history;
         }
-        float3 indirect = total / float(count);
+        float3 indirect = (total / float(count)) * transmit;
         if (usesTemporal) {
-            frame = {float4(sun, as_type<float>(occluder)), float4(indirect, secondMoment / float(count)),
+            float momentScale = transmit * transmit;
+            frame = {packed_float3(sun), packBlocker(occluder, occluder2),
+                     float4(indirect, (secondMoment / float(count)) * momentScale),
                      float4(hit.geometricNormal, hit.distance * forward)};
         }
         value = resolveInput(sun + indirect, pigment);
@@ -510,7 +564,7 @@ kernel void path_trace_v3(
             ray bounce = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
             Hit reflection = surface(bounce, scene, meshes, lighting.direction);
             reflectionObject = (reflection.tag >> 8) + 1;
-            float3 reflected = environment(direction, lighting);
+            float3 reflected = environment(bounce.origin, direction, lighting, sky, true);
             if (reflection.tag) {
                 uint blockerObject;
                 reflected = meshes.materials[reflection.material].pigment
@@ -543,7 +597,7 @@ kernel void path_trace_v3(
     if (!usesTemporal && !is_null_texture(scatter)) scatter.write(indirectLight, p);
     if (!is_null_texture(effects)) {
         float4 info = pathTracing
-            ? float4(float(occluder), float(primaryShadows), float(pathCount), float(pathShadows))
+            ? float4(effectBlocker(occluder, occluder2), float(primaryShadows), float(pathCount), float(pathShadows))
             : float4(float(occluder), float(shadowRay), float(reflectionObject), float(reflectionShadow));
         effects.write(info, p);
     }
@@ -566,7 +620,8 @@ struct TemporalHistory {
     float4 radianceAndQ;
     float4 surface;
     uint4 identity;
-    float4 directAndBlocker;
+    packed_float3 direct;
+    uint blocker;
     // Sample mass, age in frames, and second luminance moment.
     packed_float3 moments;
     uint primitive;
@@ -718,14 +773,14 @@ kernel void path_temporal_v2(
     float n = float(control.y);
     float alpha = 1.0f;
     if (reason == accepted) {
-        float3 direct = frame.directAndBlocker.rgb;
-        float3 old = prior.directAndBlocker.rgb;
+        float3 direct = float3(frame.direct);
+        float3 old = float3(prior.direct);
         float change = length(direct - old) / max(0.08f, max(length(direct), length(old)));
         if (change >= 0.45f) reason = directChanged;
         else {
             float mass = min(prior.moments.x, 32.0f - n);
             alpha = n / (n + mass);
-            if (change >= 0.15f || as_type<uint>(frame.directAndBlocker.w) != as_type<uint>(prior.directAndBlocker.w)) {
+            if (change >= 0.15f || frame.blocker != prior.blocker) {
                 reason = change >= 0.15f ? directChanged : shadowChanged;
                 alpha = max(alpha, 0.25f);
             }
@@ -739,17 +794,17 @@ kernel void path_temporal_v2(
     float secondMoment = beta > 0.0f ? mix(prior.moments.z, frame.stochasticAndMoment.w, alpha)
                                      : frame.stochasticAndMoment.w;
     float age = beta > 0.0f ? min(prior.moments.y + 1.0f, 16777216.0f) : 1.0f;
-    next[cell] = {float4(radiance, q), frame.surface, identity, frame.directAndBlocker,
+    next[cell] = {float4(radiance, q), frame.surface, identity, frame.direct, frame.blocker,
                   packed_float3(n / alpha, age, secondMoment), primitive};
 
     float3 output = freshOnly ? frame.stochasticAndMoment.rgb : radiance;
-    float3 total = frame.directAndBlocker.rgb + output;
+    float3 total = float3(frame.direct) + output;
     attributes.write(resolveInput(total, materials[material].pigment), p);
     if (!is_null_texture(scatter)) scatter.write(float4(output, 0.0f), p);
     if (temporalDiagnostics) {
         float luma = dot(radiance, temporalLuma);
         float variance = q < 1.0f ? max(0.0f, secondMoment - luma * luma) / max(1e-5f, 1.0f - q) : 0.0f;
-        freshRadiance.write(float4(frame.directAndBlocker.rgb + frame.stochasticAndMoment.rgb, 1.0f), p);
+        freshRadiance.write(float4(float3(frame.direct) + frame.stochasticAndMoment.rgb, 1.0f), p);
         temporalRadiance.write(float4(total, 1.0f), p);
         stats.write(float4(age, 1.0f / q, variance, freshOnly ? 0.0f : beta), p);
         uint outcome = beta == 0.0f ? 2u : (reason == accepted ? 0u : 1u);
@@ -797,11 +852,12 @@ kernel void path_resolve_v3(
     device GlyphHistory *history [[buffer(0), function_constant(stabilize)]],
     constant uint &hasHistory [[buffer(1), function_constant(stabilize)]],
     const device Material *materials [[buffer(2)]],
-    constant CameraRay &camera [[buffer(3), function_constant(adaptStabilization)]],
+    constant CameraRay &camera [[buffer(3)]],
     constant float4x4 &priorView [[buffer(4), function_constant(adaptStabilization)]],
     constant float4 *priorOffsets [[buffer(5), function_constant(adaptStabilization)]],
     constant Lighting &lighting [[buffer(6)]],
     const device Geometry *instances [[buffer(7), function_constant(stabilize)]],
+    constant SkyField &presentationSky [[buffer(8)]],
     uint2 p [[thread_position_in_grid]]) {
     uint2 size = uint2(cells.get_width(), cells.get_height());
     if (any(p >= size)) return;
@@ -812,7 +868,14 @@ kernel void path_resolve_v3(
     if (!tag) {
         if (filterIndirect) attributes.write(float4(0.0f), p);
         if (stabilize) history[cellIndex] = {};
-        storeCell(cell, p, cells, glow);
+        if (presentationSky.skyLow.w > 0.5f) {
+            float3 origin, dir;
+            cameraCellRay(p, camera, origin, dir);
+            cell = resolveSkyCell(origin, dir, presentationSky);
+        }
+        // Sky cells currently emit zero bloom to match raster resolve; glow remains writable per cell.
+        writeGlyph(cell, p, cells);
+        glow.write(float4(0.0f), p);
         return;
     }
 

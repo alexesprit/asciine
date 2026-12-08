@@ -36,6 +36,32 @@ struct SceneTimeTests {
             throw VerificationFailure("Float clock rollover was lost")
         }
     }
+
+    @Test func livePlaybackRateRetainsEachScenesSteppingPolicy() throws {
+        let calendar = Calendar.autoupdatingCurrent
+        var local = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_700_000_000))
+        let street: IndependentScene = OceanDriveScene(
+            cols: 32, rows: 16, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .local, now: { local })
+        local = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: local))
+        street.advanceLive(elapsed: 2, playbackRate: 4)
+        let ocean = try #require(street as? OceanDriveScene)
+        #expect(ocean.weather.tick == 24)
+        #expect(ocean.civilSeconds == 12 * 3600)
+
+        let spheres: IndependentScene = SpheresIndependentScene(cols: 32, rows: 16, cellAspect: 2)
+        spheres.advanceLive(elapsed: 2, playbackRate: 4)
+        #expect(spheres.time == 8)
+
+        let aquarium: IndependentScene = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7)
+        let reference = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7)
+        reference.advanceLive(elapsed: 0)
+        reference.advance(0.4)
+        aquarium.advanceLive(elapsed: 2, playbackRate: 4)
+        let reef = try #require(aquarium as? ReefScene)
+        #expect(reef.time == reference.time)
+        #expect(reef.world.fish.pos == reference.world.fish.pos)
+    }
+
 }
 
 extension SceneTimeTests {

@@ -1,10 +1,33 @@
-#include "Grid.h"
+#include "ASCIISky.h"
 #include "CameraConstants.h"
 #include "OceanDriveConstants.h"
 
 #include "OceanDrivePalm.h"
 #include "OceanDriveRain.h"
 #include "OceanDriveRoadLighting.h"
+
+struct OceanDriveRasterLighting {
+    float4 sunDirectionAndStrength;
+    float4 sunColorAndWindows;
+    float4 moonDirectionAndStrength;
+    float4 moonColorAndNeon;
+    float4 ambientColorAndVehicleLamps;
+    float4 emissionExtra;
+};
+static_assert(sizeof(OceanDriveRasterLighting) == 96, "Match the Swift raster lighting layout");
+
+static inline float4 shadeRasterSurface(float3 normal, bool twoSided, float3 pigment,
+                                        constant OceanDriveRasterLighting &lighting) {
+    float sunCos = dot(normal, lighting.sunDirectionAndStrength.xyz);
+    float sunDiff = twoSided ? abs(sunCos) : max(0.0f, sunCos);
+    float moonCos = dot(normal, lighting.moonDirectionAndStrength.xyz);
+    float moonDiff = twoSided ? abs(moonCos) : max(0.0f, moonCos);
+    float3 total = lighting.ambientColorAndVehicleLamps.rgb
+        + lighting.sunColorAndWindows.rgb * (lighting.sunDirectionAndStrength.w * sunDiff)
+        + lighting.moonColorAndNeon.rgb * (lighting.moonDirectionAndStrength.w * moonDiff);
+    float luma = max(0.001f, dot(total, float3(0.2126f, 0.7152f, 0.0722f)));
+    return float4(pigment * (total / luma), luma);
+}
 
 // paintOrRoom holds a vehicle paint multiplier, street window state index, or -1 for a curb lamp lens.
 struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintOrRoom; };
@@ -13,8 +36,8 @@ struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; fl
 vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float4 &wind [[buffer(2)]],
                                         constant PalmPart *parts [[buffer(4)]],
-                                        constant CarDraw &car [[buffer(5)]], constant float4 &light [[buffer(6)]],
-                                        constant float4 &tint [[buffer(7)]], constant float4 &emission [[buffer(8)]],
+                                        constant CarDraw &car [[buffer(5)]],
+                                        constant OceanDriveRasterLighting &lighting [[buffer(6)]],
                                         const device uint *windowState [[buffer(9)]]) {
     StreetVertex v = vertices[i];
     float3 n = v.normal;
@@ -34,31 +57,27 @@ vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float
         n = car.pose.rotation * v.normal;
     }
     uint finish = v.tag & 255u;
-    if (finish == OCEAN_CANOPY_LAMP && v.paintOrRoom < 0 && emission.w > 0) {
+    if (finish == OCEAN_CANOPY_LAMP && v.paintOrRoom < 0 && lighting.emissionExtra.y > 0) {
         finish = OCEAN_GLASS;
         v.tag = (v.tag & ~255u) | finish;
-        v.attributes.rgb *= emission.w;
+        v.attributes.rgb *= lighting.emissionExtra.y;
     }
     if (finish == OCEAN_NEON) {
-        v.attributes.w *= car.owner ? emission.y : emission.x;
+        v.attributes.w *= car.owner ? lighting.ambientColorAndVehicleLamps.w : lighting.moonColorAndNeon.w;
     } else if (finish == OCEAN_CANOPY_LAMP) {
         v.tag = (v.tag & ~255u) | OCEAN_NEON;
-        v.attributes.w = emission.z;
+        v.attributes.w = lighting.emissionExtra.x;
     } else if (finish == OCEAN_WINDOW) {
         uint room = uint(v.paintOrRoom);
         if (!(windowState[room / 32u] & (1u << (room % 32u)))) {
             v.tag = (v.tag & ~255u) | OCEAN_GLASS;
-            v.attributes.rgb *= tint.rgb;
-            float cosine = dot(n, light.xyz);
-            v.attributes.w = light.w + 0.52f * max(0.0f, cosine);
+            v.attributes = shadeRasterSurface(n, false, v.attributes.rgb, lighting);
         } else {
             if (room != 0u) v.attributes.rgb = float3(252.0f / 255.0f, 180.0f / 255.0f, 116.0f / 255.0f);
-            v.attributes.w = tint.w;
+            v.attributes.w = lighting.sunColorAndWindows.w;
         }
     } else {
-        float cosine = dot(n, light.xyz);
-        v.attributes.w = light.w + 0.52f * (v.twoSided ? abs(cosine) : max(0.0f, cosine));
-        v.attributes.rgb *= tint.rgb;
+        v.attributes = shadeRasterSurface(n, v.twoSided != 0, v.attributes.rgb, lighting);
     }
     float4 p = matrix * float4(v.position, 1);
     // Hardware clips near crossings and interpolates reciprocal W.
@@ -71,6 +90,14 @@ fragment StreetSample oceanDrive_v2_fragment(SurfaceVaryings v [[stage_in]]) {
 }
 
 struct WetFootprint { float4 ellipse; float4 color; };
+struct OceanDriveRasterAtmosphere {
+    float4 sunDirAndWeight;
+    float4 moonDirAndWeight;
+    float4 hazeColorAndDensity;
+    float4 hazeMaxAndEmissionKeep;
+};
+static_assert(sizeof(OceanDriveRasterAtmosphere) == 64, "Match the Swift raster atmosphere layout");
+
 kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0)]],
                              texture2d<float, access::write> glow [[texture(1)]],
                              texture2d<float, access::read> attrs [[texture(2)]],
@@ -80,25 +107,47 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              constant float4 *births [[buffer(4)]], constant RasterRoadLighting &road [[buffer(5)]],
                              const device RoadSpot *spots [[buffer(6)]],
                              constant uint &atlasFlag [[buffer(GRID_EXPLICIT_GLYPH_BUFFER)]],
-                             constant uint2 &splash [[buffer(8)]], depth2d<float, access::read> depth [[texture(4)]],
+                             constant uint2 &splash [[buffer(8)]],
+                             constant SkyField &sky [[buffer(9)]],
+                             constant OceanDriveRasterAtmosphere &atmo [[buffer(10)]],
+                             depth2d<float, access::read> depth [[texture(4)]],
                              uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     float4 a = attrs.read(p);
     uint finish = tags.read(p).x & 255u;
+    bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
+    float forwardDepth = finish ? 64.0f * depth.read(p) : 0.0f;
+    float3 worldRay = road.firstRay + float(p.x) * road.stepX + float(p.y) * road.stepY;
+    float3 worldPoint = road.eyeAndExposure.xyz + forwardDepth * worldRay;
+    float light = a.w;
+    if (finish && !emissive && sky.cloudShape.w > 0.001f) {
+        float sunT = atmo.sunDirAndWeight.w > 0.001f
+            ? skyCloudTransmittance(worldPoint, atmo.sunDirAndWeight.xyz, sky) : 1.0f;
+        float moonT = atmo.moonDirAndWeight.w > 0.001f
+            ? skyCloudTransmittance(worldPoint, atmo.moonDirAndWeight.xyz, sky) : 1.0f;
+        float shadow = 1.0f - (1.0f - sunT) * atmo.sunDirAndWeight.w - (1.0f - moonT) * atmo.moonDirAndWeight.w;
+        light *= shadow;
+    }
     constexpr char ramp[] = ".:-=+*#%@";
     uchar glyph = ' ';
-    switch (finish) {
-        case 0: break;
-        case 2: glyph = '.'; break;
-        case 4: glyph = ':'; break;
-        case 5: glyph = '#'; break;
-        case 6: glyph = '@'; break;
-        case 8: glyph = '='; break;
-        default: glyph = ramp[uint(saturate(a.w) * 8.0f)];
+    float3 color = float3(0);
+    if (finish == 0u) {
+        Cell skyCell = resolveSkyCell(road.eyeAndExposure.xyz, normalize(worldRay), sky);
+        glyph = skyCell.glyph;
+        color = skyCell.color;
+    } else {
+        switch (finish) {
+            case 2: glyph = '.'; break;
+            case 4: glyph = ':'; break;
+            case 5: glyph = '#'; break;
+            case 6: glyph = '@'; break;
+            case 8: glyph = '='; break;
+            default: glyph = ramp[uint(saturate(light) * 8.0f)];
+        }
+        color = a.rgb * light;
     }
-    float3 color = finish ? a.rgb * a.w : float3(0);
     if (road.lightCount && finish == 2u) {
-        float3 reflected = vehicleLightOnRoad(p, 64.0f * depth.read(p), a.rgb, road, spots, road.lightCount);
+        float3 reflected = vehicleLightOnRoad(p, forwardDepth, a.rgb, road, spots, road.lightCount);
         color += reflected;
         float peak = max(reflected.r, max(reflected.g, reflected.b));
         glyph = ramp[uint(saturate(peak / 0.85f) * 7)];
@@ -126,11 +175,16 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
     if (splash.y && road.headlightCount && finish == 2u) {
         uint age = oceanSplashAge(p, weather.x, splash);
         if (age < 5) {
-            float3 beam = vehicleLightOnRoad(p, 64.0f * depth.read(p), float3(1), road, spots, road.headlightCount);
+            float3 beam = vehicleLightOnRoad(p, forwardDepth, float3(1), road, spots, road.headlightCount);
             explicitWeather = addOceanSplash(beam, age, color, glyph);
         }
     }
-    bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
+    if (finish && atmo.hazeColorAndDensity.w > 0.0f && atmo.hazeMaxAndEmissionKeep.x > 0.0f) {
+        float worldDist = forwardDepth * length(worldRay);
+        float haze = atmo.hazeMaxAndEmissionKeep.x * (1.0f - exp(-atmo.hazeColorAndDensity.w * worldDist));
+        float transmit = mix(1.0f - haze, 1.0f, emissive ? atmo.hazeMaxAndEmissionKeep.y : 0.0f);
+        color = color * transmit + atmo.hazeColorAndDensity.rgb * haze;
+    }
     if (!emissive && count) {
         explicitWeather = addOceanRain(p, weather.xyz, count, births, finish == 0u || finish == 2u, color, glyph)
             || explicitWeather;

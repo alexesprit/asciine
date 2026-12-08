@@ -113,6 +113,175 @@ public final class AsciineView: ScreenSaverView {
     private var cellScale = CellScale.normal
     private var glyphStyleOverride: GlyphStyle?
     private var glyphFallback: String?
+    private var oceanDiagnostics: OceanDiagnosticOverrides?
+    private var developmentPlayback = DevelopmentPlaybackOverrides()
+
+    private struct DevelopmentPlaybackOverrides {
+        var paused = false
+        var speed: Float = 1
+        var renderConfiguration: RenderConfiguration?
+    }
+
+    private struct OceanDiagnosticOverrides {
+        var rain: RainMode?
+        var clock: OceanDriveClock?
+        var weatherOverride: WeatherOverride?
+        var weatherSpeed: Float?
+        var lunarPhase: Double?
+        var moonHourAngle: Float?
+        var clockSpeed: Float = 1
+        var freezeCivilTime = false
+        var solarPath: OceanDriveSolarPath?
+    }
+
+    private var activeOceanDiagnostics: OceanDiagnosticOverrides? {
+        sceneChoice == .oceanDrive ? oceanDiagnostics : nil
+    }
+
+    private var effectiveRenderConfiguration: RenderConfiguration {
+        developmentPlayback.renderConfiguration ?? renderConfiguration
+    }
+
+    /// Session controls for the independent view in the standalone development window.
+    @objc public func applyDevelopmentPlayback(_ payload: NSDictionary?) {
+        guard Self.activeHostLifecycle == .standalone, !isPreview, virtualLayout == nil else { return }
+        let fields = payload as? [String: Any] ?? [:]
+        var playback = DevelopmentPlaybackOverrides()
+        playback.paused = (fields["paused"] as? NSNumber)?.boolValue ?? false
+        if let speed = (fields["simulationSpeed"] as? NSNumber)?.floatValue, speed.isFinite, speed > 0 {
+            playback.speed = clampf(speed, 0.05, 16)
+        }
+        switch fields["renderTechnique"] as? String {
+        case "raster":
+            playback.renderConfiguration = RenderConfiguration(technique: .rasterization, backend: .gpu)
+        case "path-tracing":
+            playback.renderConfiguration = RenderConfiguration(technique: .pathTracing, backend: .gpu)
+        default:
+            break
+        }
+        if playback.paused != developmentPlayback.paused && lastFrame != 0 {
+            lastFrame = CACurrentMediaTime()
+        }
+        developmentPlayback = playback
+        renderer?.selectConfiguration(effectiveRenderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
+    }
+
+    private func applyOceanRuntimeDiagnostics(to targetScene: RenderScene?) {
+        guard let ocean = targetScene as? OceanDriveScene else { return }
+        let diag = activeOceanDiagnostics
+        ocean.civilTimeFrozen = diag?.freezeCivilTime ?? false
+        ocean.clockSpeed = diag?.clockSpeed ?? 1
+        ocean.solarPathOverride = diag?.solarPath
+        ocean.configureMoon(phase: diag?.lunarPhase, angle: diag?.moonHourAngle)
+    }
+
+    private func effectiveSceneOptions(_ values: SettingsValues) -> SceneOptions {
+        let base = values.sceneOptions()
+        guard let diag = activeOceanDiagnostics else { return base }
+        return SceneOptions(
+            rain: diag.rain ?? base.rain,
+            clock: diag.clock ?? base.clock,
+            environment: ProcessInfo.processInfo.environment,
+            weatherOverride: diag.weatherOverride,
+            weatherSpeed: diag.weatherSpeed ?? base.weatherSpeed)
+    }
+
+    /// Authored values for the standalone sidebar, available before the scene is created.
+    @objc public func oceanDiagnosticDefaults() -> NSDictionary {
+        [
+            "presets": WeatherPreset.allCases.map { preset -> [String: Any] in
+                let values = WeatherOverride(preset: preset)
+                let fields = [
+                    "cloudCoverage": values.cloudCoverage, "cloudDensity": values.cloudDensity,
+                    "haze": values.haze, "rainIntensity": values.rainIntensity, "wetness": values.wetness,
+                ].compactMapValues { $0.map(NSNumber.init(value:)) }
+                return ["id": preset.rawValue, "values": fields]
+            },
+            "sunAzimuthDegrees": NSNumber(value: OceanDriveSolarPath.defaultAzimuthDegrees),
+            "sunPeakElevationDegrees": NSNumber(value: OceanDriveSolarPath.defaultPeakElevationDegrees),
+        ]
+    }
+
+    /// Host-only diagnostic bridge used by the standalone development app to inspect Ocean Drive
+    /// weather and celestial states without altering persisted user settings or System Settings Options.
+    @objc public func applyOceanDiagnostics(_ payload: NSDictionary?) {
+        guard let dict = payload as? [String: Any], !dict.isEmpty else {
+            oceanDiagnostics = nil
+            (scene as? OceanDriveScene)?.configureEnvironment(effectiveSceneOptions(activeSettings))
+            applyOceanRuntimeDiagnostics(to: scene)
+            return
+        }
+        var diag = OceanDiagnosticOverrides()
+        if let rawRain = dict["rainMode"] as? String { diag.rain = RainMode(rawValue: rawRain) }
+        if let rawTime = dict["oceanTime"] as? String { diag.clock = OceanDriveClock(argument: rawTime) }
+        if let speed = (dict["weatherSpeed"] as? NSNumber)?.floatValue, speed.isFinite, speed > 0, speed <= 100 {
+            diag.weatherSpeed = speed
+        }
+        var weatherOverride: WeatherOverride?
+        if let rawPreset = dict["weatherPreset"] as? String, let preset = WeatherPreset(rawValue: rawPreset) {
+            weatherOverride = WeatherOverride(preset: preset)
+        }
+        func number(_ key: String) -> Float? {
+            guard let v = (dict[key] as? NSNumber)?.floatValue, v.isFinite else { return nil }
+            return v
+        }
+        if let c = number("cloudCoverage") {
+            var ov = weatherOverride ?? WeatherOverride()
+            ov.cloudCoverage = clamp01(c)
+            weatherOverride = ov
+        }
+        if let d = number("cloudDensity") {
+            var ov = weatherOverride ?? WeatherOverride()
+            ov.cloudDensity = clamp01(d)
+            weatherOverride = ov
+        }
+        if let h = number("haze") {
+            var ov = weatherOverride ?? WeatherOverride()
+            ov.haze = clamp01(h)
+            weatherOverride = ov
+        }
+        if let r = number("rainIntensity") {
+            var ov = weatherOverride ?? WeatherOverride()
+            ov.rainIntensity = clamp01(r)
+            weatherOverride = ov
+        }
+        if let w = number("wetness") {
+            var ov = weatherOverride ?? WeatherOverride()
+            ov.wetness = clamp01(w)
+            weatherOverride = ov
+        }
+        diag.weatherOverride = weatherOverride
+        diag.lunarPhase = number("moonPhase").map { Double(clamp01($0)) }
+        diag.moonHourAngle = number("moonAngleDegrees").map(OceanDriveCelestial.hourAngle(degrees:))
+        if let clkSpeed = number("clockSpeed"), clkSpeed > 0 {
+            diag.clockSpeed = clampf(clkSpeed, 0.05, 16)
+        }
+        diag.freezeCivilTime = (dict["freezeCivilTime"] as? NSNumber)?.boolValue ?? false
+        let sunAzimuth = number("sunAzimuthDegrees")
+        let sunPeakElevation = number("sunPeakElevationDegrees")
+        if sunAzimuth != nil || sunPeakElevation != nil {
+            diag.solarPath = OceanDriveSolarPath(
+                azimuthDegrees: clampf(sunAzimuth ?? OceanDriveSolarPath.defaultAzimuthDegrees, 0, 90),
+                peakElevationDegrees: clampf(
+                    sunPeakElevation ?? OceanDriveSolarPath.defaultPeakElevationDegrees, 15, 85))
+        }
+
+        oceanDiagnostics = diag
+        (scene as? OceanDriveScene)?.configureEnvironment(effectiveSceneOptions(activeSettings))
+        applyOceanRuntimeDiagnostics(to: scene)
+    }
+
+    @objc public func oceanDiagnosticSummary() -> NSString? {
+        guard let ocean = scene as? OceanDriveScene else { return nil }
+        let wrapped = (ocean.civilSeconds.truncatingRemainder(dividingBy: 86400) + 86400)
+            .truncatingRemainder(dividingBy: 86400)
+        let totalMinutes = Int((wrapped / 60).rounded(.down)) % 1440
+        let clockText = String(format: "%02d:%02d", totalMinutes / 60, totalMinutes % 60)
+        let pauseTag = developmentPlayback.paused ? " [PAUSED]" : ""
+        let freezeTag = ocean.civilTimeFrozen ? " [CLOCK FROZEN]" : ""
+        let tech = renderer?.technique == .pathTracing ? "RT4" : (renderer?.backend == .gpu ? "Metal" : "CPU")
+        return "clock=\(clockText) (\(tech))\(pauseTag)\(freezeTag) \(ocean.environment.diagnosticSummary)" as NSString
+    }
 
     @objc public func cyclePreviewGlyphStyle() {
         let styles = GlyphStyle.allCases
@@ -491,9 +660,14 @@ public final class AsciineView: ScreenSaverView {
             sceneChoice = choice
             discardScene()
         }
-        (scene as? IndependentScene)?.configure(values.sceneOptions())
+        if let ocean = scene as? OceanDriveScene {
+            ocean.configureEnvironment(effectiveSceneOptions(values))
+        } else {
+            (scene as? IndependentScene)?.configure(effectiveSceneOptions(values))
+        }
+        applyOceanRuntimeDiagnostics(to: scene)
         renderConfiguration = values.renderConfiguration
-        renderer?.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
+        renderer?.selectConfiguration(effectiveRenderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
     }
 
     private func discardScene() {
@@ -836,12 +1010,14 @@ public final class AsciineView: ScreenSaverView {
                 #endif
                 scene = sceneChoice.make(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed, options: activeSettings.sceneOptions())
+                    seed: seed, options: effectiveSceneOptions(activeSettings))
+                applyOceanRuntimeDiagnostics(to: scene)
             }
         }
         guard let scene = scene else { return false }
-        if renderConfiguration.technique == .pathTracing {
-            renderer.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene.pathTracing != nil)
+        let activeRender = effectiveRenderConfiguration
+        if activeRender.technique == .pathTracing {
+            renderer.selectConfiguration(activeRender, sceneSupportsPathTracing: scene.pathTracing != nil)
         }
 
         let requestedGlyph = glyphStyleOverride ?? activeSettings.glyphStyle
@@ -855,7 +1031,9 @@ public final class AsciineView: ScreenSaverView {
         let dt = lastFrame == 0 ? animationTimeInterval : now - lastFrame
         lastFrame = now
         let showStatus = showHUD && !isThumbnail
-        (scene as? IndependentScene)?.advanceLive(elapsed: dt)
+        if !developmentPlayback.paused {
+            (scene as? IndependentScene)?.advanceLive(elapsed: dt, playbackRate: Double(developmentPlayback.speed))
+        }
         timing?.backend = renderer.backend
         timing?.technique = renderer.technique
         timing?.cpuProfile = cpuProfile

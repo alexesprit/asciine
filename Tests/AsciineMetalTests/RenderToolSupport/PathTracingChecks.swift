@@ -224,6 +224,9 @@ package func checkPathTrace() throws {
         !movingCells.isEmpty && movingCells.allSatisfy { error(movingLamp.rgb($0), otherPigment * 0.85) < 0.0001 },
         "A reprojected moving emitter uses its current visible emission")
 
+    try checkDualDirectionalLights(device: device)
+    try checkSkyField(device: device, queue: queue)
+    try checkAtmosphereAndCloudShadows(device: device)
     try checkTemporalHistory(device: device)
     try checkDeformingHistory(device: device, queue: queue)
     try checkAreaLight(device: device)
@@ -233,6 +236,355 @@ package func checkPathTrace() throws {
     try checkProductionSpheres(device: device, queue: queue)
     try checkSpanningPathTracing(device: device)
     print("Metal path tracing fixture checks passed.")
+}
+
+private func checkDualDirectionalLights(device: MTLDevice) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let camera = Camera(
+        pos: V3(0, 3, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+    let ground = TraceMesh(
+        vertices: [V3(-4, 0, -4), V3(-4, 0, 4), V3(4, 0, 4), V3(4, 0, -4)].map {
+            TraceVertex(position: $0, normal: V3(0, 1, 0))
+        },
+        indices: [0, 1, 2, 0, 2, 3], faces: [TraceFace(), TraceFace()])
+    let card = TraceMesh(
+        vertices: [V3(-0.35, 1, -0.35), V3(-0.35, 1, 0.35), V3(0.35, 1, 0.35), V3(0.35, 1, -0.35)].map {
+            TraceVertex(position: $0, normal: V3(0, 1, 0))
+        },
+        indices: [0, 1, 2, 0, 2, 3], faces: [TraceFace(), TraceFace()])
+    // Use high owner IDs (>= 256 and 0x7F80) to exercise 24-bit float-exact effects.x and NaN-free temporal blockers.
+    let instances = [
+        TraceInstance(
+            mesh: 0, tag: 0x000102, materialBase: 0, translation: .zero,
+            linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 1),
+        TraceInstance(
+            mesh: 1, tag: 0x018002, materialBase: 0, translation: V3(-0.9, 0, 0),
+            linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 2),
+        TraceInstance(
+            mesh: 1, tag: 0x7F8002, materialBase: 0, translation: V3(0.9, 0, 0),
+            linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 3),
+    ]
+    var lighting = TraceLighting(
+        direction: norm(V3(-0.9, 1, 0)), skyLow: .zero, skyHigh: .zero, directional: V3(0.6, 0.2, 0.1),
+        secondaryDirection: norm(V3(0.9, 1, 0)), secondaryDirectional: V3(0.1, 0.2, 0.5))
+    let input = TraceScene(
+        meshes: [ground, card], materials: [TraceMaterial(pigment: .one)], instanceCapacity: 3,
+        instances: { instances }, lighting: { lighting })
+    let settings = PathTracingSettings(
+        denoise: .off, sampling: RaytraceSampling(samples: 1), diagnostics: true, temporal: .bounded)
+    let tracer = try renderer.makePathTracer(input: input, settings: settings)
+    func draw() throws -> (readback: TraceFixtureReadback, layers: [[UInt8]]) {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        let layers = try readTraceDiagnostics(tracer, device: device)
+        return (try TraceFixtureReadback(Array(layers.prefix(7))), layers)
+    }
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let both = try draw()
+    // Center is shadowed from BOTH lights by cards at x=-0.9 (primary) and x=+0.9 (secondary).
+    try traceCheck(both.readback.rgb(center) == .zero, "Dual directional shadows occlude both lights at center")
+    let centerEffects = both.layers[4].withUnsafeBytes {
+        $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self)
+    }
+    try traceCheck(
+        centerEffects.x > 0 && centerEffects.x.isFinite && centerEffects.y == 2,
+        "Dual directional light records finite blocker hash and 2 shadow rays")
+    // Far corner is lit by both lights simultaneously.
+    let corner = 2 + 2 * grid.cols
+    let cos1 = norm(V3(-0.9, 1, 0)).y
+    let cos2 = norm(V3(0.9, 1, 0)).y
+    let expectedLit = V3(0.6, 0.2, 0.1) * cos1 + V3(0.1, 0.2, 0.5) * cos2
+    try traceCheck(error(both.readback.rgb(corner), expectedLit) < 0.001, "Dual directional lights sum cleanly")
+
+    // Zero secondary light skips the second shadow ray and dormant direction changes do not reset history.
+    lighting.secondaryDirectional = .zero
+    _ = try draw()
+    lighting.secondaryDirection = norm(V3(0, 1, 0.9))
+    let dormantMove = try draw()
+    let cornerStats = dormantMove.layers[9].withUnsafeBytes {
+        $0.loadUnaligned(fromByteOffset: corner * 16, as: SIMD4<Float>.self)
+    }
+    let cornerEffects = dormantMove.layers[4].withUnsafeBytes {
+        $0.loadUnaligned(fromByteOffset: corner * 16, as: SIMD4<Float>.self)
+    }
+    try traceCheck(cornerEffects.y == 1, "Zero secondary light skips secondary shadow ray")
+    try traceCheck(cornerStats.x >= 2, "Dormant secondary direction change preserves temporal history")
+    print("Dual directional light shadow, blocker, and temporal checks passed.")
+}
+
+private func checkSkyField(device: MTLDevice, queue: MTLCommandQueue) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+
+    // Ground quad directly below camera; sky has a bright disk straight up (0, 1, 0).
+    let ground = TraceMesh(
+        vertices: [V3(-4, 0, -4), V3(-4, 0, 4), V3(4, 0, 4), V3(4, 0, -4)].map {
+            TraceVertex(position: $0, normal: V3(0, 1, 0))
+        },
+        indices: [0, 1, 2, 0, 2, 3], faces: [TraceFace(), TraceFace()])
+    let diffuseMat = TraceMaterial(pigment: .one, reflection: .mirror(0))
+    let mirrorMat = TraceMaterial(pigment: .one, reflection: .mirror(1))
+    var materialBase: UInt32 = 0
+    let instances = {
+        [
+            TraceInstance(
+                mesh: 0, tag: 0x0102, materialBase: materialBase, translation: .zero,
+                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 1)
+        ]
+    }
+    var sky = SkyField(
+        skyLow: SIMD4(0.05, 0.05, 0.05, 1),
+        skyHigh: SIMD4(0.05, 0.05, 0.05, 1),
+        horizonTint: .zero,
+        cloudLayout: SIMD4(100, 1 / 120, 0, 0),
+        cloudShape: SIMD4(0.45, 0.5, 0.10, 0),
+        cloudLitColor: SIMD4(0.25, 0.25, 0.25, 0),
+        cloudShadowColor: SIMD4(0.10, 0.10, 0.10, 0),
+        disk0DirAndCos: SIMD4(0, 1, 0, cos(6 * Float.pi / 180)),
+        disk0ColorAndGlow: SIMD4(10, 8, 6, 0.25),
+        disk1DirAndCos: SIMD4(0, -1, 0, 1),
+        disk1ColorAndPhase: SIMD4(0, 0, 0, -1))
+    var lighting = TraceLighting(
+        direction: V3(0, 1, 0), skyLow: .zero, skyHigh: .zero, directional: .zero, sky: sky)
+    var presentationSky = sky
+    let input = TraceScene(
+        meshes: [ground], materials: [diffuseMat, mirrorMat], instanceCapacity: 1,
+        presentationSky: { presentationSky },
+        instances: instances, lighting: { lighting })
+    let camera = Camera(
+        pos: V3(-2, 3, -2), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2)
+
+    // 1. Specular mirror bounce sees the Sun disk while diffuse bounce excludes disks (preventing double-counting).
+    let settings = PathTracingSettings(
+        denoise: .off, sampling: RaytraceSampling(samples: 4, bounces: 2), diagnostics: true, temporal: .bounded)
+    let tracer = try renderer.makePathTracer(input: input, settings: settings)
+    let skyStyle = ASCIICompositeStyle(top: .zero, bottom: .zero, glowStrength: 0, surfaceBacking: .zero)
+
+    materialBase = 0
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: skyStyle, pass: pass, present: nil))
+    let diffuseRead = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7)))
+
+    materialBase = 1
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: skyStyle, pass: pass, present: nil))
+    let mirrorRead = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7)))
+    try traceCheck(
+        mirrorRead.rgb(center).x > 4.0 && diffuseRead.rgb(center).x < 0.6,
+        "Mirror bounce reflects celestial disk while diffuse bounce excludes disk double-counting")
+
+    // 2. Drifting cloudOffset and presentationSky changes do NOT reset bounded temporal history.
+    materialBase = 0
+    _ = try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: skyStyle, pass: pass, present: nil))
+    sky.cloudLayout.z += 12
+    lighting.sky = sky
+    presentationSky = sky
+    presentationSky.cloudLitColor = SIMD4(0.9, 0.85, 0.8, 0.2)
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: skyStyle, pass: pass, present: nil))
+    let driftLayers = try readTraceDiagnostics(tracer, device: device)
+    let driftStats = driftLayers[9].withUnsafeBytes {
+        $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self)
+    }
+    try traceCheck(driftStats.x >= 2, "Cloud drift and presentationSky updates preserve bounded temporal history")
+
+    // 3. Path resolve renders ASCII sky glyphs (clouds + celestial disk) directly into grid cells
+    //    for both orthographic and perspective views while keeping sky glow at zero.
+    let skyForward = norm(V3(0, 0.22, -0.975))
+    let skyUp = norm(simd_cross(V3(1, 0, 0), skyForward))
+    var skyCam = Camera(
+        pos: V3(-5, 2, -5), right: V3(1, 0, 0), up: skyUp, fwd: skyForward,
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+    sky.disk0DirAndCos = SIMD4(skyForward, cos(4 * Float.pi / 180))
+    sky.disk0ColorAndGlow = SIMD4(1.4, 1.2, 0.9, 0.35)
+    lighting.sky = sky
+    presentationSky = sky
+    let presenterStyle = ASCIICompositeStyle(top: .zero, bottom: .zero, glowStrength: 0, surfaceBacking: .zero)
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: skyCam, style: presenterStyle, pass: pass, present: nil))
+    let skyRead = try readOffscreen(
+        [tracer.grid.cells, tracer.grid.glow, pass.colorAttachments[0].texture!], queue: queue)
+    let orthoGlyphs = stride(from: 3, to: skyRead[0].count, by: 4).filter { skyRead[0][$0] > 0 }.count
+    let orthoGlow = stride(from: 0, to: skyRead[1].count, by: 4).contains {
+        skyRead[1][$0] > 0 || skyRead[1][$0 + 1] > 0 || skyRead[1][$0 + 2] > 0
+    }
+    let nonZero = skyRead[2].enumerated().contains { index, byte in index % 4 != 3 && byte > 0 }
+    try traceCheck(
+        orthoGlyphs > 0 && !orthoGlow && nonZero,
+        "Orthographic path resolve writes visible ASCII sky glyphs with zero sky glow")
+
+    // Perspective sky cells match CPU ASCIISky.resolve across uncovered sky.
+    skyCam.orthographic = false
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: skyCam, style: presenterStyle, pass: pass, present: nil))
+    let perspCells = try readOffscreen([tracer.grid.cells], queue: queue)[0]
+    let camRay = CameraRay(skyCam)
+    var matchedSkyCells = 0, mismatchedSkyCells = 0
+    for row in 0..<grid.rows {
+        for col in 0..<grid.cols {
+            let disp =
+                V3(camRay.firstCell.x, camRay.firstCell.y, camRay.firstCell.z)
+                + Float(col) * V3(camRay.stepX.x, camRay.stepX.y, camRay.stepX.z)
+                + Float(row) * V3(camRay.stepY.x, camRay.stepY.y, camRay.stepY.z)
+            let dir = simd_normalize(V3(camRay.forwardAndFar.x, camRay.forwardAndFar.y, camRay.forwardAndFar.z) + disp)
+            let origin = V3(camRay.positionAndNear.x, camRay.positionAndNear.y, camRay.positionAndNear.z)
+            let expected = ASCIISky.resolve(sky: presentationSky, origin: origin, direction: dir)
+            let offset = (row * grid.cols + col) * 4
+            let gpuGlyph = perspCells[offset + 3]
+            let cpuGlyph: UInt8 = expected.map { $0.glyph > 32 ? $0.glyph - 32 : 0 } ?? 0
+            if gpuGlyph == cpuGlyph {
+                if gpuGlyph > 0 { matchedSkyCells += 1 }
+            } else {
+                mismatchedSkyCells += 1
+            }
+        }
+    }
+    try traceCheck(
+        matchedSkyCells > 10 && mismatchedSkyCells <= max(2, grid.cols * grid.rows / 200),
+        "Perspective ASCII sky cells match CPU ASCIISky.resolve (\(matchedSkyCells) matched, \(mismatchedSkyCells) mismatched)"
+    )
+
+    // 4. Downward looking sky ray produces finite output with empty sky glyphs.
+    skyCam.fwd = norm(V3(0, -0.4, -0.9))
+    skyCam.up = norm(simd_cross(skyCam.right, skyCam.fwd))
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: skyCam, style: presenterStyle, pass: pass, present: nil))
+    let downCells = try readOffscreen([tracer.grid.cells], queue: queue)[0]
+    let downGlyphs = stride(from: 3, to: downCells.count, by: 4).filter { downCells[$0] > 0 }.count
+    try traceCheck(downGlyphs == 0, "Downward looking sky produces empty sky cells")
+    print("SkyField presentation, reflection/diffuse separation, and temporal checks passed.")
+}
+
+private func checkAtmosphereAndCloudShadows(device: MTLDevice) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let pass = try traceFixturePass(size, device: device)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+
+    // Two quads: diffuse receiver at y=0 (d=10) and emissive quad nearby at x=0.
+    let ground = TraceMesh(
+        vertices: [V3(-4, 0, -4), V3(-4, 0, 4), V3(4, 0, 4), V3(4, 0, -4)].map {
+            TraceVertex(position: $0, normal: V3(0, 1, 0))
+        },
+        indices: [0, 1, 2, 0, 2, 3], faces: [TraceFace(), TraceFace()])
+    let diffuseMat = TraceMaterial(pigment: .one)
+    let emissiveMat = TraceMaterial(pigment: .one, emission: TraceEmission(channel: 1))
+    var materialBase: UInt32 = 0
+    let instances = {
+        [
+            TraceInstance(
+                mesh: 0, tag: 0x0102, materialBase: materialBase, translation: .zero,
+                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 1)
+        ]
+    }
+    let camera = Camera(
+        pos: V3(0, 10, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+
+    // 1. Cloud transmittance attenuates directional light (matching CPU SkyField) while leaving spotlights intact.
+    let overcastSky = SkyField(
+        skyLow: SIMD4(0, 0, 0, 1), skyHigh: SIMD4(0, 0, 0, 1), horizonTint: .zero,
+        cloudLayout: SIMD4(100, 1 / 100, 37, 23),
+        cloudShape: SIMD4(1, 1, 0.04, 0.9),
+        cloudLitColor: .zero, cloudShadowColor: .zero,
+        disk0DirAndCos: SIMD4(0, 1, 0, 1), disk0ColorAndGlow: .zero,
+        disk1DirAndCos: SIMD4(0, 1, 0, 1), disk1ColorAndPhase: SIMD4(0, 0, 0, -1))
+    let expectedCloudT = overcastSky.cloudTransmittance(point: .zero, lightDirection: V3(0, 1, 0))
+    try traceCheck(expectedCloudT < 0.5, "Fixture cloud sample is densely overcast")
+    var lighting = TraceLighting(
+        direction: V3(0, 1, 0), skyLow: .zero, skyHigh: .zero, directional: V3(1, 0, 0),
+        secondaryDirection: V3(0, 1, 0), secondaryDirectional: V3(0, 0, 1),
+        emissionScale: SIMD4(2, 0, 0, 0),
+        spotLights: [
+            TraceSpotLight(
+                positionAndRange: SIMD4(0, 1.5, 0, 8),
+                directionAndOuterCos: SIMD4(0, -1, 0, 0.9),
+                intensityAndInnerCos: SIMD4(0, 1, 0, 0.98))
+        ])
+    let input = TraceScene(
+        meshes: [ground], materials: [diffuseMat, emissiveMat], instanceCapacity: 1,
+        instances: instances, lighting: { lighting })
+    let tracer = try renderer.makePathTracer(
+        input: input,
+        settings: PathTracingSettings(
+            denoise: .off, sampling: RaytraceSampling(samples: 1, bounces: 1), diagnostics: true, temporal: .bounded))
+    let freshTracer = try renderer.makePathTracer(
+        input: input,
+        settings: PathTracingSettings(
+            denoise: .off, sampling: RaytraceSampling(samples: 1, bounces: 1), diagnostics: true, temporal: .bounded,
+            freshOnly: true))
+    let progTracer = try renderer.makePathTracer(
+        input: input,
+        settings: PathTracingSettings(
+            denoise: .off, sampling: RaytraceSampling(samples: 1, bounces: 1), accumulate: true, diagnostics: true))
+
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+    let unshadowed = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7))).rgb(center)
+
+    lighting.sky = overcastSky
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+    let shadowed = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7))).rgb(center)
+    try traceCheck(
+        abs(shadowed.x - unshadowed.x * expectedCloudT) < 0.01
+            && abs(shadowed.z - unshadowed.z * expectedCloudT) < 0.01
+            && abs(shadowed.y - unshadowed.y) < 0.001,
+        "Cloud transmittance matches CPU SkyField and attenuates both directional lights without affecting spotlights")
+
+    // 2. Analytical exponential haze attenuates diffuse surfaces, preserves emissives, matches fresh-only,
+    //    and does not decay across progressive accumulation frames.
+    lighting.sky = nil
+    lighting.spotLights = []
+    lighting.directional = V3(1, 0, 0)
+    lighting.secondaryDirectional = .zero
+    lighting.skyLow = V3(0, 0.5, 0)
+    lighting.skyHigh = V3(0, 0.5, 0)
+    let hazeColor = V3(0.2, 0.4, 0.8)
+    let density: Float = 0.1
+    let maxOpacity: Float = 0.8
+    let keep: Float = 0.75
+    let expectedHaze = maxOpacity * (1 - exp(-density * 10))
+    let expectedT = 1 - expectedHaze
+    lighting.atmosphere = TraceAtmosphere(
+        hazeColor: hazeColor, hazeDensity: density, hazeMaxOpacity: maxOpacity, hazeEmissionKeep: keep)
+
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+    let hazedDiffuse = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7)))
+        .rgb(center)
+    try waitForRaytrace(renderer.drawTrace(freshTracer, camera: camera, style: style, pass: pass, present: nil))
+    let freshHazed = try TraceFixtureReadback(Array(readTraceDiagnostics(freshTracer, device: device).prefix(7)))
+        .rgb(center)
+    let expectedDiffuse = V3(1, 0.5, 0) * expectedT + hazeColor * expectedHaze
+    try traceCheck(
+        error(hazedDiffuse, expectedDiffuse) < 0.01 && error(freshHazed, hazedDiffuse) < 0.001,
+        "Analytical haze attenuates direct/indirect radiance and matches fresh-only temporal output")
+
+    // Emissive surface preserves emission via hazeEmissionKeep.
+    materialBase = 1
+    try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+    let hazedEmissive = try TraceFixtureReadback(Array(readTraceDiagnostics(tracer, device: device).prefix(7)))
+        .rgb(center)
+    let emitT = lerp(expectedT, 1, keep)
+    let expectedEmissive = V3(1, 0.5, 0) * expectedT + V3(2, 2, 2) * emitT + hazeColor * expectedHaze
+    try traceCheck(
+        error(hazedEmissive, expectedEmissive) < 0.01,
+        "Analytical haze preserves emissive radiance via hazeEmissionKeep")
+
+    // Progressive accumulation stays steady across frames instead of multiplying T repeatedly.
+    materialBase = 0
+    try waitForRaytrace(renderer.drawTrace(progTracer, camera: camera, style: style, pass: pass, present: nil))
+    let prog1 = try TraceFixtureReadback(Array(readTraceDiagnostics(progTracer, device: device).prefix(7))).rgb(center)
+    for _ in 0..<4 {
+        try waitForRaytrace(renderer.drawTrace(progTracer, camera: camera, style: style, pass: pass, present: nil))
+    }
+    let prog5 = try TraceFixtureReadback(Array(readTraceDiagnostics(progTracer, device: device).prefix(7))).rgb(center)
+    try traceCheck(
+        error(prog1, expectedDiffuse) < 0.01 && error(prog5, expectedDiffuse) < 0.01,
+        "Progressive accumulation keeps analytical haze attenuation constant across frames")
+    print("Analytical haze, emissive preservation, progressive stability, and cloud shadow checks passed.")
 }
 
 private func checkTemporalHistory(device: MTLDevice) throws {

@@ -105,6 +105,13 @@ var technique = RenderTechnique.rasterization
 var glyphStyle = GlyphStyle.classic
 var rainMode: RainMode?
 var oceanTime: OceanDriveClock?
+var weatherPreset: WeatherPreset?
+var weatherSpeed: Float?
+var cloudCoverageOverride: Float?
+var cloudDensityOverride: Float?
+var hazeOverride: Float?
+var moonPhaseOverride: Float?
+var moonAngleDegrees: Float?
 var denser = false
 var cellScaleArgument: String?
 var compare = false
@@ -153,6 +160,51 @@ while !args.isEmpty {
             exit(2)
         }
         oceanTime = clock
+    case "--weather-preset":
+        guard let preset = WeatherPreset(rawValue: value()) else {
+            FileHandle.standardError.write(
+                Data(
+                    "Expected --weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain.\n"
+                        .utf8))
+            exit(2)
+        }
+        weatherPreset = preset
+    case "--weather-speed":
+        guard let speed = Float(value()), speed > 0, speed <= 100 else {
+            FileHandle.standardError.write(Data("Expected --weather-speed in (0, 100].\n".utf8))
+            exit(2)
+        }
+        weatherSpeed = speed
+    case "--cloud-coverage":
+        guard let cov = Float(value()), (0...1).contains(cov) else {
+            FileHandle.standardError.write(Data("Expected --cloud-coverage in 0...1.\n".utf8))
+            exit(2)
+        }
+        cloudCoverageOverride = cov
+    case "--cloud-density":
+        guard let den = Float(value()), (0...1).contains(den) else {
+            FileHandle.standardError.write(Data("Expected --cloud-density in 0...1.\n".utf8))
+            exit(2)
+        }
+        cloudDensityOverride = den
+    case "--haze":
+        guard let hz = Float(value()), (0...1).contains(hz) else {
+            FileHandle.standardError.write(Data("Expected --haze in 0...1.\n".utf8))
+            exit(2)
+        }
+        hazeOverride = hz
+    case "--moon-phase":
+        guard let phase = Float(value()), (0...1).contains(phase) else {
+            FileHandle.standardError.write(Data("Expected --moon-phase in 0...1.\n".utf8))
+            exit(2)
+        }
+        moonPhaseOverride = phase
+    case "--moon-angle":
+        guard let deg = Float(value()), deg.isFinite else {
+            FileHandle.standardError.write(Data("Expected --moon-angle in degrees.\n".utf8))
+            exit(2)
+        }
+        moonAngleDegrees = deg
     case "--glyph-style":
         guard let selected = GlyphStyle(rawValue: value()) else {
             FileHandle.standardError.write(Data("Expected --glyph-style \(GlyphStyle.arguments).\n".utf8))
@@ -181,7 +233,11 @@ while !args.isEmpty {
     }
 }
 
-if (rainMode != nil || oceanTime != nil) && (choice != .oceanDrive || compare) {
+let hasOceanEnvOptions =
+    rainMode != nil || oceanTime != nil || weatherPreset != nil || weatherSpeed != nil
+    || cloudCoverageOverride != nil || cloudDensityOverride != nil || hazeOverride != nil
+    || moonPhaseOverride != nil || moonAngleDegrees != nil
+if hasOceanEnvOptions && (choice != .oceanDrive || compare) {
     FileHandle.standardError.write(Data("Weather and time options require an Ocean Drive capture.\n".utf8))
     exit(2)
 }
@@ -238,11 +294,22 @@ guard SceneRenderer.supports(pixels: pixels) else {
     exit(2)
 }
 renderer.layout(pixels: pixels, scale: scale, cellScale: cellScale)
+var weatherOverride = weatherPreset.map(WeatherOverride.init(preset:))
+if cloudCoverageOverride != nil || cloudDensityOverride != nil || hazeOverride != nil {
+    var override = weatherOverride ?? WeatherOverride()
+    if let cov = cloudCoverageOverride { override.cloudCoverage = cov }
+    if let den = cloudDensityOverride { override.cloudDensity = den }
+    if let hz = hazeOverride { override.haze = hz }
+    weatherOverride = override
+}
 let options = SceneOptions(
     rain: rainMode ?? .off, clock: oceanTime ?? .fixed(0),
-    environment: ProcessInfo.processInfo.environment)
+    environment: ProcessInfo.processInfo.environment,
+    weatherOverride: weatherOverride, weatherSpeed: weatherSpeed ?? 1)
 let scene = choice.make(
     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+(scene as? OceanDriveScene)?.configureMoon(
+    phase: moonPhaseOverride.map(Double.init), angle: moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
 renderer.selectConfiguration(
     RenderConfiguration(technique: technique, backend: backend), sceneSupportsPathTracing: scene.pathTracing != nil)
 if let reason = renderer.selection.fallbackReason {
