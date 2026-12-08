@@ -23,11 +23,13 @@ Spheres, for example, uploads its sphere and plane meshes at setup and issues fo
 
 The host advances live state before the adapters draw it. Stateful live scenes cap elapsed time at six ticks per callback before applying the standalone playback rate. Independent Spheres scales the full elapsed time. Shared Spheres evaluates its scheduled tick directly. Offscreen capture advances the scene explicitly. Reef and independent Spheres restart their Float clocks after six hours to limit precision loss.
 
+Ocean Drive and Aquarium use `SceneClock` for local, fixed, and accelerated civil time. See the [Ocean Drive time model](scenes/ocean-drive.md#time-of-day) and [Aquarium time model](scenes/aquarium.md#time-of-day-and-backdrop) for their stepping policies and environment response.
+
 ## Settings lifetime
 
 Each saver activation snapshots its settings when animation starts and uses that snapshot for rendering and scene construction until the activation ends. The active saver does not poll the settings file; changes take effect on the next activation. The standalone development host refreshes the snapshot and recreates its scene after a settings control change or an explicit restart. Settings previews refresh live.
 
-The standalone window's Playback section applies a session-only renderer override, pause, and speed to the independent preview across scene changes. The Saved renderer choice restores the requested settings and the usual capability fallback. Ocean Drive's diagnostic controls apply its civil-time, weather, and celestial overrides when Ocean Drive is active. Playback controls require a standalone host and saver bundle from matching builds.
+The standalone window's Playback section applies a session-only renderer override, pause, and speed to the independent preview across scene changes. The Saved renderer choice restores the requested settings and the usual capability fallback. The standalone Time of Day Override follows Aquarium and Ocean Drive across scene switches. Saved restores the global preference. The override also offers cycle speed and civil-time freeze. Freezing civil time lets the running simulation continue. Each scene adds its own [Aquarium](scenes/aquarium.md#standalone-diagnostics) or [Ocean Drive](scenes/ocean-drive.md#weather-sky-and-atmosphere) diagnostics. The standalone controls require a host and saver bundle from matching builds.
 
 **Trace Samples** selects 1, 2, 4, 8 or 16 fresh samples per cell without changing saved preferences. It applies only to path tracing; rasterization reports the request as inactive. The sidebar and trace HUD show effective spp and temporal mode. Requested bounded history resolves explicitly to off at 8/16 spp, with the reason displayed. Returning to 1/2/4 restores bounded history. A changed effective configuration waits for pending GPU work and recreates only the tracer/history, preserving the scene and camera. Re-selecting the same configuration preserves history. **Reset Playback** restores the four-spp preset.
 
@@ -90,7 +92,7 @@ Native membership is process-local. Identifiable active full-sized views on diff
 
 ## Select Metal path tracing
 
-In Options, select **GPU** and **Path tracing** for Spheres or Ocean Drive.
+In Options, select **GPU** and **Path tracing** for Aquarium, Spheres, or Ocean Drive.
 The path-tracing preset uses four fresh samples per cell, two bounces,
 bounded temporal accumulation and adaptive glyph stabilization. The saver
 uses the existing density and frame limit.
@@ -114,6 +116,106 @@ Standalone `--technique path-tracing` renders follow the saver preset.
 See the [temporal accumulation guide](temporal-accumulation.md) for history
 behavior, diagnostic captures, benchmarks, and verification.
 
+### Time of Day
+
+**Time of Day** in Options applies to Aquarium and Ocean Drive. It defaults
+to system time. Fixed time accepts any hour and minute. The day/night
+cycle starts at midnight and runs through a day in 120 seconds at the
+default cycle speed. The preference stays selected when switching scenes.
+Spheres hides the control.
+
+Settings use system time until a valid global `timeOfDay` is saved. The
+former `oceanTime` and `aquariumTime` preferences are ignored.
+
+```sh
+Tools/asciine config set --time-of-day 18:30
+```
+
+Regular capture and raytrace commands default to system time. Specify a fixed
+time or cycle for repeatable results. Aquarium and Ocean Drive snapshot
+fixtures default to 12:00 and 00:00 respectively. Each scene supplies one
+civil-time sample to its renderers. At a fixed time, fish, water, weather,
+and traffic keep advancing.
+
+### Optical transport and presentation
+
+A trace adapter can supply a homogeneous medium below a planar boundary.
+The tracer applies Beer–Lambert attenuation to the submerged part of each
+segment. Directional and environment light use the adapter's finite optical
+distance while visibility retains the normal ray range. Bounded history
+stores surface radiance before camera-path attenuation and applies the
+current path after blending.
+
+Closed dielectric meshes use Fresnel reflection and Snell refraction and
+require outward-facing triangles and a common interior index. The camera
+starts outside those volumes. Overlapping volumes form one clear region for
+bulk attenuation. The flat medium boundary provides the exterior index and
+optical distance without bending rays at the boundary itself. Explicit light
+visibility treats dielectric geometry as blocking. A primary dielectric hit
+uses current-frame radiance to avoid stale color behind a moving interface.
+Thin diffuse transmission splits incident light between the two sides of a
+surface without changing the path medium.
+
+Optional isotropic single scattering integrates directional in-scattering
+along the submerged primary segment up to the first hit or finite miss
+distance, testing light visibility in six intervals. Extinction includes
+absorption and scattering for all transport segments. Volume radiance stays
+independent of surface and glyph history and can appear on misses without
+generating coverage. A procedural presentation sky takes priority on misses.
+Procedural sky glyphs require display-space composition. Diagnostic captures
+record linear RGB and the visibility ray count in `volume-radiance.f32`.
+Optional surface waves focus direct light
+at a primary surface without changing geometry or the planar medium boundary.
+
+Resolve applies exposure before output mapping and glyph selection. The gain
+affects surface radiance and in-scattering. Transport, temporal history and
+spatial filtering retain unexposed floating-point HDR radiance.
+`TraceScene.outputTransform` optionally selects the shared RT4 output mapping;
+absent selection preserves legacy behavior:
+
+- **Legacy** uses the existing tone-compression parameter. Its curve is
+  unbounded, so bright RGB channels can clip independently at glyph storage.
+- **Bounded peak** divides exposed linear RGB by `1 + max(R, G, B)`. This
+  smooth shoulder preserves chromaticity and bounds finite nonnegative colors
+  to `[0, 1]` before packing. Exposure remains active; legacy tone compression
+  does not apply. It requires linear-light ASCII composition.
+
+The mapped surface determines relative illumination and glyph selection. Final
+glyph color and glow seeds map the original exposed surface plus in-scattering
+once; volume-only misses use the same mapping. Switching the selection clears
+only glyph stabilization, retaining physical radiance history and acceleration
+structures. The callback is sampled once per frame. Earlier tracing stages
+retain legacy output.
+
+Resolved glyph and blurred glow textures use RGBA8. Bounded mapping prevents
+HDR channel clipping at their inputs, but does not provide HDR framebuffer
+composition: later backdrop/glow additions can still exceed one at final sRGB
+encoding. Compositing remains in linear light for scenes that opt in.
+
+Capture the orange/white fixture or the fixed-noon Aquarium suite in a new output directory:
+
+```sh
+build/asciine-render raytrace color-audit build/color-fixture --output-transform bounded-peak
+build/asciine-render raytrace color-audit aquarium build/color-aquarium
+```
+
+Without the flag the orange/white fixture uses legacy output. The independent fixture checks
+neutral-light HDR radiance and predicted glyph storage against GPU readback.
+Legacy runs also generate color-only replays retaining glyph IDs with glow
+disabled; bounded runs exercise actual glyph selection, glow and composition.
+Aquarium captures include material tables, linear radiance planes, final pixels,
+camera/light/medium metadata and frozen-history controls. Changing camera depth
+also changes perspective framing, so match surface samples before attributing
+differences to optical distance alone. RT4 captures accept `--camera-z-offset -3...8`.
+
+For glyphs representing additive radiance on empty cells, a composite style can
+opt into additive uncovered-glyph presentation. It requires an explicit surface
+coverage mask; covered cells and missing-mask calls retain ordinary blending.
+The compositor restores the backdrop displaced by glyph alpha while retaining
+the existing glow weighting, then performs the usual display encoding. This is
+for radiance-only glyphs, not opaque sky or HUD colors. It does not model
+transmittance of the independent backdrop. The default is ordinary blending.
+
 ### Static area lights
 
 The scene supplies placed geometry, material semantics, and lighting schedules. Its path tracing adapter converts those materials, applies the schedule to emission, and marks meshes for explicit light sampling with `TraceMesh.samplesEmission`. Each marked mesh requires one static instance with a positive-determinant transform. The shared tracer validates the instance and builds the area-light distribution from the emissive faces, weighted by emitting area and luminance in the default mode.
@@ -122,7 +224,16 @@ The scene supplies placed geometry, material semantics, and lighting schedules. 
 
 An appearance update can change which faces emit and refresh the light distribution without rebuilding geometry. Emissive faces on unregistered meshes can still contribute when a path hits them. Run `make check-raytrace` to verify the area-light fixtures.
 
+An optional revisioned pigment source updates diffuse reflectance without
+changing material indices, topology, emission, reflection, transmission, or
+glyph semantics. Updates must supply the existing material count with finite
+RGB values in `[0, 1]`; changed entries must be non-emissive diffuse materials.
+The tracer replaces the material buffer and clears transport and glyph history,
+since secondary illumination can change globally. Existing consumers without
+a pigment source retain their fixed material buffers and history behavior.
+
 ## Scene references
 
+- [Aquarium](scenes/aquarium.md) covers Reef geometry, underwater lighting, and the standalone diagnostics workflow.
 - [Ocean Drive](scenes/ocean-drive.md) covers a headless traffic and weather model shared by the CPU and Metal adapters, plus Blender asset authoring and Asset Preview.
 - [Testing](testing.md#visual-and-throughput-verification) lists parity, snapshot, and host checks for the supported scenes.

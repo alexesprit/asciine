@@ -6,7 +6,7 @@ import Testing
 struct OceanDriveGeometryTests {
 
     private func street() -> OceanDriveScene {
-        OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
+        OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
     }
 
     @Test(arguments: [
@@ -150,7 +150,7 @@ struct OceanDriveGeometryTests {
 
     @Test func trafficEntersAndLeavesOutOfView() throws {
         let standard = street()
-        let wide = OceanDriveScene(cols: 440, rows: 50, cellAspect: 2, seed: 7)
+        let wide = OceanDriveScene(cols: 440, rows: 50, cellAspect: 2, seed: 7, clock: .fixed(0))
         for scene in [standard, wide] {
             let mesh = scene.geometry.mesh
             let pavement = mesh.triangles.filter { $0.material.finish == .paving }.map { triangle in

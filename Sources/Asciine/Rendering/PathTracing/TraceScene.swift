@@ -22,6 +22,7 @@ struct TraceMesh {
 enum TraceReflection {
     case mirror(Float)
     case variableGloss
+    case dielectric(Float)
 }
 
 struct TraceEmission {
@@ -44,6 +45,8 @@ struct TraceMaterial {
     var twoSided = false
     var emission: TraceEmission?
     var glyph: TraceGlyph = .ramp
+    /// Fraction of diffuse transport sent through a two-sided sheet.
+    var thinTransmission: Float = 0
 }
 
 struct TraceInstance: Equatable {
@@ -130,17 +133,50 @@ struct TraceLighting: Equatable {
     }
 }
 
+/// Homogeneous medium below a horizontal plane. The cap gives directional
+/// and environment sources a finite optical distance independent of visibility.
+struct TraceMedium {
+    let absorption: V3
+    let boundaryY: Float
+    let distantLightDistance: Float
+    var refractiveIndex: Float = 1
+    var scattering: Float = 0
+
+    var isValid: Bool {
+        absorption.x.isFinite && absorption.y.isFinite && absorption.z.isFinite
+            && min(absorption.x, absorption.y, absorption.z) >= 0
+            && scattering.isFinite && scattering >= 0
+            && (max(absorption.x, absorption.y, absorption.z) + scattering).isFinite
+            && refractiveIndex.isFinite && refractiveIndex > 0
+            && boundaryY.isFinite && distantLightDistance.isFinite && distantLightDistance > 0
+    }
+}
+
+/// Three sinusoidal height modes. Each record is (wave vector XZ, amplitude, current phase).
+struct TraceSurfaceWaves {
+    let first, second, third: SIMD4<Float>
+
+    var isValid: Bool {
+        [first, second, third].allSatisfy { wave in
+            wave.x.isFinite && wave.y.isFinite && wave.z.isFinite && wave.w.isFinite && wave.z >= 0
+        }
+    }
+}
+
 struct TraceDeformation {
     let mesh: Int
     let pose: () -> SIMD4<Float>
     let pipeline: MTLComputePipelineState
     let parameters: MTLBuffer
+    /// Use prior triangle motion for adaptive glyphs when temporal history is available.
+    var tracksGlyphMotion = false
 }
 
 struct TraceOverlay {
     let pipeline: MTLComputePipelineState
     let active: () -> Bool
     let bind: (MTLComputeCommandEncoder) -> Void
+    var compositesOverVolume = true
 }
 
 /// Replaces face attributes in mesh order and the matching light distribution without changing mesh topology.
@@ -154,6 +190,25 @@ struct TraceAppearanceSource {
     let updateSince: (UInt64) -> TraceAppearance?
 }
 
+/// Diffuse reflectance edits keep material indices and all transport semantics fixed.
+struct TracePigments {
+    let revision: UInt64
+    let pigments: [V3]
+}
+
+struct TracePigmentSource {
+    let initialRevision: UInt64
+    let updateSince: (UInt64) -> TracePigments?
+}
+
+/// Maps exposed linear radiance into glyph and glow colors before ASCII composition.
+enum TraceOutputTransform: String {
+    case legacy
+    case boundedPeak = "bounded-peak"
+
+    var shaderValue: UInt32 { self == .legacy ? 0 : 1 }
+}
+
 struct TraceScene {
     let meshes: [TraceMesh]
     let materials: [TraceMaterial]
@@ -165,8 +220,15 @@ struct TraceScene {
     var compositeStyle: (() -> ASCIICompositeStyle)?
     /// Optional display-referred sky field resolved into uncovered ASCII cells without affecting light transport.
     var presentationSky: (() -> SkyField)?
+    /// Linear gain for the final transport resolve, before tone compression and glyph selection.
+    var resolveExposure: Float = 1
+    /// Nil preserves legacy compression. Sampled once per frame; never changes transport history.
+    var outputTransform: (() -> TraceOutputTransform)?
     var needsHistoryReset: (() -> Bool)?
     var appearance: TraceAppearanceSource?
+    var pigments: TracePigmentSource?
+    var medium: TraceMedium?
+    var surfaceWaves: (() -> TraceSurfaceWaves)?
     let instances: () -> [TraceInstance]
     let lighting: () -> TraceLighting
 }

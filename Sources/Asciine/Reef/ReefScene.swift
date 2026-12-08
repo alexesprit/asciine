@@ -1,16 +1,42 @@
+import Foundation
 import Metal
 import simd
 
 /// Per-view framing and rendering state.
 final class ReefScene {
     let world: ReefWorld
-    let style = ASCIICompositeStyle(
-        top: V3(0.016, 0.026, 0.050), bottom: V3(0.004, 0.006, 0.012), glowStrength: 0.34)
+    private let waterVariation: ReefWaterVariation
+    var waterBackdrop: ReefWaterVariation.Sample {
+        let sample = waterVariation.sample(at: Double(world.elapsedTicks) / ReefWorld.ticksPerSecond)
+        return ReefWaterVariation.Sample(
+            strength: sample.strength * diagnostics.backgroundVariation, blueBias: sample.blueBias)
+    }
+    var style: ASCIICompositeStyle {
+        ASCIICompositeStyle(
+            top: environment.skyTop * diagnostics.background, bottom: environment.skyBottom * diagnostics.background,
+            glowStrength: 0.34 * diagnostics.glow)
+    }
+    private(set) var diagnostics = ReefDiagnosticOverrides()
+    private(set) var environment: ReefEnvironment
+    private(set) var environmentRevision: UInt64 = 0
+    private(set) var pigmentRevision: UInt64 = 0
+    private(set) var appearanceRevision: UInt64 = 0
+    private(set) var civilClock: SceneClock.Progress
+    private var elapsedClockTime: Double = 0
+    private let now: () -> Date
     let cols: Int
     let rows: Int
     private(set) var cam = Camera()
     private var startedLive = false
-    init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64) {
+    init(
+        cols: Int, rows: Int, cellAspect: Float, seed: UInt64, clock: SceneClock = .local,
+        now: @escaping () -> Date = Date.init
+    ) {
+        let civilClock = SceneClock.Progress(clock, now: now, fractionalLocalTime: true)
+        self.civilClock = civilClock
+        environment = .timed(seconds: civilClock.civilSeconds)
+        waterVariation = ReefWaterVariation(seed: seed)
+        self.now = now
         self.cols = cols
         self.rows = rows
 
@@ -35,6 +61,37 @@ final class ReefScene {
             width: visW, height: visH, top: cam.pos.y + horizon * visH, eye: cam.pos,
             landscape: landscape, seed: seed)
         updateCamera()
+    }
+
+    func configureDiagnostics(_ overrides: ReefDiagnosticOverrides) {
+        if overrides.sandRamp != diagnostics.sandRamp { appearanceRevision += 1 }
+        if overrides.directional != diagnostics.directional || overrides.sky != diagnostics.sky
+            || overrides.waves != diagnostics.waves || overrides.keySide != diagnostics.keySide
+        {
+            environmentRevision += 1
+        }
+        if overrides.anemone != diagnostics.anemone || overrides.sand != diagnostics.sand
+            || overrides.fishChroma != diagnostics.fishChroma
+            || overrides.anemoneBody != diagnostics.anemoneBody || overrides.anemoneTip != diagnostics.anemoneTip
+            || overrides.sandWarmth != diagnostics.sandWarmth
+        {
+            pigmentRevision += 1
+        }
+        diagnostics = overrides
+    }
+
+    private func updateEnvironment() {
+        environment = .timed(seconds: civilClock.civilSeconds)
+    }
+
+    func configureClock(frozen: Bool, speed: Float) {
+        let previous = civilClock.civilSeconds
+        civilClock.setFrozen(frozen, at: elapsedClockTime, now: now)
+        civilClock.setSpeed(speed, at: elapsedClockTime)
+        if previous != civilClock.civilSeconds {
+            environmentRevision += 1
+            updateEnvironment()
+        }
     }
 
     private func updateCamera() {
@@ -65,16 +122,31 @@ extension ReefScene: IndependentScene, CPURasterScene, MetalRasterScene {
             format: "t=%.1f pos=(%.2f, %.2f, %.2f) yaw=%.0f° pitch=%.0f° speed=%.2f",
             time, f.pos.x, f.pos.y, f.pos.z, f.yaw * 180 / .pi, f.pitch * 180 / .pi, f.speed)
     }
+    func configure(_ options: SceneOptions) {
+        guard options.clock != civilClock.mode else { return }
+        civilClock.select(options.clock, at: elapsedClockTime, now: now)
+        environmentRevision += 1
+        updateEnvironment()
+    }
+
     func advance(_ dt: Float) {
+        advanceWorld(dt, elapsed: Double(max(dt, 0)))
+    }
+
+    private func advanceWorld(_ dt: Float, elapsed: Double) {
+        elapsedClockTime += elapsed
         world.advance(dt)
         updateCamera()
+        civilClock.sample(at: elapsedClockTime, refreshLocal: true, now: now)
+        if civilClock.civilSeconds != environment.seconds { updateEnvironment() }
     }
     func advanceLive(elapsed: Double, playbackRate: Double) {
+        let clockStep = startedLive ? max(elapsed, 0) : 0
         if !startedLive {
             startedLive = true
             world.scatterFish()
         }
-        advance(LiveStep.simulationDelta(elapsed: elapsed, playbackRate: playbackRate))
+        advanceWorld(LiveStep.simulationDelta(elapsed: elapsed, playbackRate: playbackRate), elapsed: clockStep)
     }
     func makeCPU() -> CPURasterAdapter { ReefCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {

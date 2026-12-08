@@ -14,10 +14,16 @@ For Aquarium, obtain the approved release capture from the project owner for the
 
 ```sh
 make build/asciine-render
-build/asciine-render snapshot capture build/first-aquarium-reference "$(git rev-parse HEAD)" --scene aquarium
+build/asciine-render snapshot capture build/first-aquarium-reference "$(git rev-parse HEAD)" --scene aquarium --time-of-day 12:00
 ```
 
 Review the six CPU and GPU images and the fixture settings in the manifest. Once approved, move the complete capture to the previously absent path `Tests/visual/reference/` and run `make check-visual` to verify that a second capture reproduces it. For an existing reference, follow the update procedure below.
+
+Existing Aquarium releases captured with the retired Classic lighting mode
+remain readable for inspection. Comparisons with timed captures identify
+that fixture input change. To prepare a replacement for owner review, use
+a separate candidate directory with fixed `12:00` and the existing seed,
+viewport, and ticks. Keep using an approved reference for release checks.
 
 ## Fixtures and thresholds
 
@@ -25,7 +31,7 @@ Review the six CPU and GPU images and the fixture settings in the manifest. Once
 | --- | ---: | --- | --- | --- |
 | Blue | 2770075649 | 960×600 | 192×60 | Standard |
 
-Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. These sample the early scene and two later swimming and tentacle states, including the first bubble burst. Scale is 1. The snapshot manifest retains the original zero minimum swim height for compatibility. Existing release references with Emerald and Twilight are accepted by matching the complete Blue fixture set. Comparisons between historical captures with all three variants still check every fixture. The scene's scripted camera runs on the same fixed timeline, and each frame records the resulting camera position, basis, focal length, aspect and optical center for exact comparison. HUD, performance lines and instrumentation are disabled.
+Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. Aquarium fixtures use fixed 12:00. Ocean Drive fixtures default to fixed 00:00. Use `--time-of-day HH:MM|cycle` to capture another deterministic clock configuration. These sample the early scene and two later swimming and tentacle states, including the first bubble burst. Scale is 1. The snapshot manifest retains the original zero minimum swim height for compatibility. Existing release references with Emerald and Twilight are accepted by matching the complete Blue fixture set. Comparisons between historical captures with all three variants still check every fixture. The scene's scripted camera runs on the same fixed timeline, and each frame records the resulting camera position, basis, focal length, aspect and optical center for exact comparison. HUD, performance lines and instrumentation are disabled.
 
 | Stage | Allowed absolute delta per channel |
 | --- | --- |
@@ -56,7 +62,7 @@ After the core work is merged, the project owner can capture a proposed baseline
 
 ```sh
 make build/asciine-render
-build/asciine-render snapshot capture build/proposed-reference "$(git rev-parse HEAD)"
+build/asciine-render snapshot capture build/proposed-reference "$(git rev-parse HEAD)" --scene aquarium --time-of-day 12:00
 build/asciine-render snapshot compare Tests/visual/reference build/proposed-reference build/proposed-report
 ```
 

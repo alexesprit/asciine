@@ -9,6 +9,7 @@ struct ResolveUniforms {
     float4 sand;     // w holds the anemone radius
     float4 light, anemone, anemoneTip;
     float4 right, up, forward;
+    float4 keyDirection, sideDirection, colorGain;
 };
 
 static inline float reefSmooth(float a, float b, float x) {

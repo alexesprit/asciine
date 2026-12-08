@@ -1,13 +1,13 @@
 struct SceneOptions {
     let rain: RainMode
-    let clock: OceanDriveClock
+    var clock: SceneClock
     let trafficEnabled: Bool
     let weatherOverride: WeatherOverride?
     let weatherSpeed: Float
     let celestial: OceanDriveCelestial?
 
     init(
-        rain: RainMode = .off, clock: OceanDriveClock = .fixed(0), environment: [String: String] = [:],
+        rain: RainMode = .off, clock: SceneClock = .local, environment: [String: String] = [:],
         weatherOverride: WeatherOverride? = nil, weatherSpeed: Float = 1, celestial: OceanDriveCelestial? = nil
     ) {
         self.rain = rain
@@ -20,6 +20,8 @@ struct SceneOptions {
 }
 
 extension SceneChoice {
+    var supportsTimeOfDay: Bool { self == .aquarium || self == .oceanDrive }
+
     var supportsSpanning: Bool { self == .spheres }
 
     func makeWorld(layout: DisplayLayout) -> SharedWorld? {
@@ -41,7 +43,9 @@ extension SceneChoice {
                 celestial: options.celestial)
             scene.rainMode = options.rain
             return scene
-        case .aquarium: return ReefScene(cols: cols, rows: rows, cellAspect: cellAspect, seed: seed)
+        case .aquarium:
+            return ReefScene(
+                cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, clock: options.clock)
         case .spheres: return SpheresIndependentScene(cols: cols, rows: rows, cellAspect: cellAspect)
         }
     }

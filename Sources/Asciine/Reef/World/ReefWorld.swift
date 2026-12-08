@@ -2,7 +2,9 @@ import Foundation
 import simd
 
 final class ReefWorld {
+    static let ticksPerSecond = 60.0
     private(set) var time: Float = 0
+    private(set) var elapsedTicks = 0
     struct Palette {
         let light = V3(0.30, 0.37, 0.52)
         let sand = V3(0.56, 0.58, 0.68)
@@ -17,7 +19,12 @@ final class ReefWorld {
     let anemone: Anemone
     private(set) var clam: ReefClam
     struct Snow { var p: V3; var ph: Float; var sp: Float; var drift: Float }
-    struct Bubble { var p: V3; var v: Float; var ph: Float; var size: Float; var delay: Float }
+    struct Bubble {
+        let id: UInt64
+        var p: V3
+        let v, ph: Float
+        var size, delay: Float
+    }
     struct Coral { var segs: [(a: V3, b: V3)]; var tips: [V3]; var ph: Float; var tint: V3 }
 
     private var rng: RNG
@@ -25,9 +32,11 @@ final class ReefWorld {
     private(set) var bubbles: [Bubble] = []
     private(set) var corals: [Coral] = []
     private var nextBurst: Float = 5
+    private var nextBubbleID: UInt64 = 0
     private var pendingTicks: Double = 0
     private let visW: Float
     private let topY: Float
+    var waterSurfaceY: Float { topY + 0.3 }
     private let bounds: SwimBounds
     init(width: Float, height: Float, top: Float, eye: V3, landscape: Bool, seed: UInt64) {
         rng = RNG(seed)
@@ -51,7 +60,7 @@ final class ReefWorld {
 
         fish.pos = V3(rx * 0.9, 1.5, 0.6)
         // let the arms settle before the first frame
-        for _ in 0..<90 { tick(1 / 60) }
+        for _ in 0..<90 { tick(1 / Float(Self.ticksPerSecond)) }
     }
 
     private func buildReef(landscape: Bool) {
@@ -91,11 +100,17 @@ final class ReefWorld {
     }
 
     func advance(_ dt: Float) {
-        pendingTicks += Double(max(dt, 0)) * 60
+        pendingTicks += Double(max(dt, 0)) * Self.ticksPerSecond
         while pendingTicks >= 1 {
             pendingTicks -= 1
-            tick(1 / 60)
+            elapsedTicks += 1
+            tick(1 / Float(Self.ticksPerSecond))
         }
+    }
+
+    private func addBubble(at position: V3, velocity: Float, phase: Float, size: Float, delay: Float) {
+        bubbles.append(Bubble(id: nextBubbleID, p: position, v: velocity, ph: phase, size: size, delay: delay))
+        nextBubbleID += 1
     }
 
     private func tick(_ h: Float) {
@@ -105,10 +120,9 @@ final class ReefWorld {
         if clam.step(h, near: fish.pos + fish.F * (Fish.L * 0.35)) {
             for i in 0..<3 {
                 let spread = Float(i - 1)
-                bubbles.append(
-                    Bubble(
-                        p: clam.mouth + V3(0.10 * spread, 0, 0), v: 0.42 + 0.05 * spread,
-                        ph: 2 * Float(i), size: 0.25 + 0.10 * Float(i), delay: 0.06 * Float(i)))
+                addBubble(
+                    at: clam.mouth + V3(0.10 * spread, 0, 0), velocity: 0.42 + 0.05 * spread,
+                    phase: 2 * Float(i), size: 0.25 + 0.10 * Float(i), delay: 0.06 * Float(i))
             }
         }
 
@@ -117,7 +131,7 @@ final class ReefWorld {
             s.p.x += (0.03 * s.drift + 0.015 * sin(time * 0.2 + s.ph)) * h
             s.p.y += (-0.012 + 0.01 * sin(time * 0.31 + s.ph * 2)) * h
             if s.p.x > visW { s.p.x -= 2 * visW }
-            if s.p.y < 0.03 { s.p.y = topY + 0.3 }
+            if s.p.y < 0.03 { s.p.y = waterSurfaceY }
             snow[i] = s
         }
 
@@ -126,10 +140,9 @@ final class ReefWorld {
             let o = V3(rng.range(-bounds.halfW, bounds.halfW) * 0.9, 0.05, rng.range(-0.6, 1.4))
             var delay: Float = 0
             for _ in 0..<(4 + rng.int(6)) {
-                bubbles.append(
-                    Bubble(
-                        p: o + V3(rng.range(-0.05, 0.05), 0, rng.range(-0.05, 0.05)),
-                        v: rng.range(0.28, 0.5), ph: rng.range(0, TAU), size: rng.range(0.15, 0.8), delay: delay))
+                addBubble(
+                    at: o + V3(rng.range(-0.05, 0.05), 0, rng.range(-0.05, 0.05)),
+                    velocity: rng.range(0.28, 0.5), phase: rng.range(0, TAU), size: rng.range(0.15, 0.8), delay: delay)
                 delay += rng.range(0.1, 0.45)
             }
         }
@@ -142,7 +155,7 @@ final class ReefWorld {
                 bubbles[k].p.x += 0.07 * sin(time * 3.1 + bubbles[k].ph) * h
                 bubbles[k].size += 0.06 * h
             }
-            if bubbles[k].p.y > topY + 0.3 {
+            if bubbles[k].p.y > waterSurfaceY {
                 bubbles.remove(at: k)
             } else {
                 k += 1

@@ -1,4 +1,5 @@
 #include "ASCIISky.h"
+#include "DisplayTransfer.h"
 #include <metal_raytracing>
 using namespace raytracing;
 
@@ -13,6 +14,12 @@ constant uint deformingVertexBase [[function_constant(10)]];
 constant bool hasDeformationHistory = deformingVertexBase != 0xffffffffu;
 constant bool stratifyLights [[function_constant(11)]];
 constant bool multipleImportance [[function_constant(12)]];
+constant bool usesMedium [[function_constant(15)]];
+constant bool usesDielectrics [[function_constant(16)]];
+constant bool usesThinTransmission [[function_constant(17)]];
+constant bool usesScattering [[function_constant(18)]];
+constant bool usesSurfaceWaves [[function_constant(19)]];
+constant bool readsMedium = usesMedium || usesDielectrics || usesSurfaceWaves;
 constant float secondaryRange = 64.0f;
 
 
@@ -32,6 +39,7 @@ struct Hit {
     float3 geometricNormal;
     float diffuse;
     uint areaLightIndex;
+    bool frontFacing;
 };
 
 struct DeformingHit { uint primitive; float u, v; };
@@ -41,6 +49,8 @@ struct Material {
     float3 pigment;
     float reflectivity;
     uchar glyph, emissionChannel, instanceEmission, twoSided, variableGloss, highlightGlyph;
+    ushort thinTransmission;
+    float indexOfRefraction;
     float4 emissionTangent, emissionLobe;
 };
 
@@ -58,6 +68,8 @@ struct Lighting {
 };
 
 static_assert(sizeof(Material) == 64 && sizeof(Lighting) == 160, "Match the Swift trace uniforms");
+static_assert(__builtin_offsetof(Material, thinTransmission) == 26, "Match Swift thin transmission");
+static_assert(__builtin_offsetof(Material, indexOfRefraction) == 28, "Match Swift material IOR");
 static_assert(__builtin_offsetof(Lighting, lightBins) == 124, "Match the Swift light CDF size");
 static_assert(__builtin_offsetof(Lighting, exportedSpotlightCount) == 120, "Match the Swift spotlight export count");
 static_assert(__builtin_offsetof(Lighting, secondaryDirection) == 128, "Match the Swift secondary light direction");
@@ -80,6 +92,32 @@ struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissio
 static_assert(__builtin_offsetof(Material, emissionTangent) == 32, "Match directional emission uniforms");
 static_assert(__builtin_offsetof(Geometry, linear) == 96, "Match directional emission instance transform");
 static_assert(sizeof(Geometry) == 144, "Match the Swift trace geometry");
+struct Medium {
+    float3 absorption;
+    float boundaryY, distantLightDistance, refractiveIndex, scattering;
+};
+static_assert(sizeof(Medium) == 32 && __builtin_offsetof(Medium, boundaryY) == 16
+                  && __builtin_offsetof(Medium, refractiveIndex) == 24
+                  && __builtin_offsetof(Medium, scattering) == 28,
+              "Match Swift TraceMedium");
+
+static float wetLength(float3 from, float3 to, float distance, float boundaryY) {
+    float a = from.y - boundaryY, b = to.y - boundaryY;
+    bool wetA = a < 0.0f, wetB = b < 0.0f;
+    if (wetA == wetB) return wetA ? distance : 0.0f;
+    return distance * (abs(wetA ? a : b) / (abs(a) + abs(b)));
+}
+
+static float3 waterTransmittance(float3 from, float3 to, float distance, constant Medium &medium) {
+    float3 extinction = usesScattering ? medium.absorption + medium.scattering : medium.absorption;
+    return exp(-extinction * wetLength(from, to, distance, medium.boundaryY));
+}
+
+static float3 distantTransmittance(float3 from, float3 direction, constant Medium &medium) {
+    float d = medium.distantLightDistance;
+    return waterTransmittance(from, from + direction * d, d, medium);
+}
+
 struct Meshes {
     const device Vertex *vertices;
     const device uint *indices;
@@ -88,6 +126,7 @@ struct Meshes {
     const device Material *materials;
     const device AreaLight *lights;
     const device SpotLight *spots;
+    constant Medium *medium;
 };
 
 static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light,
@@ -112,30 +151,31 @@ static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, 
                                          dot(instance.normal * c.normal, light)));
     uint material = face.material + instance.offsets.w;
     float diffuse = dot(weights, vertexLight);
-    if (meshes.materials[material].twoSided) {
-        if (dot(r.direction, geometric) > 0.0f) {
+    bool back = dot(r.direction, geometric) > 0.0f;
+    if (meshes.materials[material].twoSided || (usesDielectrics && meshes.materials[material].indexOfRefraction > 0.0f)) {
+        if (back) {
             normal = -normal;
             geometric = -geometric;
         }
         diffuse = abs(dot(normal, light));
     }
-    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.areaLightIndex};
+    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.areaLightIndex, !back};
 }
 
-static ray secondaryRay(float3 point, float3 normal, float3 direction) {
+static ray secondaryRay(float3 point, float3 normal, float3 direction, float bias = 0.002f) {
     ray r;
-    r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * 0.002f;
+    r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * bias;
     r.direction = direction;
     r.min_distance = 0.0f;
     r.max_distance = secondaryRange;
     return r;
 }
 
-static uint blocker(float3 point, float3 normal, float3 light, instance_acceleration_structure scene, Meshes meshes) {
+static uint blocker(ray shadow, instance_acceleration_structure scene, Meshes meshes) {
     intersector<triangle_data, instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     query.accept_any_intersection(true);
-    auto hit = query.intersect(secondaryRay(point, normal, light), scene, 0xff);
+    auto hit = query.intersect(shadow, scene, 0xff);
     if (hit.type == intersection_type::none) return 0;
     Geometry instance = meshes.instances[hit.instance_id];
     uint tag = meshes.faces[instance.offsets.z + hit.primitive_id].tag;
@@ -158,6 +198,10 @@ static float effectBlocker(uint occluder1, uint occluder2) {
     if (occluder2 == 0u) return float(occluder1);
     if (occluder1 == 0u) return float(occluder2);
     return float((hash(occluder1 ^ hash(occluder2)) & 0xFFFFFFu) | 1u);
+}
+
+static uint blocker(float3 point, float3 normal, float3 light, instance_acceleration_structure scene, Meshes meshes) {
+    return blocker(secondaryRay(point, normal, light), scene, meshes);
 }
 
 static float direct(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene, Meshes meshes,
@@ -225,6 +269,21 @@ static float3 diffusePigment(Material m, constant Lighting &lighting) {
     return m.variableGloss ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
 }
 
+static float thinTransmission(Material material) {
+    return usesThinTransmission ? float(material.thinTransmission) / 65535.0f : 0.0f;
+}
+
+// A smoothly shaded lobe must still face the same side of the triangle.
+static float signedDiffuseCosine(Hit hit, float3 direction) {
+    float shading = dot(hit.normal, direction);
+    float geometry = dot(hit.geometricNormal, direction);
+    return ((shading > 0.0f && geometry > 0.0f) || (shading < 0.0f && geometry < 0.0f)) ? shading : 0.0f;
+}
+
+static float diffuseSideWeight(float cosine, float transmission) {
+    return cosine > 0.0f ? 1.0f - transmission : transmission;
+}
+
 static float glossExponent(constant Lighting &lighting) {
     float roughness = mix(lighting.dryRoughness, lighting.glossRoughness, lighting.glossCoverage);
     return 2.0f / (roughness * roughness) - 2.0f;
@@ -238,13 +297,19 @@ static float3 glossyDirection(float3 axis, float exponent, thread uint &state) {
     return tangent * (radius * cos(theta)) + cross(axis, tangent) * (radius * sin(theta)) + axis * z;
 }
 
+static ray finiteShadowRay(float3 point, float3 normal, float3 direction, float3 target) {
+    ray shadow = secondaryRay(point, normal, direction, min(0.002f, 0.5f * distance(point, target)));
+    float3 segment = target - shadow.origin;
+    float span = length(segment);
+    shadow.max_distance = max(0.0f, span - 0.001f);
+    if (shadow.max_distance > 0.0f) shadow.direction = segment / span;
+    return shadow;
+}
+
 static bool visibleSource(float3 point, float3 normal, float3 direction, float3 target,
                           instance_acceleration_structure scene, thread uint &shadowCount) {
-    ray shadow = secondaryRay(point, normal, direction);
-    float3 segment = target - shadow.origin;
-    float distance = length(segment);
-    shadow.direction = segment / distance;
-    shadow.max_distance = max(0.0f, distance - 0.001f);
+    ray shadow = finiteShadowRay(point, normal, direction, target);
+    if (shadow.max_distance <= 0.0f) return true;
     intersector<triangle_data, instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     query.accept_any_intersection(true);
@@ -252,35 +317,143 @@ static bool visibleSource(float3 point, float3 normal, float3 direction, float3 
     return query.intersect(shadow, scene, 0xff).type == intersection_type::none;
 }
 
+static float dielectricReflectance(float from, float to, float cosine, float cosineT) {
+    float s = (from * cosine - to * cosineT) / (from * cosine + to * cosineT);
+    float p = (to * cosine - from * cosineT) / (to * cosine + from * cosineT);
+    return 0.5f * (s * s + p * p);
+}
+
+struct SurfaceWaves { float4 modes[3]; };
+static_assert(sizeof(SurfaceWaves) == 48, "Match the Swift wave packet");
+struct WaveEntry {
+    float3 point, rayInWater;
+    float flux;
+};
+
+static WaveEntry waveEntry(float2 xz, float3 light, constant Medium &medium, constant SurfaceWaves &waves) {
+    float h = medium.boundaryY;
+    float2 slope = 0.0f;
+    for (uint i = 0; i < 3; ++i) {
+        float4 mode = waves.modes[i];
+        float phase = dot(xz, mode.xy) + mode.w;
+        h += mode.z * sin(phase);
+        slope += mode.xy * (mode.z * cos(phase));
+    }
+    float3 normal = normalize(float3(-slope.x, 1.0f, -slope.y));
+    float cosine = dot(light, normal);
+    float eta = 1.0f / medium.refractiveIndex;
+    float sineT2 = eta * eta * (1.0f - cosine * cosine);
+    if (cosine <= 0.0f || sineT2 >= 1.0f) return {};
+    float cosineT = sqrt(1.0f - sineT2);
+    float3 refracted = -eta * light + (eta * cosine - cosineT) * normal;
+    float flux = (light.y - dot(light.xz, slope)) * (1.0f - dielectricReflectance(1.0f, medium.refractiveIndex, cosine, cosineT));
+    return {float3(xz.x, h, xz.y), refracted, flux};
+}
+
+static bool waveProjection(WaveEntry entry, float y, thread float2 &xz) {
+    if (!(entry.rayInWater.y < -0.05f && entry.point.y > y)) return false;
+    xz = entry.point.xz + entry.rayInWater.xz * ((y - entry.point.y) / entry.rayInWater.y);
+    return all(isfinite(xz));
+}
+
+struct FocusedLight {
+    float3 irradiance;
+    float weight;
+};
+
+// Connect one directional ray through a gently curved sheet. Fade toward the
+// broad key on grazing, deep or poorly conditioned paths where roots can fold.
+static FocusedLight focusDirectional(Hit hit, ray view, constant Lighting &lighting, constant SurfaceWaves &waves,
+                                     instance_acceleration_structure scene, Meshes meshes,
+                                     thread uint &occluder, thread uint &shadowCount) {
+    Material material = meshes.materials[hit.material];
+    if ((usesDielectrics && material.indexOfRefraction > 0.0f) || !any(lighting.directional > 0.0f)) return {};
+    constant Medium &medium = *meshes.medium;
+    float3 point = view.origin + view.direction * hit.distance;
+    float3 light = lighting.direction;
+    float depth = medium.boundaryY - point.y;
+    float amplitude = waves.modes[0].z + waves.modes[1].z + waves.modes[2].z;
+    float weight = smoothstep(0.55f, 0.75f, light.y) * smoothstep(amplitude, amplitude + 0.05f, depth)
+        * (1.0f - smoothstep(2.0f, 3.0f, depth));
+    if (weight <= 0.0f) return {};
+    float2 planar = -light.xz / medium.refractiveIndex;
+    float vertical2 = 1.0f - dot(planar, planar);
+    if (vertical2 < 0.0025f) return {};
+    float2 entryXZ = point.xz - planar * (depth * rsqrt(vertical2));
+    WaveEntry entry;
+    float determinant = 1.0f, strain = 0.0f;
+    constexpr float step = 0.004f;
+    for (uint i = 0; i < 5; ++i) {
+        entry = waveEntry(entryXZ, light, medium, waves);
+        float2 center, x, z;
+        if (!waveProjection(entry, point.y, center)
+            || !waveProjection(waveEntry(entryXZ + float2(step, 0), light, medium, waves), point.y, x)
+            || !waveProjection(waveEntry(entryXZ + float2(0, step), light, medium, waves), point.y, z)) return {};
+        x = (x - center) / step;
+        z = (z - center) / step;
+        determinant = x.x * z.y - x.y * z.x;
+        strain = length(float4(x - float2(1, 0), z - float2(0, 1)));
+        if (!(determinant > 0.1f && strain < 0.85f)) return {};
+        float2 residual = center - point.xz;
+        if (length(residual) <= 0.002f) break;
+        if (i == 4) return {};
+        entryXZ -= clamp(float2(residual.x * z.y - residual.y * z.x, x.x * residual.y - x.y * residual.x)
+                         / determinant, -0.22f, 0.22f);
+    }
+    weight *= 1.0f - smoothstep(0.45f, 0.85f, strain);
+    float3 toward = -entry.rayInWater;
+    float cosine = signedDiffuseCosine(hit, toward);
+    float response = abs(cosine) * diffuseSideWeight(cosine, thinTransmission(material));
+    if (response <= 0.0f) return {float3(0.0f), weight};
+    ray shadow = finiteShadowRay(point, hit.geometricNormal, toward, entry.point);
+    if (shadow.max_distance > 0.0f) {
+        ++shadowCount;
+        occluder = blocker(shadow, scene, meshes);
+    }
+    if (occluder) return {float3(0.0f), weight};
+    float gain = min(3.0f, entry.flux / (determinant * toward.y));
+    float3 irradiance = lighting.directional * (gain * response);
+    if (usesMedium)
+        irradiance *= waterTransmittance(point, entry.point, distance(point, entry.point), medium);
+    return {irradiance, weight};
+}
+
+static float3 directionalIrradiance(Hit hit, float3 point, float3 light, float3 radiance,
+                                    float transmission, constant SkyField &sky, instance_acceleration_structure scene,
+                                    Meshes meshes, bool inClearVolume, thread uint &occluder, thread uint &shadowCount) {
+    if (!any(radiance > 0.0f)) return 0.0f;
+    float cosine = signedDiffuseCosine(hit, light);
+    float weight = diffuseSideWeight(cosine, transmission);
+    if (cosine == 0.0f || weight <= 0.0f) return 0.0f;
+    shadowCount++;
+    occluder = blocker(point, hit.geometricNormal, light, scene, meshes);
+    if (occluder) return 0.0f;
+    float3 contribution = radiance * ((abs(cosine) * weight) * skyCloudTransmittance(point, light, sky));
+    if (usesMedium && !inClearVolume) contribution *= distantTransmittance(point, light, *meshes.medium);
+    return contribution;
+}
+
 static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant SkyField &sky,
                          instance_acceleration_structure scene, Meshes meshes,
                          thread uint &occluder1, thread uint &occluder2, thread uint &shadowCount,
-                         uint exportedSpotlightCount, thread float3 &spotlightIrradiance) {
+                         uint exportedSpotlightCount, thread float3 &spotlightIrradiance, bool inClearVolume = false,
+                         FocusedLight focused = {}) {
     Material material = meshes.materials[hit.material];
+    if (usesDielectrics && material.indexOfRefraction > 0.0f) return 0.0f;
+    float transmission = thinTransmission(material);
     float3 point = r.origin + r.direction * hit.distance;
-    float3 irradiance = 0.0f;
-    occluder1 = 0;
-    occluder2 = 0;
-    if (any(lighting.directional > 0.0f)) {
-        float3 light = lighting.direction;
-        float cosLight = dot(hit.normal, light);
-        if (cosLight > 0.0f && dot(hit.geometricNormal, light) > 0.0f) {
-            shadowCount++;
-            occluder1 = blocker(point, hit.geometricNormal, light, scene, meshes);
-            if (!occluder1) irradiance += lighting.directional * (cosLight * skyCloudTransmittance(point, light, sky));
-        }
+    float3 irradiance = focused.irradiance * focused.weight;
+    if (focused.weight < 1.0f) {
+        uint broadOccluder = 0;
+        float3 broad = directionalIrradiance(
+            hit, point, lighting.direction, lighting.directional, transmission, sky, scene, meshes,
+            inClearVolume, broadOccluder, shadowCount);
+        if (focused.weight <= 0.5f) occluder1 = broadOccluder;
+        irradiance += broad * (1.0f - focused.weight);
     }
-    if (any(lighting.secondaryDirectional > 0.0f)) {
-        float3 light2 = lighting.secondaryDirection;
-        float cos2 = dot(hit.normal, light2);
-        if (cos2 > 0.0f && dot(hit.geometricNormal, light2) > 0.0f) {
-            shadowCount++;
-            occluder2 = blocker(point, hit.geometricNormal, light2, scene, meshes);
-            if (!occluder2) {
-                irradiance += lighting.secondaryDirectional * (cos2 * skyCloudTransmittance(point, light2, sky));
-            }
-        }
-    }
+    irradiance += directionalIrradiance(
+        hit, point, lighting.secondaryDirection, lighting.secondaryDirectional, transmission, sky, scene, meshes,
+        inClearVolume, occluder2, shadowCount);
     for (uint i = 0; i < lighting.spotCount; ++i) {
         SpotLight spot = meshes.spots[i];
         float3 offset = spot.positionAndRange.xyz - point;
@@ -288,15 +461,18 @@ static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant S
         float range = spot.positionAndRange.w;
         if (d2 >= range * range || d2 < 0.000004f) continue;
         float3 toward = offset * rsqrt(d2);
-        float cosine = dot(hit.normal, toward);
+        float cosine = signedDiffuseCosine(hit, toward);
+        float weight = diffuseSideWeight(cosine, transmission);
+        bool exports = i < exportedSpotlightCount && cosine > 0.0f;
         float angle = dot(-toward, spot.directionAndOuterCos.xyz);
-        if (cosine <= 0 || dot(hit.geometricNormal, toward) <= 0 || angle <= spot.directionAndOuterCos.w) continue;
+        if (cosine == 0.0f || (!exports && weight == 0.0f) || angle <= spot.directionAndOuterCos.w) continue;
         if (!visibleSource(point, hit.geometricNormal, toward, spot.positionAndRange.xyz, scene, shadowCount)) continue;
         float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, angle);
         float fade = 1.0f - d2 / (range * range);
-        float3 contribution = spot.intensityAndInnerCos.rgb * (cosine * cone * fade * fade / max(d2, 0.01f));
-        irradiance += contribution;
-        if (i < exportedSpotlightCount) spotlightIrradiance += contribution;
+        float3 contribution = spot.intensityAndInnerCos.rgb * (abs(cosine) * cone * fade * fade / max(d2, 0.01f));
+        if (usesMedium && !inClearVolume) contribution *= waterTransmittance(point, spot.positionAndRange.xyz, sqrt(d2), *meshes.medium);
+        irradiance += contribution * weight;
+        if (exports) spotlightIrradiance += contribution;
     }
     return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
@@ -345,7 +521,13 @@ static float lightPDF(AreaLight light, uint mass, float distanceSquared, float l
 static float2 bsdfPDF(Material material, Hit hit, ray r, float3 toward, constant Lighting &lighting) {
     float cosine = max(0.0f, dot(hit.normal, toward));
     float reflection = reflectionProbability(material, hit, r, lighting);
-    float diffuse = (1.0f - reflection) * cosine / M_PI_F;
+    float transmission = thinTransmission(material);
+    float diffuseCosine = cosine;
+    if (transmission > 0.0f) {
+        float signedCosine = signedDiffuseCosine(hit, toward);
+        diffuseCosine = abs(signedCosine) * diffuseSideWeight(signedCosine, transmission);
+    }
+    float diffuse = (1.0f - reflection) * diffuseCosine / M_PI_F;
     float glossy = 0.0f;
     if (material.variableGloss && reflection > 0.0f && cosine > 0.0f) {
         float alignment = dot(mirrorDirection(hit, r.direction), toward);
@@ -365,8 +547,10 @@ static float glossWeight(Hit hit, ray r, float3 toward) {
 
 static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
                           constant Lighting &lighting, uint primaryPick, bool continues, thread uint &state,
-                          thread uint &shadowCount) {
-    if (!lighting.lightBins) return float3(0.0f);
+                          thread uint &shadowCount, bool inClearVolume = false) {
+    Material material = meshes.materials[hit.material];
+    if (!lighting.lightBins || (usesDielectrics && material.indexOfRefraction > 0.0f))
+        return float3(0.0f);
     uint pick = uint(random(state) * float(lighting.lightBins));
     if (primaryPick != randomLightPick) pick = primaryPick;
     uint lo = 0, hi = lighting.lightCount - 1;
@@ -379,21 +563,24 @@ static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene,
     float u = sqrt(random(state)), v = random(state);
     float3 target = mix(light.a, mix(light.b, light.c, v), u);
     float3 point = r.origin + r.direction * hit.distance;
+    float transmission = thinTransmission(material);
     // Sample about the same offset origin as the BSDF ray so both PDFs use the same measure.
-    float3 origin = multipleImportance ? point + 0.002f * hit.geometricNormal : point;
+    float side = transmission > 0.0f && dot(target - point, hit.geometricNormal) < 0.0f ? -1.0f : 1.0f;
+    float3 origin = multipleImportance ? point + (0.002f * side) * hit.geometricNormal : point;
     float3 offset = target - origin;
     float distanceSquared = dot(offset, offset);
     if (distanceSquared < 0.000004f) return float3(0.0f);
     float3 direction = offset * rsqrt(distanceSquared);
-    float surfaceCos = dot(hit.normal, direction);
+    float signedCosine = signedDiffuseCosine(hit, direction);
+    float surfaceCos = abs(signedCosine) * diffuseSideWeight(signedCosine, transmission);
     Material emitter = meshes.materials[light.material];
     float lightCos = emitterCosine(light, emitter, direction);
-    if (surfaceCos <= 0.0f || lightCos <= 0.0f || dot(hit.geometricNormal, direction) <= 0.0f) return float3(0.0f);
+    if (surfaceCos <= 0.0f || lightCos <= 0.0f) return float3(0.0f);
     if (!visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount)) return float3(0.0f);
-    Material material = meshes.materials[hit.material];
     uint mass = lightMass(meshes.lights, lo);
     float3 emitted = emission(emitter, lighting, float2(light.gain),
                               normalize(cross(light.b - light.a, light.c - light.a)), light.emissionTangent, -direction);
+    if (usesMedium && !inClearVolume) emitted *= waterTransmittance(point, target, distance(point, target), *meshes.medium);
     float3 pigment = diffusePigment(material, lighting);
     if (multipleImportance) {
         float pdf = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
@@ -429,18 +616,62 @@ static float emitterHitWeight(Hit hit, Hit previous, ray incoming, ray bounce, b
     return (bsdf.x + bsdf.y) / (lightDensity + bsdf.x + bsdf.y);
 }
 
+// Fresnel is the exact unpolarized reflection probability for an ideal
+// interface. Transmission carries the radiance-mode squared index ratio.
+static float3 dielectricDirection(float3 incoming, float3 normal, float from, float to,
+                                  thread uint &state, thread bool &transmitted) {
+    float eta = from / to;
+    float cosine = saturate(-dot(incoming, normal));
+    float sineT2 = eta * eta * (1.0f - cosine * cosine);
+    transmitted = false;
+    if (sineT2 >= 1.0f) return reflect(incoming, normal);
+    float cosineT = sqrt(1.0f - sineT2);
+    if (random(state) < dielectricReflectance(from, to, cosine, cosineT)) return reflect(incoming, normal);
+    transmitted = true;
+    return normalize(eta * incoming + (eta * cosine - cosineT) * normal);
+}
+
 static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
                        constant Lighting &lighting, constant SkyField &sky, uint primaryPick, uint depth,
                        thread uint &state,
                        thread uint &pathCount, thread uint &shadowCount) {
     float3 total = float3(0.0f), throughput = float3(1.0f);
-    for (uint bounce = 0; bounce < depth; ++bounce) {
+    // Closed optics share one clear interior index. Depth represents their
+    // union, and null crossings do not spend a scattering bounce.
+    uint clearDepth = 0;
+    for (uint bounce = 0, step = 0; bounce < depth && (!usesDielectrics || step < depth + 16); ++step) {
         uint pick = bounce == 0 ? primaryPick : randomLightPick;
-        total += throughput * sampleLight(hit, r, scene, meshes, lighting, pick, true, state, shadowCount);
+        total += throughput * sampleLight(hit, r, scene, meshes, lighting, pick, true, state, shadowCount,
+                                          clearDepth != 0);
         float3 direction;
+        float3 origin = r.origin + r.direction * hit.distance;
         Material material = meshes.materials[hit.material];
-        bool specular = random(state) < reflectionProbability(material, hit, r, lighting);
-        if (specular) {
+        bool dielectric = usesDielectrics && material.indexOfRefraction > 0.0f;
+        bool specular;
+        if (dielectric) {
+            specular = true;
+            uint nextDepth = hit.frontFacing ? clearDepth + 1 : (clearDepth ? clearDepth - 1 : 0);
+            float exterior = origin.y < meshes.medium->boundaryY ? meshes.medium->refractiveIndex : 1.0f;
+            float from = clearDepth != 0 ? material.indexOfRefraction : exterior;
+            float to = nextDepth != 0 ? material.indexOfRefraction : exterior;
+            if (from == to) {
+                direction = r.direction;
+                clearDepth = nextDepth;
+            } else {
+                ++bounce;
+                bool transmitted;
+                direction = dielectricDirection(r.direction, hit.geometricNormal, from, to, state, transmitted);
+                if (transmitted) {
+                    float eta = from / to;
+                    throughput *= eta * eta;
+                    clearDepth = nextDepth;
+                }
+            }
+        } else {
+            ++bounce;
+            specular = random(state) < reflectionProbability(material, hit, r, lighting);
+        }
+        if (!dielectric && specular) {
             direction = mirrorDirection(hit, r.direction);
             if (material.variableGloss) {
                 direction = glossyDirection(direction, glossExponent(lighting), state);
@@ -449,21 +680,29 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
                 if (dot(direction, hit.geometricNormal) <= 0.0f) break;
                 throughput *= glossWeight(hit, r, direction);
             }
-        } else {
-            direction = cosineDirection(hit.normal, state);
-            if (dot(direction, hit.geometricNormal) <= 0.0f) break;
+        } else if (!dielectric) {
+            float transmission = thinTransmission(material);
+            float side = transmission > 0.0f && random(state) < transmission ? -1.0f : 1.0f;
+            direction = cosineDirection(side * hit.normal, state);
+            if (side * dot(direction, hit.geometricNormal) <= 0.0f) break;
             throughput *= diffusePigment(material, lighting);
         }
         ray incoming = r;
         Hit previous = hit;
-        r = secondaryRay(r.origin + r.direction * hit.distance, hit.geometricNormal, direction);
+        r = secondaryRay(origin, hit.geometricNormal, direction, dielectric ? 0.00005f : 0.002f);
         pathCount++;
         hit = surface(r, scene, meshes, lighting.direction);
         if (!hit.tag) {
-            total += throughput * environment(r.origin, direction, lighting, sky, specular);
+            float3 radiance = environment(r.origin, direction, lighting, sky, specular);
+            if (usesMedium && clearDepth == 0) radiance *= distantTransmittance(origin, direction, *meshes.medium);
+            total += throughput * radiance;
             break;
         }
         if (dot(hit.geometricNormal, r.direction) >= 0.0f) break;
+        if (usesMedium && clearDepth == 0) {
+            float3 target = r.origin + r.direction * hit.distance;
+            throughput *= waterTransmittance(origin, target, distance(origin, target), *meshes.medium);
+        }
         material = meshes.materials[hit.material];
         if (lighting.emissionTransport && material.emissionChannel) {
             float weight = emitterHitWeight(hit, previous, incoming, r, specular, lighting, meshes);
@@ -472,9 +711,11 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         }
         uint occluder1 = 0, occluder2 = 0;
         float3 unusedIrradiance = 0.0f;
-        total += throughput * pathDirect(hit, r, lighting, sky, scene, meshes, occluder1, occluder2, shadowCount, 0, unusedIrradiance);
-        if (bounce + 1 == depth)
-            total += throughput * sampleLight(hit, r, scene, meshes, lighting, randomLightPick, false, state, shadowCount);
+        total += throughput * pathDirect(hit, r, lighting, sky, scene, meshes, occluder1, occluder2, shadowCount, 0,
+                                         unusedIrradiance, clearDepth != 0);
+        if (bounce == depth)
+            total += throughput * sampleLight(hit, r, scene, meshes, lighting, randomLightPick, false, state,
+                                              shadowCount, clearDepth != 0);
     }
     return total;
 }
@@ -488,6 +729,49 @@ struct TemporalFrame {
 };
 static_assert(sizeof(TemporalFrame) == 48, "Match the host temporal input stride");
 constant float3 temporalLuma = float3(0.2126f, 0.7152f, 0.0722f);
+
+static ray makePrimaryRay(uint2 p, constant CameraRay &cam, thread float &forward) {
+    ray primary;
+    cameraCellRay(p, cam, primary.origin, primary.direction);
+    forward = dot(primary.direction, cam.forwardAndFar.xyz);
+    primary.min_distance = cam.positionAndNear.w / forward;
+    primary.max_distance = cam.forwardAndFar.w / forward;
+
+    return primary;
+}
+
+static float4 primaryInScatter(ray primary, float distance, constant Lighting &lighting,
+                               constant Medium &medium, instance_acceleration_structure scene) {
+    if (!any(lighting.directional > 0.0f)) return 0.0f;
+    float3 end = primary.origin + primary.direction * distance;
+    float wet = wetLength(primary.origin, end, distance, medium.boundaryY);
+    if (wet <= 0.0f) return 0.0f;
+    float start = primary.origin.y < medium.boundaryY ? 0.0f : distance - wet;
+    constexpr uint steps = 6;
+    float step = wet / float(steps);
+    float3 extinction = medium.absorption + medium.scattering;
+    float3 opticalDepth = extinction * step;
+    float3 intervalT = exp(-opticalDepth);
+    // Integrate camera transmittance over each interval, with a series near zero.
+    float3 intervalWeight = select((1.0f - intervalT) / extinction, step * (1.0f - opticalDepth * 0.5f),
+                                   opticalDepth < 0.001f);
+    float3 sum = 0.0f, viewT = 1.0f;
+    intersector<triangle_data, instancing> visibility;
+    visibility.assume_geometry_type(geometry_type::triangle);
+    visibility.accept_any_intersection(true);
+    for (uint i = 0; i < steps; ++i) {
+        ray light;
+        light.origin = primary.origin + primary.direction * (start + (float(i) + 0.5f) * step);
+        light.direction = lighting.direction;
+        light.min_distance = 0.0f;
+        light.max_distance = secondaryRange;
+        if (visibility.intersect(light, scene, 0xff).type == intersection_type::none)
+            sum += viewT * distantTransmittance(light.origin, light.direction, medium);
+        viewT *= intervalT;
+    }
+    // The fourth channel records directional visibility queries for diagnostics.
+    return float4(sum * intervalWeight * (medium.scattering / (4.0f * M_PI_F)) * lighting.directional, float(steps));
+}
 
 kernel void path_trace_v3(
     instance_acceleration_structure scene [[buffer(0)]],
@@ -503,6 +787,8 @@ kernel void path_trace_v3(
     device DeformingHit *deformingHits [[buffer(13), function_constant(hasDeformationHistory)]],
     constant SkyField &sky [[buffer(14)]],
     constant Atmosphere &atmosphere [[buffer(15)]],
+    constant Medium *medium [[buffer(16), function_constant(readsMedium)]],
+    constant SurfaceWaves *waves [[buffer(17), function_constant(usesSurfaceWaves)]],
     texture2d<float, access::write> attributes [[texture(0)]],
     texture2d<uint, access::write> tags [[texture(1)]],
     texture2d<float, access::write> diagnostics [[texture(2)]],
@@ -511,18 +797,20 @@ kernel void path_trace_v3(
     texture2d<uint, access::write> materialSlots [[texture(5)]],
     texture2d<uint, access::write> historyGuide [[texture(6), function_constant(reflectionHistory)]],
     texture2d<float, access::write> spotlightIrradiance [[texture(7)]],
+    texture2d<float, access::write> volume [[texture(8), function_constant(usesScattering)]],
     uint2 p [[thread_position_in_grid]]) {
     if (p.x >= attributes.get_width() || p.y >= attributes.get_height()) return;
 
-    ray primary;
-    cameraCellRay(p, cam, primary.origin, primary.direction);
-    float forward = dot(primary.direction, cam.forwardAndFar.xyz);
-    primary.min_distance = cam.positionAndNear.w / forward;
-    primary.max_distance = cam.forwardAndFar.w / forward;
+    float forward;
+    ray primary = makePrimaryRay(p, cam, forward);
 
-    Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots};
+    Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots, readsMedium ? medium : nullptr};
     DeformingHit correspondence;
     Hit hit = surface(primary, scene, meshes, lighting.direction, &correspondence);
+    if (usesScattering) {
+        float distance = hit.distance > 0.0f ? hit.distance : min(primary.max_distance, medium->distantLightDistance);
+        volume.write(primaryInScatter(primary, distance, lighting, *medium, scene), p);
+    }
     uint occluder = 0, occluder2 = 0, reflectionObject = 0;
     bool shadowRay = false, reflectionShadow = false;
     uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
@@ -534,8 +822,11 @@ kernel void path_trace_v3(
         if (hasDeformationHistory && instances[hit.slot].offsets.x == deformingVertexBase)
             deformingHits[cell] = correspondence;
         float3 pigment = meshes.materials[hit.material].pigment;
+        FocusedLight focused = {};
+        if (usesSurfaceWaves)
+            focused = focusDirectional(hit, primary, lighting, *waves, scene, meshes, occluder, primaryShadows);
         float3 directSurface = pathDirect(hit, primary, lighting, sky, scene, meshes, occluder, occluder2,
-                                          primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance);
+                                          primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance, false, focused);
         float3 emitted = hitEmission(hit, primary, lighting, meshes);
         float hazeDensity = atmosphere.hazeColorAndDensity.w;
         float hazeMax = atmosphere.hazeMaxAndEmissionKeep.x;
@@ -574,6 +865,12 @@ kernel void path_trace_v3(
             frame = {packed_float3(sun), packBlocker(occluder, occluder2),
                      float4(indirect, (secondMoment / float(count)) * momentScale),
                      float4(hit.geometricNormal, hit.distance * forward)};
+        }
+        if (usesMedium && !usesTemporal) {
+            float3 t = waterTransmittance(primary.origin, primary.origin + primary.direction * hit.distance,
+                                          hit.distance, *medium);
+            sun *= t;
+            indirect *= t;
         }
         value = resolveInput(sun + indirect, pigment);
         indirectLight = float4(indirect, 0.0f);
@@ -632,7 +929,7 @@ kernel void path_trace_v3(
 enum TemporalEvent : uint {
     accepted = 0, reset = 1, cameraCut = 2, globalLight = 3, offscreen = 4,
     identityChanged = 5, depthChanged = 6, normalChanged = 7, directChanged = 8,
-    shadowChanged = 9, noSurface = 11
+    shadowChanged = 9, noSurface = 11, dielectricHit = 12
 };
 
 struct TemporalMotion {
@@ -729,6 +1026,17 @@ static bool previousDeformedSurface(DeformingHit hit, Geometry instance, Tempora
     return isfinite(shadingAgreement) && shadingAgreement >= 0.94f;
 }
 
+constant bool tracksGlyphMotion [[function_constant(14)]];
+
+static float glyphMarginFromClip(uint2 p, uint2 size, float4 clip, float nearDistance) {
+    if (clip.z < nearDistance) return 0.0f;
+    float2 clipXY = clip.xy / clip.w;
+    float2 priorCell = (clipXY * float2(0.5f, -0.5f) + 0.5f) * float2(size);
+    if (any(priorCell < 0.0f) || any(priorCell >= float2(size))) return 0.0f;
+    float movement = distance(priorCell, float2(p) + 0.5f);
+    return 0.18f * (1.0f - saturate((movement - 0.25f) / 0.75f));
+}
+
 kernel void path_temporal_v2(
     const device TemporalFrame *frames [[buffer(0)]],
     const device TemporalHistory *previous [[buffer(1)]],
@@ -744,6 +1052,8 @@ kernel void path_temporal_v2(
     const device Vertex *currentVertices [[buffer(11), function_constant(hasDeformationHistory)]],
     const device uint *indices [[buffer(12), function_constant(hasDeformationHistory)]],
     constant float4 &priorEye [[buffer(13), function_constant(hasDeformationHistory)]],
+    device float *glyphMotionMargins [[buffer(14), function_constant(tracksGlyphMotion)]],
+    constant Medium *medium [[buffer(15), function_constant(usesMedium)]],
     texture2d<float, access::write> attributes [[texture(0)]],
     texture2d<float, access::write> scatter [[texture(1)]],
     texture2d<uint, access::read> tags [[texture(2)]],
@@ -758,6 +1068,7 @@ kernel void path_temporal_v2(
     uint cell = p.x + p.y * size.x;
     TemporalFrame frame = frames[cell];
     if (frame.surface.w <= 0.0f) {
+        if (tracksGlyphMotion) glyphMotionMargins[cell] = 0.0f;
         next[cell] = {};
         attributes.write(float4(0.0f), p);
         if (!is_null_texture(scatter)) scatter.write(float4(0.0f), p);
@@ -777,7 +1088,9 @@ kernel void path_temporal_v2(
     bool deforming = hasDeformationHistory && instance.offsets.x == deformingVertexBase;
     uint primitive = deforming ? deformingHits[cell].primitive : 0xffffffffu;
     TemporalHistory prior = {};
+    float glyphMargin = 0.0f;
     uint reason = control.x;
+    if (usesDielectrics && materials[material].indexOfRefraction > 0.0f) reason = dielectricHit;
     if (reason == accepted) {
         TemporalMotion transform = motion[slot];
         if (transform.priorPoint[3].w == 0.0f) reason = identityChanged;
@@ -785,8 +1098,15 @@ kernel void path_temporal_v2(
             float3 point, normal;
             if (previousDeformedSurface(deformingHits[cell], instance, transform, priorVertices, currentVertices,
                                         indices, frame.surface.xyz, priorEye, point, normal)) {
-                reason = nearestHistory(previous, priorView * float4(point, 1.0f), normal,
-                                        identity, primitive, size, camera, prior);
+                float4 clip = priorView * float4(point, 1.0f);
+                reason = nearestHistory(previous, clip, normal, identity, primitive, size, camera, prior);
+                if (tracksGlyphMotion && reason == accepted) {
+                    // Glyph history stays at this cell even when radiance found
+                    // its match in a neighboring cell.
+                    const device TemporalHistory &sameCell = previous[cell];
+                    if (sameCell.moments.x > 0.0f && all(sameCell.identity == identity) && sameCell.primitive == primitive)
+                        glyphMargin = glyphMarginFromClip(p, size, clip, camera.positionAndNear.w);
+                }
             } else reason = normalChanged;
         } else {
             float3 point = surfacePoint(p, frame.surface.w, camera);
@@ -795,6 +1115,7 @@ kernel void path_temporal_v2(
                                     identity, primitive, size, camera, prior);
         }
     }
+    if (tracksGlyphMotion) glyphMotionMargins[cell] = glyphMargin;
     float n = float(control.y);
     float alpha = 1.0f;
     if (reason == accepted) {
@@ -824,12 +1145,23 @@ kernel void path_temporal_v2(
 
     float3 output = freshOnly ? frame.stochasticAndMoment.rgb : radiance;
     float3 total = float3(frame.direct) + output;
+    float3 fresh = float3(frame.direct) + frame.stochasticAndMoment.rgb;
+    if (usesMedium) {
+        // Store surface radiance in history and attenuate along the current camera ray.
+        float forward;
+        ray primary = makePrimaryRay(p, camera, forward);
+        float d = frame.surface.w / forward;
+        float3 t = waterTransmittance(primary.origin, primary.origin + primary.direction * d, d, *medium);
+        total *= t;
+        output *= t;
+        fresh *= t;
+    }
     attributes.write(resolveInput(total, materials[material].pigment), p);
     if (!is_null_texture(scatter)) scatter.write(float4(output, 0.0f), p);
     if (temporalDiagnostics) {
         float luma = dot(radiance, temporalLuma);
         float variance = q < 1.0f ? max(0.0f, secondMoment - luma * luma) / max(1e-5f, 1.0f - q) : 0.0f;
-        freshRadiance.write(float4(float3(frame.direct) + frame.stochasticAndMoment.rgb, 1.0f), p);
+        freshRadiance.write(float4(fresh, 1.0f), p);
         temporalRadiance.write(float4(total, 1.0f), p);
         stats.write(float4(age, 1.0f / q, variance, freshOnly ? 0.0f : beta), p);
         uint outcome = beta == 0.0f ? 2u : (reason == accepted ? 0u : 1u);
@@ -846,12 +1178,7 @@ static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
                          constant CameraRay &camera, constant float4x4 &priorView) {
     float3 hit = surfacePoint(p, depth, camera);
     float4 clip = priorView * float4(hit + priorOffset, 1.0f);
-    if (clip.z < camera.positionAndNear.w) return 0.0f;
-    float2 clipXY = clip.xy / clip.w;
-    float2 priorCell = (clipXY * float2(0.5f, -0.5f) + 0.5f) * float2(size);
-    if (any(priorCell < 0.0f) || any(priorCell >= float2(size))) return 0.0f;
-    float movement = distance(priorCell, float2(p) + 0.5f);
-    return 0.18f * (1.0f - saturate((movement - 0.25f) / 0.75f));
+    return glyphMarginFromClip(p, size, clip, camera.positionAndNear.w);
 }
 
 struct GlyphHistory {
@@ -862,6 +1189,22 @@ struct GlyphHistory {
     float directLuma;
 };
 static_assert(sizeof(GlyphHistory) == 48, "Match the host glyph history stride");
+
+static float3 compressTone(float3 color, float compression) {
+    float peak = max(color.r, max(color.g, color.b));
+    return color / (1.0f + compression * (1.0f + peak));
+}
+
+// One scalar gain preserves chromaticity and leaves headroom without a hard highlight plateau.
+static float3 mapOutput(float3 color, float compression, uint transform) {
+    if (transform == 1u) return color / (1.0f + max(color.r, max(color.g, color.b)));
+    return compressTone(color, compression);
+}
+
+struct ResolvePresentation { uint linearLight; float exposure; uint outputTransform; };
+static_assert(sizeof(ResolvePresentation) == 12 && __builtin_offsetof(ResolvePresentation, exposure) == 4
+    && __builtin_offsetof(ResolvePresentation, outputTransform) == 8,
+    "Match the Swift trace resolve uniforms");
 
 kernel void path_resolve_v3(
     texture2d<float, access::write> cells [[texture(0)]],
@@ -874,6 +1217,7 @@ kernel void path_resolve_v3(
     texture2d<uint, access::read> materialSlots [[texture(7)]],
     texture2d<float, access::read> raw [[texture(8)]],
     texture2d<uint, access::read> historyGuide [[texture(9), function_constant(reflectionHistory)]],
+    texture2d<float, access::read> volume [[texture(10), function_constant(usesScattering)]],
     device GlyphHistory *history [[buffer(0), function_constant(stabilize)]],
     constant uint &hasHistory [[buffer(1), function_constant(stabilize)]],
     const device Material *materials [[buffer(2)]],
@@ -883,6 +1227,8 @@ kernel void path_resolve_v3(
     constant Lighting &lighting [[buffer(6)]],
     const device Geometry *instances [[buffer(7), function_constant(stabilize)]],
     constant SkyField &presentationSky [[buffer(8)]],
+    constant ResolvePresentation &presentation [[buffer(9)]],
+    const device float *glyphMotionMargins [[buffer(10), function_constant(tracksGlyphMotion)]],
     uint2 p [[thread_position_in_grid]]) {
     uint2 size = uint2(cells.get_width(), cells.get_height());
     if (any(p >= size)) return;
@@ -890,6 +1236,8 @@ kernel void path_resolve_v3(
     uint tag = tags.read(p).x;
     uint cellIndex = p.x + size.x * p.y;
     Cell cell = {' ', float3(0.0f)};
+    constexpr char ramp[] = ".:-=+*#%@";
+    float3 inScatter = usesScattering ? presentation.exposure * volume.read(p).rgb : float3(0.0f);
     if (!tag) {
         if (filterIndirect) attributes.write(float4(0.0f), p);
         if (stabilize) history[cellIndex] = {};
@@ -897,10 +1245,18 @@ kernel void path_resolve_v3(
             float3 origin, dir;
             cameraCellRay(p, camera, origin, dir);
             cell = resolveSkyCell(origin, dir, presentationSky);
+            // Procedural sky glyphs match the raster resolve's zero bloom.
+            writeGlyph(cell, p, cells);
+            glow.write(float4(0.0f), p);
+            return;
         }
-        // Sky cells currently emit zero bloom to match raster resolve; glow remains writable per cell.
-        writeGlyph(cell, p, cells);
-        glow.write(float4(0.0f), p);
+        if (usesScattering && any(inScatter >= 1.0f / 255.0f)) {
+            cell.color = mapOutput(inScatter, lighting.toneCompression, presentation.outputTransform);
+            // A perceptual ramp gives the low-luminance range enough glyph levels.
+            float level = sqrt(saturate(dot(cell.color, temporalLuma)));
+            cell.glyph = uchar(ramp[uint(level * 8.0f)]);
+        }
+        storeCell(cell, p, cells, glow);
         return;
     }
 
@@ -965,12 +1321,13 @@ kernel void path_resolve_v3(
         result = raw.read(p);
         cell.color = result.rgb * result.w;
     }
-    if (lighting.toneCompression > 0.0f) {
-        float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
-        cell.color /= 1.0f + lighting.toneCompression * (1.0f + peak);
+    float3 surfaceColor = presentation.exposure * cell.color;
+    if (lighting.toneCompression > 0.0f || presentation.exposure != 1.0f || presentation.outputTransform != 0u) {
+        cell.color = mapOutput(surfaceColor, lighting.toneCompression, presentation.outputTransform);
         result = resolveInput(cell.color, material.pigment);
     }
-    float level = result.w * 8.0f;
+    // Keep glyph thresholds in perceptual steps when presenting linear radiance.
+    float level = (presentation.linearLight ? encodeSRGB(result.w) : result.w) * 8.0f;
     if (material.highlightGlyph) {
         // Keep a sparse ramp at low radiance and allocate its higher glyphs to highlights.
         float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
@@ -988,9 +1345,11 @@ kernel void path_resolve_v3(
             if (sameLighting && prior.identity.x == tag && prior.identity.y == blocker && prior.identity.w == (guide & 0xffff) && all(prior.objectID == objectID)
                 && abs(prior.surface.w - surface.w) < 0.12f && dot(prior.surface.xyz, surface.xyz) > 0.985f) {
                 float last = float(prior.identity.z);
-                float margin = adaptStabilization
-                    ? glyphMargin(p, size, surface.w, priorOffsets[guide >> 16].xyz, camera, priorView)
-                    : 0.18f;
+                float margin = 0.18f;
+                if (tracksGlyphMotion && instances[guide >> 16].offsets.x == deformingVertexBase)
+                    margin = glyphMotionMargins[cellIndex];
+                else if (adaptStabilization)
+                    margin = glyphMargin(p, size, surface.w, priorOffsets[guide >> 16].xyz, camera, priorView);
                 if (margin > 0.0f && level >= last - margin && level < last + (1.0f + margin)) {
                     glyph = prior.identity.z;
                 }
@@ -998,8 +1357,8 @@ kernel void path_resolve_v3(
         }
         history[cellIndex] = {surface, uint4(tag, blocker, glyph, guide & 0xffff), objectID, reflection, directLuma};
     }
-    constexpr char ramp[] = ".:-=+*#%@";
     cell.glyph = material.glyph ? uchar(material.glyph) : uchar(ramp[glyph]);
+    if (usesScattering) cell.color = mapOutput(surfaceColor + inScatter, lighting.toneCompression, presentation.outputTransform);
     if (lighting.bloomThreshold > 0.0f) {
         writeGlyph(cell, p, cells);
         float peak = max(cell.color.r, max(cell.color.g, cell.color.b));

@@ -133,7 +133,7 @@ struct NativeHostTests {
         }
         try Settings.configure(.custom(directory.appendingPathComponent("settings.plist")))
         try #require(AsciineView.configureHostLifecycle(.standalone))
-        Settings.apply(["scene": "ocean-drive", "backend": "cpu", "frameLimit": 30])
+        Settings.apply(["scene": "ocean-drive", "backend": "cpu", "frameLimit": 30, "timeOfDay": "14:00"])
         let rect = NSRect(x: 0, y: 0, width: 480, height: 300)
         let view = try #require(AsciineView(frame: rect, isPreview: false))
         let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
@@ -151,15 +151,15 @@ struct NativeHostTests {
         }
 
         view.applyOceanDiagnostics([
-            "oceanTime": "14:00", "weatherSpeed": 100, "paused": true, "renderTechnique": "raster",
+            "weatherSpeed": 100, "paused": true, "renderTechnique": "raster",
         ])
         let ocean = try #require(try draw() as? OceanDriveScene)
         #expect(ocean.civilSeconds == 14 * 3600 && ocean.time > 0)
         #expect(ocean.weather.rates.atmosphereScale == 100)
         #expect(view.renderedBackend == "cpu")
-        view.applyOceanDiagnostics(["oceanTime": "14:00", "weatherSpeed": 1e22])
+        view.applyOceanDiagnostics(["weatherSpeed": 1e22])
         #expect(ocean.weather.rates.atmosphereScale == 1)
-        view.applyOceanDiagnostics(["oceanTime": "14:00", "weatherSpeed": 20])
+        view.applyOceanDiagnostics(["weatherSpeed": 20])
         #expect(ocean.weather.rates.atmosphereScale == 20)
 
         let beforePause = ocean.time
@@ -172,6 +172,10 @@ struct NativeHostTests {
         view.restartSimulation()
         let aquarium = try #require(try draw() as? ReefScene)
         let pausedAquariumTime = aquarium.time
+        #expect(aquarium.environment.seconds == 14 * 3600)
+        view.applyTimeOfDayDiagnostics(["timeOfDay": "18:30", "freezeCivilTime": true])
+        #expect(aquarium.environment.seconds == 18 * 3600 + 30 * 60)
+        #expect(view.timeOfDayDiagnosticSummary()?.contains("18:30") == true)
         view.applyOceanDiagnostics(nil)
         #expect(try draw() === aquarium)
         #expect(aquarium.time == pausedAquariumTime)
@@ -179,7 +183,9 @@ struct NativeHostTests {
 
         Settings.apply(["scene": "ocean-drive"])
         view.restartSimulation()
-        #expect(try draw().time == 0)
+        let pausedOcean = try #require(try draw() as? OceanDriveScene)
+        #expect(pausedOcean.time == 0 && pausedOcean.civilTimeFrozen)
+        #expect(pausedOcean.civilSeconds == 18 * 3600 + 30 * 60)
         view.applyDevelopmentPlayback(["simulationSpeed": 4])
         view.restartSimulation()
         let fast = try draw()
@@ -190,6 +196,9 @@ struct NativeHostTests {
         Settings.apply(["scene": "aquarium"])
         view.restartSimulation()
         let fastAquarium = try #require(try draw() as? ReefScene)
+        #expect(fastAquarium.environment.seconds == 18 * 3600 + 30 * 60)
+        view.applyTimeOfDayDiagnostics(nil)
+        #expect(fastAquarium.environment.seconds == 14 * 3600)
         let initialized = Mirror(reflecting: fastAquarium).children.first { $0.label == "startedLive" }
         #expect(initialized?.value as? Bool == true)
 
@@ -201,6 +210,20 @@ struct NativeHostTests {
         #expect(abs(Double(spheres.time) - view.animationTimeInterval) < 1e-5)
         #expect(view.renderedBackend == "cpu")
         #expect(view.renderedTechnique == "rasterization")
+        #expect(view.timeOfDayDiagnosticSummary() == nil)
+        #expect(Settings.values.timeOfDay == .fixed(14 * 3600))
+
+        view.applyDevelopmentPlayback(["paused": true])
+        for scene in ["aquarium", "ocean-drive"] {
+            Settings.apply(["scene": scene, "timeOfDay": "cycle"])
+            view.restartSimulation()
+            _ = try draw()
+            let saved = try #require(view.timeOfDayDiagnosticSummary())
+            view.applyTimeOfDayDiagnostics(["timeOfDay": "18:30", "freezeCivilTime": true])
+            #expect(view.timeOfDayDiagnosticSummary()?.contains("18:30") == true)
+            view.applyTimeOfDayDiagnostics(nil)
+            #expect(view.timeOfDayDiagnosticSummary() == saved)
+        }
     }
 
 }

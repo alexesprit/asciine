@@ -16,7 +16,7 @@ if CommandLine.arguments.dropFirst().first == "--help" || CommandLine.arguments.
         Usage:
           asciine-render [--scene aquarium|spheres|ocean-drive] [--backend cpu|gpu] [--technique rasterization|path-tracing]
                          [--size WxH] [--scale N] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)]
-                         [--times T1,T2,...] [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic]
+                         [--times T1,T2,...] [--seed N] [--time-of-day local|cycle|HH:MM] [--rain-mode off|on|dynamic]
                          [--out FILE.png] [--text] [--no-hud] [--debug] [--compare] [--video START,DURATION,FPS]
           asciine-render raytrace --help
           asciine-render temporal --help
@@ -104,7 +104,7 @@ var backend = RenderBackend.cpu
 var technique = RenderTechnique.rasterization
 var glyphStyle = GlyphStyle.classic
 var rainMode: RainMode?
-var oceanTime: OceanDriveClock?
+var timeOfDay: SceneClock?
 var weatherPreset: WeatherPreset?
 var weatherSpeed: Float?
 var cloudCoverageOverride: Float?
@@ -153,13 +153,12 @@ while !args.isEmpty {
             exit(2)
         }
         rainMode = mode
-    case "--ocean-time":
-        guard let clock = OceanDriveClock(argument: value()), clock != .local else {
-            FileHandle.standardError.write(
-                Data("Expected --ocean-time HH:MM or cycle for deterministic capture.\n".utf8))
+    case "--time-of-day":
+        guard let clock = SceneClock(argument: value()) else {
+            FileHandle.standardError.write(Data("Expected --time-of-day local|cycle|HH:MM.\n".utf8))
             exit(2)
         }
-        oceanTime = clock
+        timeOfDay = clock
     case "--weather-preset":
         guard let preset = WeatherPreset(rawValue: value()) else {
             FileHandle.standardError.write(
@@ -234,11 +233,16 @@ while !args.isEmpty {
 }
 
 let hasOceanEnvOptions =
-    rainMode != nil || oceanTime != nil || weatherPreset != nil || weatherSpeed != nil
+    rainMode != nil || weatherPreset != nil || weatherSpeed != nil
     || cloudCoverageOverride != nil || cloudDensityOverride != nil || hazeOverride != nil
     || moonPhaseOverride != nil || moonAngleDegrees != nil
 if hasOceanEnvOptions && (choice != .oceanDrive || compare) {
-    FileHandle.standardError.write(Data("Weather and time options require an Ocean Drive capture.\n".utf8))
+    FileHandle.standardError.write(Data("Weather options require an Ocean Drive capture.\n".utf8))
+    exit(2)
+}
+
+if timeOfDay != nil && (!choice.supportsTimeOfDay || compare) {
+    FileHandle.standardError.write(Data("--time-of-day requires an Aquarium or Ocean Drive capture.\n".utf8))
     exit(2)
 }
 
@@ -303,7 +307,7 @@ if cloudCoverageOverride != nil || cloudDensityOverride != nil || hazeOverride !
     weatherOverride = override
 }
 let options = SceneOptions(
-    rain: rainMode ?? .off, clock: oceanTime ?? .fixed(0),
+    rain: rainMode ?? .off, clock: timeOfDay ?? .local,
     environment: ProcessInfo.processInfo.environment,
     weatherOverride: weatherOverride, weatherSpeed: weatherSpeed ?? 1)
 let scene = choice.make(

@@ -27,6 +27,7 @@ private struct ReefUniforms {
     // periphery:ignore
     var up: SIMD4<Float> = .zero
     var forward: SIMD4<Float> = .zero
+    var keyDirection, sideDirection, colorGain: SIMD4<Float>
 }
 
 struct GridDrawBuffers {
@@ -51,7 +52,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         let tag: UInt32 = UInt32(Mat.direct)
     }
 
-    private var uniforms = ReefUniforms()
+    private var uniforms = ReefUniforms(keyDirection: .zero, sideDirection: .zero, colorGain: .zero)
     var hudCounter: HUDCounter<MTLBuffer>? { (ReefScene.countLabel, statusCount) }
 
     func bindResolve(_ enc: MTLComputeCommandEncoder) {
@@ -77,9 +78,10 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         self.scene = scene
         surfacePipeline = try gridPipeline("reef_surface", device: device, library: library)
         detailPipeline = try gridPipeline("reef_detail", device: device, library: library)
-        guard MemoryLayout<ReefUniforms>.stride == 160,
+        guard MemoryLayout<ReefUniforms>.stride == 208,
             MemoryLayout<ReefUniforms>.offset(of: \.camera) == 16,
-            MemoryLayout<ReefUniforms>.offset(of: \.forward) == 144
+            MemoryLayout<ReefUniforms>.offset(of: \.forward) == 144,
+            MemoryLayout<ReefUniforms>.offset(of: \.colorGain) == 192
         else { throw SetupError.incompatibleUniformLayout }
         guard ReefGPUFrameGeometry.matchesShaderLayout, MemoryLayout<ClamStroke>.stride == 64,
             MemoryLayout<ClamStroke>.offset(of: \.a) == 0,
@@ -121,7 +123,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         }
 
         let uniformStart = cpuProfile != nil ? threadCPUTime() : 0
-        let cam = scene.cam, palette = scene.world.palette
+        let cam = scene.cam, palette = scene.world.palette, environment = scene.environment
         func vector(_ v: V3, _ w: Float = 0) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, w) }
         let strokes = clamStrokes.contents().bindMemory(to: ClamStroke.self, capacity: ReefClamShape.strokeCount)
         var stroke = 0
@@ -134,7 +136,9 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
             camera: vector(cam.pos, cam.focal), grid: SIMD4(cam.cx, cam.cy, cam.aspect, scene.world.time),
             sand: vector(palette.sand, scene.world.anemone.rx), light: vector(palette.light),
             anemone: vector(palette.anemone), anemoneTip: vector(palette.anemoneTip),
-            right: vector(cam.right), up: vector(cam.up), forward: vector(cam.fwd))
+            right: vector(cam.right), up: vector(cam.up), forward: vector(cam.fwd),
+            keyDirection: vector(environment.direction), sideDirection: vector(environment.sideDirection),
+            colorGain: vector(environment.rasterGain))
         if let cpuProfile { cpuProfile.preparation += threadCPUTime() - uniformStart }
         scenePreparationTime = measureGeometry ? CACurrentMediaTime() - start : 0
 

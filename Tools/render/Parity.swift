@@ -55,7 +55,7 @@ func compareBackends(device: MTLDevice) throws {
             cpu.layout(pixels: size, scale: 1, cellScale: cellScale)
             gpu.layout(pixels: size, scale: 1, cellScale: cellScale)
             let scenes = (0..<2).map { _ in
-                ReefScene(cols: cpu.cols, rows: cpu.rows, cellAspect: cpu.cellAspect, seed: seed)
+                ReefScene(cols: cpu.cols, rows: cpu.rows, cellAspect: cpu.cellAspect, seed: seed, clock: .fixed(43_200))
             }
             return Pair(
                 seed: seed, cpu: cpu, gpu: gpu, cpuScene: scenes[0], gpuScene: scenes[1],

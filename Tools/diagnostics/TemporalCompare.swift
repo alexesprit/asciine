@@ -22,11 +22,11 @@ package enum TemporalCompare {
         "fast": "--scene spheres --motion-stress fast",
         "combined": "--scene spheres --motion-stress combined",
         "cut": "--scene spheres --motion-stress cut",
-        "noon": "--scene ocean-drive --ocean-time 12:00 --require-assets",
-        "wet": "--scene ocean-drive --ocean-time 23:00 --rain-mode on --wetness 1 --require-assets",
-        "light-step": "--scene ocean-drive --ocean-time 23:00 --day-at 12 --require-assets",
+        "noon": "--scene ocean-drive --time-of-day 12:00 --require-assets",
+        "wet": "--scene ocean-drive --time-of-day 23:00 --rain-mode on --wetness 1 --require-assets",
+        "light-step": "--scene ocean-drive --time-of-day 23:00 --day-at 12 --require-assets",
         "wetting":
-            "--scene ocean-drive --ocean-time 23:00 --rain-mode off --rain-at 8 --sequence-step 0.5 --require-assets",
+            "--scene ocean-drive --time-of-day 23:00 --rain-mode off --rain-at 8 --sequence-step 0.5 --require-assets",
     ]
 
     package static let commonArguments = [
@@ -729,6 +729,10 @@ package enum TemporalCompare {
         guard !baselineAssets.isEmpty && baselineAssets == currentAssets else {
             throw DiagnosticError("Parity requires matching bundled Ocean Drive assets.")
         }
+        let helpFolder = options.output.appendingPathComponent("baseline-help")
+        try runSubprocess(folder: helpFolder, command: [baseline.path, "raytrace", "--help"])
+        let help = try String(contentsOf: helpFolder.appendingPathComponent("run.log"), encoding: .utf8)
+        let usesLegacyClock = !help.contains("--time-of-day") && help.contains("--ocean-time")
         let fields = ["tags.u32", "normal-depth.f32", "cells.rgba8", "attributes.f32", "raw-attributes.f32"]
         for fixture in options.fixtures ?? ["frozen", "noon", "wet"] {
             for denoise in ["off", "adaptive"] {
@@ -739,11 +743,14 @@ package enum TemporalCompare {
                         .appendingPathComponent(denoise)
                         .appendingPathComponent(String(spp))
                     for (name, binary) in binaries {
+                        var command = buildCommand(
+                            binary: binary, fixture: fixture, spp: spp, seed: 7, denoise: denoise)
+                        if name == "baseline", usesLegacyClock, let clock = command.firstIndex(of: "--time-of-day") {
+                            command[clock] = "--ocean-time"
+                        }
                         try captureSeries(
                             folder: base.appendingPathComponent(name),
-                            command: buildCommand(
-                                binary: binary, fixture: fixture, spp: spp, seed: 7, denoise: denoise),
-                            frames: 3)
+                            command: command, frames: 3)
                     }
                     for i in 0..<3 {
                         let frameDir = String(format: "grid-%04d", i)

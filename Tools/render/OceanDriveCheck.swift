@@ -18,7 +18,8 @@ func checkOceanDrive(device: MTLDevice) throws {
         let traffic = OceanDriveTraffic(
             seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 40 * OceanDriveTraffic.hz)
         return OceanDriveScene(
-            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, traffic: traffic)
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, traffic: traffic,
+            clock: .fixed(0))
     }
     for cellScale in [CellScale.normal, .denser] {
         renderer.layout(pixels: size, scale: 1, cellScale: cellScale)
@@ -45,7 +46,7 @@ func checkOceanDrive(device: MTLDevice) throws {
             try compareStreet(moving, renderer: renderer, target: target, queue: queue, requireVisibleVehicle: false)
         }
         let episodes = OceanDriveScene(
-            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(0))
         episodes.rainMode = .dynamic
         for seconds: Float in [5, 15, 28, 35, 55, 75, 80] {
             episodes.advance(seconds - episodes.time)

@@ -152,7 +152,7 @@ struct SnapshotInspectCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-ocean-drive to enable render CLI tests"))
 struct OceanCaptureCLITests {
-    @Test func deterministicCaptureDefaultsAndOptions() throws {
+    @Test func deterministicFixedTimeCapturesAndOptions() throws {
         let files = FileManager.default
         let dir = files.temporaryDirectory.appendingPathComponent("asciine-ocean-cap-\(UUID().uuidString)")
         try files.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -172,11 +172,11 @@ struct OceanCaptureCLITests {
             return try Data(contentsOf: frame)
         }
 
-        let midnight = try capture()
-        #expect(midnight == (try capture(["--ocean-time", "00:00", "--rain-mode", "off"])))
-        #expect(midnight != (try capture(["--ocean-time", "12:00"])))
-        #expect(midnight != (try capture(["--rain-mode", "on"])))
-        #expect(midnight != (try capture(traffic: false)))
+        let midnight = try capture(["--time-of-day", "00:00"])
+        #expect(midnight == (try capture(["--time-of-day", "00:00", "--rain-mode", "off"])))
+        #expect(midnight != (try capture(["--time-of-day", "12:00"])))
+        #expect(midnight != (try capture(["--time-of-day", "00:00", "--rain-mode", "on"])))
+        #expect(midnight != (try capture(["--time-of-day", "00:00"], traffic: false)))
 
         let undersized = try RenderCLIHelper.run(baseArgs + ["--size", "15x16"])
         #expect(undersized.status == 2)
@@ -293,6 +293,99 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func colorAuditReproducesClippingAndBoundsCandidateReplay() throws {
+        let malformed = try RenderCLIHelper.run(["raytrace", "color-audit", "aquarium"])
+        #expect(malformed.status != 0)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "asciine-color-audit-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let result = try RenderCLIHelper.run(["raytrace", "color-audit", folder.path])
+        try #require(result.status == 0, "\(result.stderr)")
+        let rows = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("measurements.json")))
+                as? [[String: Any]])
+        let bright = try #require(rows.first { $0["name"] as? String == "neutral-16.0-lines" })
+        let surfaces = try #require(bright["samples"] as? [[String: Any]])
+        let stored = try #require(surfaces[0]["stored_glyph_linear"] as? [Double])
+        #expect(stored[0] == 1 && stored[1] == 1)
+        let candidates = try #require(bright["replays"] as? [[String: Any]])
+        let bounded = try #require(candidates.first { $0["mode"] as? String == "bounded-peak" })
+        let candidateSamples = try #require(bounded["samples"] as? [[String: Any]])
+        let mapped = try #require(candidateSamples[0]["mapped_linear"] as? [Double])
+        #expect(mapped[0] < 1 && mapped[0] > 0.9)
+        #expect(abs(mapped[1] / mapped[0] - 0.25) < 0.005)
+        let integratedFolder = folder.appendingPathComponent("integrated")
+        let integratedResult = try RenderCLIHelper.run([
+            "raytrace", "color-audit", integratedFolder.path, "--output-transform", "bounded-peak",
+        ])
+        try #require(integratedResult.status == 0, "\(integratedResult.stderr)")
+        let integratedRows = try #require(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: integratedFolder.appendingPathComponent("measurements.json")))
+                as? [[String: Any]])
+        let integratedBright = try #require(integratedRows.first { $0["name"] as? String == "neutral-16.0-lines" })
+        let integratedSamples = try #require(integratedBright["samples"] as? [[String: Any]])
+        let integratedRGB = try #require(integratedSamples[0]["stored_glyph_linear"] as? [Double])
+        #expect(integratedRGB == mapped)
+        let legacyRaw = try #require(surfaces[0]["raw_surface"] as? [Double])
+        #expect(integratedSamples[0]["raw_surface"] as? [Double] == legacyRaw)
+    }
+
+    @Test func rejectsOutputTransformsOutsideTransportResolve() throws {
+        for mode in ["cpu", "raster", "rt1", "rt2", "rt3"] {
+            let result = try RenderCLIHelper.run([
+                "raytrace", "--scene", "aquarium", "--mode", mode,
+                "--output-transform", "bounded-peak",
+            ])
+            #expect(result.status != 0 && result.stderr.contains("--output-transform requires RT4"))
+        }
+    }
+
+    @Test func rejectsInvalidAquariumProbeInputs() throws {
+        for payload in ["[]", "{\"unknown\":1}", "{\"scattering\":-1}", "{\"exposure\":0}"] {
+            let result = try RenderCLIHelper.run([
+                "raytrace", "--scene", "aquarium", "--mode", "rt4", "--aquarium-inspection", payload,
+            ])
+            #expect(result.status != 0)
+        }
+        let result = try RenderCLIHelper.run([
+            "raytrace", "--scene", "spheres", "--mode", "rt4", "--aquarium-inspection", "{}",
+        ])
+        #expect(result.status != 0)
+        #expect(result.stderr.contains("requires Aquarium RT4"))
+    }
+
+    @Test func aquariumProducesTraceCoverageAndAnimatedFish() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-reef-trace-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        let sequence = try capture(
+            root, "reef",
+            [
+                "--scene", "aquarium", "--mode", "rt4", "--samples", "4", "--temporal", "bounded", "--time", "7.25",
+                "--sequence", "8",
+            ],
+            freeze: false)
+        func frame(_ number: Int) throws -> TemporalCapture {
+            try TemporalCapture(folder: URL(fileURLWithPath: sequence.path + String(format: "-%04d", number)))
+        }
+        let first = try frame(0).u32Plane("tags.u32")
+        let lastFrame = try frame(7)
+        let last = try lastFrame.u32Plane("tags.u32")
+        let owners = Set(first.map { $0 >> 8 })
+        #expect(Set<UInt32>([1, 4, 5, 6, 7, 8, 9]).isSubset(of: owners))
+        #expect(owners.contains { (20..<100).contains($0) })
+        #expect(owners.contains { $0 >= 100 })
+        #expect(zip(first, last).contains { before, after in before >> 8 == 1 && after >> 8 != 1 })
+        let events = try lastFrame.events()
+        #expect(
+            zip(last, events).contains { tag, event in
+                tag >> 8 == 1 && event == TemporalEvent(reason: 0, outcome: .accepted)
+            })
+    }
+
     @Test func deterministicSpheresAndOceanDriveCaptures() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-rt-cap-\(UUID().uuidString)")
@@ -301,11 +394,16 @@ struct RaytraceCaptureCLITests {
 
         let s1 = try capture(root, "spheres-1", ["--mode", "rt4", "--samples", "4"])
         let s2 = try capture(root, "spheres-2", ["--mode", "rt4", "--samples", "4"])
+        let sLegacy = try capture(
+            root, "spheres-legacy", ["--mode", "rt4", "--samples", "4", "--output-transform", "legacy"])
         let s3 = try capture(root, "spheres-3", ["--mode", "rt4", "--samples", "4", "--seed", "8"])
         for file in ["tags.u32", "raw-attributes.f32", "cells.rgba8"] {
             #expect(
                 try Data(contentsOf: s1.appendingPathComponent(file))
                     == Data(contentsOf: s2.appendingPathComponent(file)))
+            #expect(
+                try Data(contentsOf: s1.appendingPathComponent(file))
+                    == Data(contentsOf: sLegacy.appendingPathComponent(file)))
         }
         #expect(
             try Data(contentsOf: s1.appendingPathComponent("raw-attributes.f32"))
@@ -425,7 +523,7 @@ struct RaytraceCaptureCLITests {
             }
         #expect(palmEvents.contains(TemporalEvent(reason: 0, outcome: .accepted)))
 
-        let commonOcean = ["--scene", "ocean-drive", "--require-assets", "--ocean-time", "12:00", "--time", "7.25"]
+        let commonOcean = ["--scene", "ocean-drive", "--require-assets", "--time-of-day", "12:00", "--time", "7.25"]
         let raster = try capture(root, "raster", commonOcean + ["--mode", "raster"])
         let traced = try capture(root, "traced", commonOcean + ["--mode", "rt1"])
         let palms = try capture(root, "cpu-palms", commonOcean + ["--mode", "rt1", "--cpu-palms"])
@@ -441,7 +539,7 @@ struct RaytraceCaptureCLITests {
             "lighting-step",
             [
                 "--scene", "ocean-drive", "--mode", "rt4", "--samples", "4",
-                "--ocean-time", "00:00", "--day-at", "2", "--temporal", "bounded", "--sequence", "3",
+                "--time-of-day", "00:00", "--day-at", "2", "--temporal", "bounded", "--sequence", "3",
             ])
         let beforeStep = try TemporalCapture(folder: URL(fileURLWithPath: step.path + "-0001")).events()
         let afterStep = try TemporalCapture(folder: URL(fileURLWithPath: step.path + "-0002")).events()
@@ -457,6 +555,12 @@ struct RaytraceCaptureCLITests {
             "--time", "1.17", "--samples", "4",
         ]
         let dryOverlay = try capture(root, "hidden-rain", rainCommon)
+        let legacyOverlay = try capture(root, "legacy-rain", rainCommon + ["--output-transform", "legacy"])
+        for file in ["tags.u32", "raw-attributes.f32", "cells.rgba8"] {
+            #expect(
+                try Data(contentsOf: dryOverlay.appendingPathComponent(file))
+                    == Data(contentsOf: legacyOverlay.appendingPathComponent(file)))
+        }
         let wetOverlay = try capture(root, "visible-rain", rainCommon + ["--visible-rain"])
         let styledOverlay = try capture(
             root, "styled-rain", rainCommon + ["--visible-rain", "--glyph-style", "blocks"])
@@ -521,7 +625,7 @@ struct RaytraceCaptureCLITests {
         }
         let common = [
             "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-close",
-            "--ocean-time", "00:00", "--time", "8.6", "--wetness", "0",
+            "--time-of-day", "00:00", "--time", "8.6", "--wetness", "0",
             "--denoise", "off", "--samples", "64", "--accumulate", "256",
         ]
         let off = try capture(root, "lamp-off", common)
@@ -567,7 +671,7 @@ struct RaytraceCaptureCLITests {
     private func checkProductionLighting(in root: URL) throws {
         let common = [
             "--scene", "ocean-drive", "--mode", "rt4", "--production-lighting",
-            "--ocean-time", "00:00", "--seed", "7", "--samples", "4",
+            "--time-of-day", "00:00", "--seed", "7", "--samples", "4",
         ]
         let fixed = common + ["--time", "7.25"]
         let baseline = try capture(root, "production-lighting", fixed)
@@ -629,6 +733,11 @@ struct RaytraceCaptureCLITests {
                 "--out", root.appendingPathComponent(name + ".png").path,
                 "--diagnostics", diagnostics.path,
             ] + options
+        if !options.contains("--time-of-day"), let scene = options.firstIndex(of: "--scene").map({ options[$0 + 1] }),
+            ["aquarium", "ocean-drive"].contains(scene)
+        {
+            args += ["--time-of-day", scene == "aquarium" ? "12:00" : "00:00"]
+        }
         let result = try RenderCLIHelper.run(args)
         try #require(result.status == 0, "\(result.stderr)")
         return diagnostics

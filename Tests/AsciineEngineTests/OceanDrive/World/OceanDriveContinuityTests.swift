@@ -28,7 +28,7 @@ struct OceanDriveContinuityTests {
     @Test func cycleTrafficMatchesAcrossAdvanceSizes() {
         let batched = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
         let stepped = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
-        let midnight = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7)
+        let midnight = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .fixed(0))
         #expect(batched.traffic.cars == midnight.traffic.cars)
         batched.advance(125)
         for _ in 0..<125 { stepped.advance(1) }
@@ -43,7 +43,7 @@ struct OceanDriveContinuityTests {
         let morning = calendar.startOfDay(for: day)
         let noon = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day))
         var date = morning
-        let street = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 17, now: { date })
+        let street = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 17, clock: .fixed(0), now: { date })
         street.configure(SceneOptions(rain: .on, clock: .local))
         street.advance(8)
         let resized = try #require(street.reframed(cols: 110, rows: 96, cellAspect: 1.5) as? OceanDriveScene)
@@ -65,7 +65,7 @@ struct OceanDriveContinuityTests {
 
     @Test func configurationAndCPUDrawsPreserveAuthoritativeState() {
         func street() -> OceanDriveScene {
-            OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
+            OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
         }
         let drawn = street(), control = street()
         drawn.advance(15)
@@ -100,7 +100,7 @@ struct OceanDriveContinuityTests {
         #expect(resized.traffic.cars.isEmpty)
         let model = OceanDriveTraffic(seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 1800)
         let injected = OceanDriveScene(
-            cols: 48, rows: 24, cellAspect: 2, seed: 7, traffic: model, trafficEnabled: false)
+            cols: 48, rows: 24, cellAspect: 2, seed: 7, traffic: model, trafficEnabled: false, clock: .fixed(0))
         injected.advance(20)
         #expect(injected.traffic.tick == 1200)
         #expect(injected.traffic.cars != model.cars)

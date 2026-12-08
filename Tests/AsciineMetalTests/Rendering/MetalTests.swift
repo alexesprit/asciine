@@ -48,6 +48,92 @@ struct MetalTests {
         #expect(MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16)
     }
 
+    @Test func linearLightCompositesGlyphCoverageBeforeEncodingSRGB() throws {
+        let width = 4, height = 8
+        let presenter = try ASCIIPresenter(device: device, pixelFormat: .bgra8Unorm)
+        presenter.resizeAtlas(cw: width, ch: height)
+        let atlas = try #require(presenter.atlas)
+        let glyph = 32  // '@' in the atlas.
+        let row: [UInt8] = [0, 128, 255, 64]
+        let mask = Array(repeating: row, count: height).flatMap { $0 }
+        atlas.replace(
+            region: MTLRegionMake2D(glyph * width, 0, width, height), mipmapLevel: 0, withBytes: mask,
+            bytesPerRow: width)
+
+        func texture(_ format: MTLPixelFormat, width: Int, height: Int, usage: MTLTextureUsage) throws -> MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: format, width: width, height: height, mipmapped: false)
+            descriptor.usage = usage
+            return try #require(device.makeTexture(descriptor: descriptor))
+        }
+        let cells = try texture(.rgba8Unorm, width: 1, height: 1, usage: .shaderRead)
+        let glow = try texture(.rgba8Unorm, width: 1, height: 1, usage: .shaderRead)
+        let target = try texture(.bgra8Unorm, width: width, height: height, usage: .renderTarget)
+        let coverage = try texture(.r32Uint, width: 1, height: 1, usage: .shaderRead)
+        let queue = try #require(device.makeCommandQueue())
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+
+        func draw(_ style: ASCIICompositeStyle, glyphIndex: UInt8, halo: UInt8, tag: UInt32? = nil) throws -> [UInt8] {
+            let region = MTLRegionMake2D(0, 0, 1, 1)
+            cells.replace(region: region, mipmapLevel: 0, withBytes: [64, 64, 64, glyphIndex], bytesPerRow: 4)
+            glow.replace(region: region, mipmapLevel: 0, withBytes: [halo, halo, halo, 0], bytesPerRow: 4)
+            if var tag {
+                coverage.replace(region: region, mipmapLevel: 0, withBytes: &tag, bytesPerRow: 4)
+            }
+            let command = try #require(queue.makeCommandBuffer())
+            try #require(
+                presenter.encode(
+                    ASCIIGridTextures(cells: cells, glow: glow), style: style, coverage: tag == nil ? nil : coverage,
+                    origin: .zero, cellSize: SIMD2(width, height), targetSize: CGSize(width: width, height: height),
+                    command: command, pass: pass, timings: nil))
+            command.commit()
+            try complete(command)
+            return try #require(readOffscreen([target], queue: queue).first)
+        }
+
+        var style = ASCIICompositeStyle(top: .zero, bottom: .zero, glowStrength: 0.5, linearLight: true)
+        let classic = try draw(style, glyphIndex: UInt8(glyph), halo: 8)
+        for (x, alpha) in row.enumerated() {
+            let weight = Double(alpha) / 255
+            let linear = ((1 - weight) * 4 + weight * 64) / 255
+            let expected = Int(((1.055 * pow(linear, 1 / 2.4) - 0.055) * 255).rounded())
+            #expect(abs(Int(classic[x * 4]) - expected) <= 1)
+        }
+        #expect(presenter.selectGlyphStyle(.dots))
+        let explicit = try draw(style, glyphIndex: UInt8(glyph) | 128, halo: 8)
+        #expect(explicit == classic)
+
+        style = ASCIICompositeStyle(top: V3(0.13, 0.20, 0.27), bottom: V3(0.01, 0.04, 0.08), glowStrength: 0)
+        let background = try draw(style, glyphIndex: 0, halo: 0)
+        style.linearLight = true
+        let roundTrip = try draw(style, glyphIndex: 0, halo: 0)
+        #expect(zip(background, roundTrip).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+
+        style = ASCIICompositeStyle(
+            top: V3(repeating: 0.4), bottom: V3(repeating: 0.4), glowStrength: 0.5, linearLight: true)
+        let mixed = try draw(style, glyphIndex: UInt8(glyph) | 128, halo: 8, tag: 0)
+        style.additiveUncoveredGlyphs = true
+        #expect(try draw(style, glyphIndex: UInt8(glyph) | 128, halo: 8, tag: 1) == mixed)
+        #expect(try draw(style, glyphIndex: UInt8(glyph) | 128, halo: 8) == mixed)
+        let added = try draw(style, glyphIndex: UInt8(glyph) | 128, halo: 8, tag: 0)
+        for (x, alpha) in row.enumerated() {
+            let vx = (Double(x) + 0.5) / Double(width) - 0.5
+            let vy = 0.5 / Double(height) - 0.42
+            let backgroundSRGB = 0.4 * (1 - 0.55 * (vx * vx + vy * vy))
+            let backgroundLinear = pow((backgroundSRGB + 0.055) / 1.055, 2.4)
+            let weight = Double(alpha) / 255
+            let linear = backgroundLinear + (64.0 / 255) * weight + (4.0 / 255) * (1 - weight)
+            let expected = Int(((1.055 * pow(linear, 1 / 2.4) - 0.055) * 255).rounded())
+            #expect(abs(Int(added[x * 4]) - expected) <= 1)
+        }
+        #expect(presenter.selectGlyphStyle(.classic))
+        #expect(try draw(style, glyphIndex: UInt8(glyph), halo: 8, tag: 0) == added)
+
+    }
+
     @Test func nonzeroIndexRangeReadsAsymmetricConstantsAndKeepsNearerSurface() throws {
         let library = try ShaderLibrary.load(SpheresScene.shaders.libraryName, device: device)
         let frame = try IndexedSphereFixture(device: device, library: library)
@@ -259,7 +345,8 @@ extension MetalTests {
 
     @Test func reefGPUUpdatesFishPoseWithoutChangingWorldState() throws {
         let (renderer, target, queue) = try offscreen(width: 480, height: 320)
-        let scene = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        let scene = ReefScene(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(43_200))
         scene.advance(2)
         let position = scene.world.fish.pos
         let camera = scene.cam
@@ -297,7 +384,7 @@ extension MetalTests {
         func street(rain: RainMode) -> OceanDriveScene {
             let scene = OceanDriveScene(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                seed: 7, trafficEnabled: false)
+                seed: 7, trafficEnabled: false, clock: .fixed(0))
             scene.rainMode = rain
             scene.advance(4)
             scene.windIntensity = 0
@@ -369,7 +456,8 @@ extension MetalTests {
         #expect(renderer.gridTextures?.cells === grid.cells)
 
         renderer.layout(pixels: size, scale: 1, cellScale: .denser)
-        let reef = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
+        let reef = ReefScene(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(43_200))
         try complete(drawOffscreen(renderer, reef, into: target))
         let dense = try #require(renderer.gridTextures)
         #expect(dense.cells.width == grid.cells.width * 2 && dense.cells !== grid.cells)

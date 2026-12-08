@@ -123,6 +123,8 @@ extension ReefCPU {
                 }
             }
         }
+        let gain = scene.environment.rasterGain
+        for i in buf.color.indices { buf.color[i] *= gain }
         return n
     }
 

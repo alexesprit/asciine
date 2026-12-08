@@ -6,7 +6,7 @@ import Metal
 private let usage = """
     Usage:
       asciine config show [--env production|development | --settings PATH]
-      asciine config set [--env production|development | --settings PATH] [--scene aquarium|spheres|ocean-drive] [--ocean-time local|cycle|HH:MM] [--ocean-rain off|on|dynamic] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--glyph-style \(GlyphStyle.arguments)] [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
+      asciine config set [--env production|development | --settings PATH] [--scene aquarium|spheres|ocean-drive] [--time-of-day local|cycle|HH:MM] [--ocean-rain off|on|dynamic] [--backend cpu|gpu] [--technique rasterization|path-tracing] [--glyph-style \(GlyphStyle.arguments)] [--cell-scale 1|0.75|0.5|0.25] [--fps FPS|unlimited] [--hud on|off] [--display-mode independent|shared]
         Legacy alias: --density normal|denser.
         FPS is a positive integer.
       asciine-config wallpaper status [STORE_PLIST]
@@ -55,7 +55,7 @@ private func configDictionary(
     device: MTLDevice?
 ) -> [String: Any] {
     var result = values.benchmarkDictionary()
-    result["oceanTime"] = values.oceanTime
+    result["timeOfDay"] = values.timeOfDay.argument
     result["oceanRain"] = values.oceanRain.rawValue
     let selection = values.resolveRenderSelection(device: values.technique == .pathTracing ? device : nil)
     result["technique"] = selection.effective.technique.rawValue
@@ -87,7 +87,7 @@ private func configure(_ arguments: ArraySlice<String>) throws {
             values: [
                 "--env", "--settings",
                 "--scene", "--cell-scale", "--density", "--fps", "--hud", "--backend", "--display-mode",
-                "--ocean-time", "--ocean-rain", "--technique", "--glyph-style",
+                "--time-of-day", "--ocean-rain", "--technique", "--glyph-style",
             ]
         )
         environment = try resolveEnvironment(from: parsed)
@@ -101,8 +101,11 @@ private func configure(_ arguments: ArraySlice<String>) throws {
                 continue
             case ("--display-mode", "shared"), ("--display-mode", "independent"):
                 changes["spanning"] = value == "shared"
-            case ("--ocean-time", _) where OceanDriveClock(argument: value) != nil:
-                changes["oceanTime"] = value
+            case ("--time-of-day", _):
+                guard let clock = SceneClock(argument: value) else {
+                    throw CommandError("Expected --time-of-day local|cycle|HH:MM.")
+                }
+                changes["timeOfDay"] = clock.argument
             case ("--ocean-rain", _) where RainMode(rawValue: value) != nil:
                 changes["oceanRain"] = value
             case ("--fps", _):

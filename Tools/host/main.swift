@@ -65,7 +65,7 @@ func hostUsage() -> String {
     """
     Usage:
       asciine-host [SAVER_BUNDLE] [--env production|development | --settings PATH]
-                   [--ocean-time local|cycle|HH:MM] [--rain-mode off|on|dynamic]
+                   [--time-of-day local|cycle|HH:MM] [--rain-mode off|on|dynamic]
                    [--weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain]
                    [--weather-speed N] [--moon-phase 0..1] [--moon-angle DEG]
       asciine-host [SAVER_BUNDLE] [--frames N] [--require-backend cpu|gpu] [--require-technique rasterization|path-tracing]
@@ -130,8 +130,11 @@ while !args.isEmpty {
         guard !value.isEmpty else { hostFail("Expected a non-empty path for --settings") }
         settingsFile = value
     case "--options": options = true
-    case "--ocean-time":
-        diagnostics.oceanTime = requireValue(a)
+    case "--time-of-day":
+        guard let clock = SceneClock(argument: requireValue(a)) else {
+            hostFail("Expected --time-of-day local|cycle|HH:MM")
+        }
+        diagnostics.timeOfDay = clock
     case "--rain-mode":
         diagnostics.rainMode = requireValue(a)
     case "--weather-preset":
@@ -375,11 +378,7 @@ if let fpsBackend {
     try runFPSTrial(view: view, window: window, backend: fpsBackend, warmup: fpsWarmup, duration: fpsDuration)
 }
 views.forEach { $0.startAnimation() }
-if let payload = diagnostics.makePayload() {
-    for saver in views where saver.responds(to: OceanDiagnosticsSection.applySelector) {
-        _ = saver.perform(OceanDiagnosticsSection.applySelector, with: payload)
-    }
-}
+views.forEach { diagnostics.apply(to: $0) }
 let began = Date()
 let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     guard frames > 0 else { return }

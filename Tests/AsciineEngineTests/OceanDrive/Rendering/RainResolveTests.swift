@@ -16,7 +16,7 @@ struct RainResolveTests {
             distance: 22, speed: 3)
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
         func street() -> OceanDriveScene {
-            OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic)
+            OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic, clock: .fixed(0))
         }
         let scene = street(), replay = street()
         func tailCenter() throws -> Float {
@@ -97,7 +97,7 @@ struct RainResolveTests {
             id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
             distance: 15, speed: 3)
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, traffic: traffic)
+        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
         let cpu = scene.makeCPU()
         let buf = cpu.output.buf
         func splashes() -> [Int] {

@@ -79,7 +79,8 @@ extension MetalTests {
         let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
         let geometry = OceanDriveGeometry(mesh: mesh, carMeshes: [.init(vertices: 0..<4, triangles: 0..<2, radius: 8)])
         let scene = OceanDriveScene(
-            cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry)
+            cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry, clock: .fixed(0)
+        )
 
         let layers = try streetLayers(scene)
         let tags = words(layers[0])
@@ -106,7 +107,7 @@ extension MetalTests {
         let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: focalHeight)
         return OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
-            geometry: OceanDriveGeometry(mesh: mesh))
+            geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
     }
 
     private func streetLayers(_ scene: OceanDriveScene) throws -> [[UInt8]] {

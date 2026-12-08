@@ -100,7 +100,7 @@ package struct SettingsValues: Equatable {
     package var frameLimit = FrameLimit.fps30
     package var scene = SceneChoice.aquarium
     package var oceanRain = RainMode.off
-    package var oceanTime = "local"
+    package var timeOfDay = SceneClock.local
     package var backend = RenderBackend.cpu
     package var technique = RenderTechnique.rasterization
 
@@ -126,7 +126,7 @@ package struct SettingsValues: Equatable {
     func sceneOptions(environment: [String: String] = ProcessInfo.processInfo.environment) -> SceneOptions {
         SceneOptions(
             rain: oceanRain,
-            clock: OceanDriveClock(argument: oceanTime) ?? .local,
+            clock: timeOfDay,
             environment: environment)
     }
 
@@ -137,7 +137,7 @@ package struct SettingsValues: Equatable {
         {
             oceanRain = RainMode(saved: rawRain)
         }
-        if let time = source("oceanTime") as? String, OceanDriveClock(argument: time) != nil { oceanTime = time }
+        if let clock = (source("timeOfDay") as? String).flatMap(SceneClock.init(argument:)) { timeOfDay = clock }
         if let v = Self.exactBool(source("spanning")) { spanning = v }
         if let raw = source("scene") as? String, let choice = SceneChoice(rawValue: raw) { scene = choice }
         if let v = Self.exactBool(source("hud")) { hud = v }
@@ -203,6 +203,12 @@ package struct SettingsStore {
         fileManager: FileManager = .default
     ) throws -> (raw: [String: Any], values: SettingsValues) {
         var raw = try readRaw(fileManager: fileManager)
+        var changes = changes
+        if let requested = changes["timeOfDay"],
+            (requested as? String).flatMap(SceneClock.init(argument:)) == nil
+        {
+            changes.removeValue(forKey: "timeOfDay")
+        }
         raw.merge(changes) { _, requested in requested }
         if let requestedScale = changes["cellScale"] as? Double, let scale = CellScale(rawValue: requestedScale) {
             raw["denser"] = scale.legacyDenser
@@ -351,11 +357,6 @@ package enum Settings {
     static var oceanRain: RainMode {
         get { current().oceanRain }
         set { apply(["oceanRain": newValue.rawValue]) }
-    }
-
-    static var oceanTime: String {
-        get { current().oceanTime }
-        set { apply(["oceanTime": newValue]) }
     }
 
     static var scene: SceneChoice {

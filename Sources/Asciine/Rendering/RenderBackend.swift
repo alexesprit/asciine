@@ -31,8 +31,7 @@ package enum SceneChoice: String, CaseIterable {
 
     package var supportsPathTracing: Bool {
         switch self {
-        case .aquarium: return false
-        case .spheres, .oceanDrive: return true
+        case .aquarium, .spheres, .oceanDrive: return true
         }
     }
 

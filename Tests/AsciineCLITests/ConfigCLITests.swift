@@ -96,9 +96,15 @@ struct ConfigCLITests {
             binary: binary,
             [
                 "set", "--env", "development", "--scene", "ocean-drive", "--backend", "gpu",
-                "--ocean-rain", "dynamic", "--ocean-time", "18:30", "--glyph-style", "blocks",
+                "--ocean-rain", "dynamic", "--time-of-day", "18:30", "--glyph-style", "blocks",
             ], home: fakeHome)
         try #require(setDev.status == 0, "\(setDev.stderr)")
+        let clockJSON = try #require(JSONSerialization.jsonObject(with: Data(setDev.stdout.utf8)) as? [String: Any])
+        #expect(clockJSON["timeOfDay"] as? String == "18:30")
+        #expect(clockJSON["aquariumTime"] == nil && clockJSON["oceanTime"] == nil)
+        let invalidClock = try Self.runConfig(
+            binary: binary, ["set", "--env", "development", "--time-of-day", "classic"], home: fakeHome)
+        #expect(invalidClock.status != 0 && invalidClock.stderr.contains("--time-of-day"))
         #expect(files.fileExists(atPath: devPlist.path))
         #expect(!files.fileExists(atPath: prodContainer.path))
         #expect(!files.fileExists(atPath: prodPlist.path))
@@ -109,6 +115,7 @@ struct ConfigCLITests {
         try #require(initialProd.status == 0, "\(initialProd.stderr)")
         let initialProdJSON = try #require(
             JSONSerialization.jsonObject(with: Data(initialProd.stdout.utf8)) as? [String: Any])
+        #expect(initialProdJSON["timeOfDay"] as? String == "local")
         try #require(
             initialProdJSON["path"] as? String == prodPlist.path,
             "Refusing to run destructive production CLI test outside controlled fixture home")

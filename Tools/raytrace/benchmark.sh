@@ -20,15 +20,15 @@ for size in 1080x680 3840x2160; do
             if [[ $mode == rt4 ]]; then quality+=(--samples 4 --bounces 2); fi
             run "spheres-$size-$density-$mode" --scene spheres --mode "$mode" "${grid[@]}" "${quality[@]}"
             run "ocean-day-$size-$density-$mode" --scene ocean-drive --mode "$mode" \
-                --ocean-time 12:00 --rain-mode off --freeze "${grid[@]}" "${quality[@]}"
+                --time-of-day 12:00 --rain-mode off --freeze "${grid[@]}" "${quality[@]}"
             run "ocean-wet-$size-$density-$mode" --scene ocean-drive --mode "$mode" \
-                --ocean-time 00:00 --moon-phase 0.52 --rain-mode on "${grid[@]}" "${quality[@]}"
+                --time-of-day 00:00 --moon-phase 0.52 --rain-mode on "${grid[@]}" "${quality[@]}"
         done
     done
 done
 for scene in spheres ocean-drive; do
     extra=()
-    if [[ $scene == ocean-drive ]]; then extra+=(--rain-mode on); fi
+    if [[ $scene == ocean-drive ]]; then extra+=(--time-of-day 00:00 --rain-mode on); fi
     for samples in 1 4 16; do
         for filter in off adaptive; do
             run "$scene-4k-s$samples-$filter" --scene "$scene" --mode rt4 --size 3840x2160 --denser \

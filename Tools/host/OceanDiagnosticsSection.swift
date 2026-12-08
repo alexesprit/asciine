@@ -1,48 +1,7 @@
 import AppKit
 import ScreenSaver
 
-package struct HostDiagnosticLaunch {
-    package var oceanTime: String?
-    package var rainMode: String?
-    package var weatherPreset: String?
-    package var weatherSpeed: Float?
-    package var moonPhase: Float?
-    package var moonAngleDegrees: Float?
-
-    package init(
-        oceanTime: String? = nil,
-        rainMode: String? = nil,
-        weatherPreset: String? = nil,
-        weatherSpeed: Float? = nil,
-        moonPhase: Float? = nil,
-        moonAngleDegrees: Float? = nil
-    ) {
-        self.oceanTime = oceanTime
-        self.rainMode = rainMode
-        self.weatherPreset = weatherPreset
-        self.weatherSpeed = weatherSpeed
-        self.moonPhase = moonPhase
-        self.moonAngleDegrees = moonAngleDegrees
-    }
-
-    package func makePayload() -> NSDictionary? {
-        var dict: [String: Any] = [:]
-        if let oceanTime { dict["oceanTime"] = oceanTime }
-        if let rainMode { dict["rainMode"] = rainMode }
-        if let weatherPreset { dict["weatherPreset"] = weatherPreset }
-        if let weatherSpeed = validatedWeatherSpeed { dict["weatherSpeed"] = NSNumber(value: weatherSpeed) }
-        if let moonPhase { dict["moonPhase"] = NSNumber(value: moonPhase) }
-        if let moonAngleDegrees { dict["moonAngleDegrees"] = NSNumber(value: moonAngleDegrees) }
-        return dict.isEmpty ? nil : dict as NSDictionary
-    }
-
-    fileprivate var validatedWeatherSpeed: Float? {
-        guard let weatherSpeed, weatherSpeed.isFinite, weatherSpeed > 0, weatherSpeed <= 100 else { return nil }
-        return weatherSpeed
-    }
-}
-
-/// Inline Ocean Drive diagnostic controls embedded inside `DevelopmentWindowController`'s sidebar.
+/// Environment diagnostics embedded inside the standalone development sidebar.
 /// Lives exclusively in the standalone development host and never modifies persisted user settings.
 package final class OceanDiagnosticsSection: NSObject {
     private let presets: [(id: String, values: [String: Double])]
@@ -56,14 +15,6 @@ package final class OceanDiagnosticsSection: NSObject {
 
     private weak var saverView: ScreenSaverView?
     package let containerView: NSStackView
-    private var pollTimer: Timer?
-    private let timeModePopup = NSPopUpButton()
-    private let freezeClockCheck = NSButton(
-        checkboxWithTitle: "Freeze civil time (weather runs)", target: nil, action: nil)
-    private let timeSlider = NSSlider(value: 12 * 60, minValue: 0, maxValue: 23 * 60 + 59, target: nil, action: nil)
-    private let timeValue = NSTextField(labelWithString: "12:00")
-    private let cycleSpeedSlider = NSSlider(value: 1, minValue: 0.1, maxValue: 8, target: nil, action: nil)
-    private let cycleSpeedValue = NSTextField(labelWithString: "1.0×")
 
     // Sun
     private let sunAzimuthSlider = NSSlider(
@@ -126,33 +77,16 @@ package final class OceanDiagnosticsSection: NSObject {
         }
         buildUI(sidebarWidth: sidebarWidth)
         applyLaunchDefaults(initial)
-        if let payload = initial.makePayload(), saverView.responds(to: Self.applySelector) {
-            _ = saverView.perform(Self.applySelector, with: payload)
-        }
-        refreshVisibilityAndSummary()
-        startPolling()
-    }
-
-    deinit {
-        pollTimer?.invalidate()
-    }
-
-    package func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        refresh()
     }
 
     package func pushDiagnostics() {
-        guard let saverView, saverView.responds(to: Self.applySelector) else { return }
-        _ = saverView.perform(Self.applySelector, with: buildPayload())
-        refreshVisibilityAndSummary()
+        applyDiagnosticPayload(buildPayload(), to: saverView, selector: Self.applySelector)
+        refresh()
     }
 
     private func buildUI(sidebarWidth: CGFloat) {
         let innerWidth = sidebarWidth - 32
-        let topRule = NSBox()
-        topRule.boxType = .separator
-
         let heading = NSTextField(labelWithString: "OCEAN DRIVE DIAGNOSTICS")
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
         heading.textColor = .secondaryLabelColor
@@ -161,32 +95,6 @@ package final class OceanDiagnosticsSection: NSObject {
         note.font = .systemFont(ofSize: 10.5)
         note.textColor = .tertiaryLabelColor
         note.preferredMaxLayoutWidth = innerWidth
-
-        timeModePopup.controlSize = .small
-        timeModePopup.font = .systemFont(ofSize: 11.5)
-        timeModePopup.addItems(withTitles: ["Saved", "Local", "Cycle", "Fixed"])
-        timeModePopup.target = self
-        timeModePopup.action = #selector(controlChanged)
-
-        freezeClockCheck.controlSize = .small
-        freezeClockCheck.font = .systemFont(ofSize: 11)
-        freezeClockCheck.target = self
-        freezeClockCheck.action = #selector(controlChanged)
-
-        let quickHours: [(String, Int)] = [
-            ("00", 0), ("06:15", 6 * 60 + 15), ("09", 9 * 60), ("12", 12 * 60), ("15", 15 * 60),
-            ("17:30", 17 * 60 + 30),
-        ]
-        let quickHourRow = NSStackView(
-            views: quickHours.map { title, mins in
-                let button = NSButton(title: title, target: self, action: #selector(quickHourPressed(_:)))
-                button.tag = mins
-                button.bezelStyle = .rounded
-                button.controlSize = .mini
-                return button
-            })
-        quickHourRow.orientation = .horizontal
-        quickHourRow.spacing = 4
 
         // Weather
         rainPopup.controlSize = .small
@@ -206,7 +114,6 @@ package final class OceanDiagnosticsSection: NSObject {
         weatherPopup.action = #selector(weatherPresetChanged)
 
         for slider in [
-            cycleSpeedSlider, timeSlider,
             sunAzimuthSlider, sunPeakElevationSlider,
             speedSlider, cloudsSlider, densitySlider, hazeSlider, rainSlider, wetnessSlider,
         ] {
@@ -214,8 +121,6 @@ package final class OceanDiagnosticsSection: NSObject {
             slider.isContinuous = true
             slider.target = self
         }
-        cycleSpeedSlider.action = #selector(controlChanged)
-        timeSlider.action = #selector(timeSliderChanged)
         sunAzimuthSlider.action = #selector(controlChanged)
         sunPeakElevationSlider.action = #selector(controlChanged)
         speedSlider.action = #selector(controlChanged)
@@ -263,16 +168,9 @@ package final class OceanDiagnosticsSection: NSObject {
             return box
         }
 
-        let contentStack = NSStackView(views: [
+        let controls: [NSView] = [
             heading,
             note,
-            sectionHeading("TIME"),
-            labeledRow("Time", timeModePopup),
-            freezeClockCheck,
-            sliderRow("Clock", timeSlider, timeValue),
-            quickHourRow,
-            sliderRow("Cycle Speed", cycleSpeedSlider, cycleSpeedValue),
-            sectionDivider(),
             sectionHeading("SUN"),
             sliderRow("Azimuth", sunAzimuthSlider, sunAzimuthValue),
             sliderRow("Peak Elev", sunPeakElevationSlider, sunPeakElevationValue),
@@ -295,88 +193,16 @@ package final class OceanDiagnosticsSection: NSObject {
             sectionHeading("DIAGNOSTICS"),
             resetButton,
             summaryLabel,
-        ])
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 6
-        contentStack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-
-        containerView.orientation = .vertical
-        containerView.alignment = .leading
-        containerView.spacing = 0
-        containerView.addArrangedSubview(topRule)
-        containerView.addArrangedSubview(contentStack)
+        ]
+        for control in controls { containerView.addArrangedSubview(control) }
+        configureDiagnosticStack(containerView)
         NSLayoutConstraint.activate(
-            [
-                topRule.widthAnchor.constraint(equalTo: containerView.widthAnchor),
-                summaryLabel.widthAnchor.constraint(equalToConstant: innerWidth),
-            ] + dividers.map { $0.widthAnchor.constraint(equalToConstant: innerWidth) })
+            [summaryLabel.widthAnchor.constraint(equalToConstant: innerWidth)]
+                + dividers.map { $0.widthAnchor.constraint(equalToConstant: innerWidth) })
         updateControlStates()
     }
 
-    private func sectionHeading(_ title: String) -> NSTextField {
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        label.textColor = .secondaryLabelColor
-        return label
-    }
-
-    private func labeledRow(_ title: String, _ control: NSView) -> NSStackView {
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 11)
-        label.alignment = .right
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        let row = NSStackView(views: [label, control])
-        row.orientation = .horizontal
-        row.spacing = 8
-        return row
-    }
-
-    private func sliderRow(_ title: String, _ slider: NSSlider, _ readout: NSTextField) -> NSStackView {
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 11)
-        label.alignment = .right
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        return makeSliderRow(left: label, slider: slider, readout: readout)
-    }
-
-    private func checkboxSliderRow(_ check: NSButton, _ slider: NSSlider, _ readout: NSTextField) -> NSStackView {
-        check.translatesAutoresizingMaskIntoConstraints = false
-        check.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        return makeSliderRow(left: check, slider: slider, readout: readout)
-    }
-
-    private func makeSliderRow(left: NSView, slider: NSSlider, readout: NSTextField) -> NSStackView {
-        slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.widthAnchor.constraint(equalToConstant: 138).isActive = true
-        readout.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        readout.alignment = .right
-        readout.translatesAutoresizingMaskIntoConstraints = false
-        readout.widthAnchor.constraint(equalToConstant: 50).isActive = true
-        let row = NSStackView(views: [left, slider, readout])
-        row.orientation = .horizontal
-        row.spacing = 6
-        return row
-    }
-
     private func applyLaunchDefaults(_ initial: HostDiagnosticLaunch) {
-        if let time = initial.oceanTime {
-            if time == "local" {
-                timeModePopup.selectItem(at: 1)
-            } else if time == "cycle" {
-                timeModePopup.selectItem(at: 2)
-            } else {
-                let parts = time.split(separator: ":")
-                if parts.count == 2, let hh = Int(parts[0]), let mm = Int(parts[1]),
-                    (0...23).contains(hh), (0...59).contains(mm)
-                {
-                    timeModePopup.selectItem(at: 3)
-                    timeSlider.doubleValue = Double(hh * 60 + mm)
-                }
-            }
-        }
         if let rain = initial.rainMode {
             let names = ["off", "on", "dynamic"]
             if let index = names.firstIndex(of: rain) { rainPopup.selectItem(at: index + 1) }
@@ -429,16 +255,6 @@ package final class OceanDiagnosticsSection: NSObject {
     }
 
     private func updateControlStates() {
-        cycleSpeedSlider.isEnabled =
-            (timeModePopup.indexOfSelectedItem == 0 || timeModePopup.indexOfSelectedItem == 2)
-            && freezeClockCheck.state == .off
-        cycleSpeedValue.stringValue = String(format: "%.1f×", cycleSpeedSlider.doubleValue)
-
-        let fixedTime = timeModePopup.indexOfSelectedItem == 3
-        timeSlider.isEnabled = fixedTime
-        let mins = Int(timeSlider.doubleValue.rounded())
-        timeValue.stringValue = String(format: "%02d:%02d", mins / 60, mins % 60)
-
         sunAzimuthValue.stringValue = String(format: "%.0f°", sunAzimuthSlider.doubleValue)
         sunPeakElevationValue.stringValue = String(format: "%.0f°", sunPeakElevationSlider.doubleValue)
 
@@ -473,19 +289,6 @@ package final class OceanDiagnosticsSection: NSObject {
     }
 
     @objc private func controlChanged() {
-        updateControlStates()
-        pushDiagnostics()
-    }
-
-    @objc private func quickHourPressed(_ sender: NSButton) {
-        timeModePopup.selectItem(at: 3)
-        timeSlider.doubleValue = Double(sender.tag)
-        updateControlStates()
-        pushDiagnostics()
-    }
-
-    @objc private func timeSliderChanged() {
-        timeModePopup.selectItem(at: 3)
         updateControlStates()
         pushDiagnostics()
     }
@@ -528,9 +331,6 @@ package final class OceanDiagnosticsSection: NSObject {
     }
 
     @objc private func resetAll() {
-        cycleSpeedSlider.doubleValue = 1
-        freezeClockCheck.state = .off
-        timeModePopup.selectItem(at: 0)
         resetSolarSliders()
         if let initialPreset = presets.firstIndex(where: { $0.id == "partly-cloudy" }) {
             loadSliders(from: initialPreset)
@@ -548,25 +348,11 @@ package final class OceanDiagnosticsSection: NSObject {
 
     private func buildPayload() -> NSDictionary? {
         var dict: [String: Any] = [:]
-        if abs(cycleSpeedSlider.doubleValue - 1) > 0.02 {
-            dict["clockSpeed"] = NSNumber(value: cycleSpeedSlider.doubleValue)
-        }
-        if freezeClockCheck.state == .on {
-            dict["freezeCivilTime"] = NSNumber(value: true)
-        }
         if let solarDefaults, abs(sunAzimuthSlider.doubleValue - solarDefaults.azimuth) > 0.25 {
             dict["sunAzimuthDegrees"] = NSNumber(value: sunAzimuthSlider.doubleValue)
         }
         if let solarDefaults, abs(sunPeakElevationSlider.doubleValue - solarDefaults.elevation) > 0.25 {
             dict["sunPeakElevationDegrees"] = NSNumber(value: sunPeakElevationSlider.doubleValue)
-        }
-        switch timeModePopup.indexOfSelectedItem {
-        case 1: dict["oceanTime"] = "local"
-        case 2: dict["oceanTime"] = "cycle"
-        case 3:
-            let mins = Int(timeSlider.doubleValue.rounded())
-            dict["oceanTime"] = String(format: "%02d:%02d", mins / 60, mins % 60)
-        default: break
         }
         let rainModes = ["off", "on", "dynamic"]
         let rainIdx = rainPopup.indexOfSelectedItem
@@ -596,23 +382,9 @@ package final class OceanDiagnosticsSection: NSObject {
         return dict.isEmpty ? nil : dict as NSDictionary
     }
 
-    private func startPolling() {
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            self?.refreshVisibilityAndSummary()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
-    }
-
-    private func refreshVisibilityAndSummary() {
-        guard let saverView, saverView.responds(to: Self.summarySelector),
-            let unmanaged = saverView.perform(Self.summarySelector),
-            let summary = unmanaged.takeUnretainedValue() as? NSString
-        else {
-            containerView.isHidden = true
-            return
-        }
-        containerView.isHidden = false
-        summaryLabel.stringValue = summary as String
+    func refresh() {
+        let ocean = diagnosticSummary(from: saverView, selector: Self.summarySelector)
+        containerView.isHidden = ocean == nil
+        summaryLabel.stringValue = ocean ?? ""
     }
 }

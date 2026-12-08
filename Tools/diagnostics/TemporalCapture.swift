@@ -109,6 +109,7 @@ package struct TemporalCaptureMetadata: Codable, Equatable {
 }
 
 package enum TemporalPlanes {
+    package static let volume = "volume-radiance.f32"
     package static let base: [String: Int] = [
         "normal-depth.f32": 16,
         "tags.u32": 4,
@@ -138,6 +139,7 @@ package enum TemporalPlanes {
         TemporalEventDescriptor(reason: 8, label: "Local RGB lighting", color: "#15d6ef"),
         TemporalEventDescriptor(reason: 9, label: "Shadow blocker", color: "#ec55ab"),
         TemporalEventDescriptor(reason: 11, label: "No eligible prior surface", color: "#a58a5f"),
+        TemporalEventDescriptor(reason: 12, label: "Dielectric transport", color: "#42c7bb"),
     ]
 
     package static let eventsByReason: [Int: TemporalEventDescriptor] = Dictionary(
@@ -210,10 +212,11 @@ package struct TemporalCapture {
             throw DiagnosticError("Invalid raytrace capture manifest in \(folder.path)")
         }
 
-        let expectedPlanes: [String: Int] =
+        var expectedPlanes: [String: Int] =
             decoded.temporal == "off"
             ? TemporalPlanes.base
             : TemporalPlanes.base.merging(TemporalPlanes.temporal) { _, rhs in rhs }
+        if decoded.planes.contains(TemporalPlanes.volume) { expectedPlanes[TemporalPlanes.volume] = 16 }
 
         guard decoded.planes.sorted() == expectedPlanes.keys.sorted() else {
             throw DiagnosticError("Incompatible raytrace plane list in \(folder.path)")

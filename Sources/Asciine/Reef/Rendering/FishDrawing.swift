@@ -37,7 +37,7 @@ extension Fish {
         ray(buf, cam, a, (a + b) * 0.5, b, bright)
     }
 
-    func draw(_ buf: CellBuffer, _ cam: Camera, time: Float) {
+    func draw(_ buf: CellBuffer, _ cam: Camera, time: Float, light: V3) {
         // body
         let NS = 34, NT = 22
         var P = [V3](repeating: .zero, count: NS * NT)
@@ -77,7 +77,7 @@ extension Fish {
                 if simd_dot(n, P[k] - C[i]) < 0 { n = -n }
                 if i == 0 { n = F }
                 let toCam = norm(cam.pos - P[k])
-                let diff = max(0, simd_dot(n, lightDir))
+                let diff = max(0, simd_dot(n, light))
                 let head = max(0, simd_dot(n, toCam))
                 var l = 0.3 + 0.5 * diff + 0.3 * head * head
                 // light rippling down from the surface

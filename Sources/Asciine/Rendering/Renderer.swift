@@ -282,7 +282,7 @@ final class SceneRenderer {
             let uploadStart = cpuProfile != nil ? threadCPUTime() : 0
             guard let cpu, cpuScene === scene else { return nil }
             let region = MTLRegionMake2D(0, 0, cols, rows)
-            if style.surfaceBacking.w > 0 {
+            if style.surfaceBacking.w > 0 || style.additiveUncoveredGlyphs {
                 if cpuCoverage == nil {
                     let desc = MTLTextureDescriptor.texture2DDescriptor(
                         pixelFormat: .r8Uint, width: cols, height: rows, mipmapped: false)
@@ -370,7 +370,7 @@ final class SceneRenderer {
         guard
             let frame = finish(
                 tracer.grid, style: style,
-                coverage: style.surfaceBacking.w > 0 ? tracer.coverage : nil,
+                coverage: style.surfaceBacking.w > 0 || style.additiveUncoveredGlyphs ? tracer.coverage : nil,
                 command: cmd, pass: pass, drawable: drawable, timings: timings)
         else { throw PathTracingError("Could not encode the ASCII presentation.") }
         return frame

@@ -59,13 +59,14 @@ private struct TemporalResources {
     let pipeline: MTLComputePipelineState
     let frames: MTLBuffer
     let deformedHits: MTLBuffer?
+    let glyphMotionMargins: MTLBuffer?
     let historyA, historyB: MTLBuffer
     let motion: MTLBuffer
     let diagnostics: [MTLTexture]
 
     init(
         device: MTLDevice, capacity: Int, cells: Int, deformation: Bool, pipeline: MTLComputePipelineState,
-        diagnostics: [MTLTexture]
+        diagnostics: [MTLTexture], tracksGlyphMotion: Bool
     ) throws {
         precondition(MemoryLayout<TemporalMotion>.stride == 112)
         guard let frames = device.makeBuffer(length: cells * 48, options: .storageModePrivate),
@@ -85,6 +86,16 @@ private struct TemporalResources {
         } else {
             deformedHits = nil
         }
+        if tracksGlyphMotion {
+            guard
+                let margins = device.makeBuffer(
+                    length: cells * MemoryLayout<Float>.stride, options: .storageModePrivate)
+            else { throw PathTracingError("Could not allocate deforming glyph motion margins.") }
+            margins.label = "Deforming glyph motion margins"
+            glyphMotionMargins = margins
+        } else {
+            glyphMotionMargins = nil
+        }
         self.historyA = historyA
         self.historyB = historyB
         self.motion = motion
@@ -102,19 +113,27 @@ private enum TemporalReset: UInt32 {
 final class PathTracer {
     private let input: TraceScene
     private let overlay: TraceOverlay?
+    private let medium: TraceMedium?
+    private let attenuatesLight: Bool
     private let metrics: GridMetrics
     private let trace, resolve, blur: MTLComputePipelineState
     private let attributes, rawAttributes, tags, materialSlots, glowA, glowB: MTLTexture
     private let diagnostics, effects, indirect: MTLTexture?
+    private let volume: MTLTexture?
     let spotlightIrradiance: MTLTexture?
     private let glyphHistory: MTLBuffer?
     private let historyGuide: MTLTexture?
     private var hasGlyphHistory = false
+    private var lastOutputTransform: TraceOutputTransform?
     private let adaptiveGlyphs: Bool
     private var previousPose: (camera: Camera, instances: [TraceInstance])?
     let grid: ASCIIGridTextures
     var coverage: MTLTexture { tags }
-    var compositeStyle: ASCIICompositeStyle? { input.compositeStyle?() }
+    var compositeStyle: ASCIICompositeStyle? {
+        guard var style = input.compositeStyle?() else { return nil }
+        if stage != PathTracingSettings.Pass.transport.rawValue { style.linearLight = false }
+        return style
+    }
     private let accumulation: MTLBuffer?
     private let temporal: TemporalResources?
     private var historyParity = false
@@ -127,6 +146,7 @@ final class PathTracer {
     private var lastProjection: CameraRay?
     private var lastTransportLighting: TraceLighting?
     private var appearanceRevision: UInt64?
+    private var pigmentRevision: UInt64?
     var areaLightCount: Int { acceleration.areaLights.count }
     private(set) var updateCPU = 0.0
 
@@ -138,9 +158,49 @@ final class PathTracer {
         self.metrics = metrics
         self.input = input
         appearanceRevision = input.appearance?.initialRevision
+        pigmentRevision = input.pigments?.initialRevision
         overlay = input.overlay
         sampling = settings.sampling
         stage = settings.pass.rawValue
+        guard input.resolveExposure.isFinite && input.resolveExposure > 0 else {
+            throw PathTracingError("Invalid path tracing resolve exposure.")
+        }
+        if let configured = input.medium, !configured.isValid {
+            throw PathTracingError("Invalid path tracing medium.")
+        }
+        let indices = Set(
+            input.materials.compactMap { material -> Float? in
+                if case .dielectric(let index) = material.reflection { return index }
+                return nil
+            })
+        guard indices.count <= 1, indices.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+            throw PathTracingError("Dielectric volumes must share one finite positive index of refraction.")
+        }
+        let thinMaterials = input.materials.filter { $0.thinTransmission != 0 }
+        guard
+            thinMaterials.allSatisfy({ material in
+                if case .dielectric = material.reflection { return false }
+                return material.twoSided && (0...1).contains(material.thinTransmission)
+            })
+        else {
+            throw PathTracingError("Thin transmission requires a two-sided surface and a fraction from zero to one.")
+        }
+        var usesThinTransmission = settings.pass == .transport && !thinMaterials.isEmpty
+        var usesDielectrics = settings.pass == .transport && !indices.isEmpty
+        var scattersLight = settings.pass == .transport && (input.medium?.scattering ?? 0) > 0
+        var focusesLight = settings.pass == .transport && input.surfaceWaves != nil
+        if focusesLight, input.medium == nil { throw PathTracingError("Surface waves require a trace medium.") }
+        attenuatesLight =
+            scattersLight
+            || (settings.pass == .transport && input.medium.map { $0.absorption != .zero } == true)
+        medium =
+            attenuatesLight || usesDielectrics || focusesLight
+            ? input.medium ?? TraceMedium(absorption: .zero, boundaryY: 0, distantLightDistance: 64)
+            : nil
+        precondition(
+            MemoryLayout<TraceMedium>.stride == 32 && MemoryLayout<TraceMedium>.offset(of: \.boundaryY) == 16
+                && MemoryLayout<TraceMedium>.offset(of: \.refractiveIndex) == 24
+                && MemoryLayout<TraceMedium>.offset(of: \.scattering) == 28)
         let areaSampling = settings.areaSampling
         adaptiveGlyphs = settings.denoise == .adaptive
         let usesTemporal = settings.temporal == .bounded
@@ -165,6 +225,10 @@ final class PathTracer {
             MemoryLayout<TraceFrameUniforms>.offset(of: \.exportedSpotlightCount) == 120
                 && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirection) == 128
                 && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirectional) == 144)
+        precondition(
+            MemoryLayout<TraceResolveUniforms>.stride == 12
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.exposure) == 4
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.outputTransform) == 8)
         let library = try ShaderLibrary.load("PathTrace", device: device)
         let constants = MTLFunctionConstantValues()
         var mode = stage
@@ -184,6 +248,15 @@ final class PathTracer {
             device: device, queue: queue, scene: input, areaSampling: areaSampling,
             keepPreviousVertices: usesTemporal)
         var deformingVertexBase = acceleration.temporalVertexBase
+        var usesMedium = attenuatesLight
+        constants.setConstantValue(&usesMedium, type: .bool, index: 15)
+        constants.setConstantValue(&usesDielectrics, type: .bool, index: 16)
+        constants.setConstantValue(&usesThinTransmission, type: .bool, index: 17)
+        constants.setConstantValue(&scattersLight, type: .bool, index: 18)
+        constants.setConstantValue(&focusesLight, type: .bool, index: 19)
+        var tracksGlyphMotion =
+            deformingVertexBase != .max && adaptiveGlyphs && input.deformation?.tracksGlyphMotion == true
+        constants.setConstantValue(&tracksGlyphMotion, type: .bool, index: 14)
         constants.setConstantValue(&temporalInput, type: .bool, index: 7)
         constants.setConstantValue(&freshOnly, type: .bool, index: 8)
         constants.setConstantValue(&temporalDiagnostics, type: .bool, index: 9)
@@ -222,6 +295,7 @@ final class PathTracer {
         diagnostics = needsGuides ? try texture(.rgba32Float) : nil
         effects = needsGuides ? try texture(.rgba32Float) : nil
         indirect = settings.denoise != .off ? try texture(.rgba32Float) : nil
+        volume = scattersLight ? try texture(.rgba32Float) : nil
         spotlightIrradiance =
             input.exportsSpotlightIrradiance && settings.pass == .transport
             ? try texture(.rgba32Float) : nil
@@ -246,7 +320,8 @@ final class PathTracer {
                 : []
             temporal = try TemporalResources(
                 device: device, capacity: acceleration.capacity, cells: metrics.cols * metrics.rows,
-                deformation: deformingVertexBase != .max, pipeline: pipeline, diagnostics: images)
+                deformation: deformingVertexBase != .max, pipeline: pipeline, diagnostics: images,
+                tracksGlyphMotion: tracksGlyphMotion)
         } else {
             temporal = nil
         }
@@ -257,8 +332,16 @@ final class PathTracer {
         samples: UInt32?, preserveExplicitGlyphs: Bool = false
     ) throws {
         let start = CACurrentMediaTime()
+        let outputTransform = stage == 4 ? input.outputTransform?() ?? .legacy : .legacy
+        if outputTransform != .legacy && !style.linearLight {
+            throw PathTracingError("Bounded output requires linear-light ASCII composition.")
+        }
+        if lastOutputTransform != outputTransform { hasGlyphHistory = false }
+        lastOutputTransform = outputTransform
         guard temporal == nil || samples == nil || samples == sampling.samples
         else { throw PathTracingError("A temporal tracer requires its configured fixed sample count.") }
+        let waves = stage == 4 ? input.surfaceWaves?() : nil
+        if let waves, !waves.isValid { throw PathTracingError("Invalid path tracing surface waves.") }
         let cameraCut =
             previousPose.map {
                 $0.camera.orthographic != camera.orthographic
@@ -268,6 +351,11 @@ final class PathTracer {
             resetHistory()
         }
         let instances = input.instances()
+        if let revision = pigmentRevision, let pigments = input.pigments?.updateSince(revision) {
+            try acceleration.updatePigments(pigments.pigments, scene: input, device: command.device)
+            pigmentRevision = pigments.revision
+            resetHistory()
+        }
         if let revision = appearanceRevision, let appearance = input.appearance?.updateSince(revision) {
             try acceleration.updateAppearance(appearance, instances: instances, scene: input, device: command.device)
             appearanceRevision = appearance.revision
@@ -364,6 +452,10 @@ final class PathTracer {
                 if let accumulation { encoder.setBuffer(accumulation, offset: 0, index: 9) }
                 if let temporal { encoder.setBuffer(temporal.frames, offset: 0, index: 12) }
                 if let hits = temporal?.deformedHits { encoder.setBuffer(hits, offset: 0, index: 13) }
+                if var medium { encoder.setBytes(&medium, length: MemoryLayout<TraceMedium>.stride, index: 16) }
+                if var surface = waves {
+                    encoder.setBytes(&surface, length: MemoryLayout<TraceSurfaceWaves>.stride, index: 17)
+                }
             }
             encoder.setTexture(rawAttributes, index: 0)
             encoder.setTexture(tags, index: 1)
@@ -372,6 +464,7 @@ final class PathTracer {
             encoder.setTexture(indirect, index: 4)
             encoder.setTexture(materialSlots, index: 5)
             encoder.setTexture(spotlightIrradiance, index: 7)
+            if let volume { encoder.setTexture(volume, index: 8) }
             if let historyGuide { encoder.setTexture(historyGuide, index: 6) }
         }
         if let temporal {
@@ -406,6 +499,10 @@ final class PathTracer {
                     acceleration.bindDeformationHistory(encoder, index: 10)
                     encoder.setBytes(&priorEye, length: MemoryLayout<SIMD4<Float>>.stride, index: 13)
                 }
+                if let margins = temporal.glyphMotionMargins { encoder.setBuffer(margins, offset: 0, index: 14) }
+                if attenuatesLight, var medium {
+                    encoder.setBytes(&medium, length: MemoryLayout<TraceMedium>.stride, index: 15)
+                }
                 for (index, texture) in [rawAttributes, indirect, tags, materialSlots].enumerated() {
                     encoder.setTexture(texture, index: index)
                 }
@@ -424,7 +521,13 @@ final class PathTracer {
             if let historyGuide { encoder.setTexture(historyGuide, index: 9) }
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 6)
             encoder.setBytes(&presentationSky, length: MemoryLayout<SkyField>.stride, index: 8)
+            var presentation = TraceResolveUniforms(
+                linearLight: style.linearLight ? 1 : 0,
+                exposure: stage == PathTracingSettings.Pass.transport.rawValue ? input.resolveExposure : 1,
+                outputTransform: outputTransform.shaderValue)
+            encoder.setBytes(&presentation, length: MemoryLayout<TraceResolveUniforms>.stride, index: 9)
             encoder.setTexture(rawAttributes, index: 8)
+            if let volume { encoder.setTexture(volume, index: 10) }
             if let indirect {
                 encoder.setTexture(indirect, index: 4)
                 encoder.setTexture(diagnostics, index: 5)
@@ -435,6 +538,7 @@ final class PathTracer {
                     var hasHistory: UInt32 = hasGlyphHistory ? 1 : 0
                     encoder.setBytes(&hasHistory, length: MemoryLayout<UInt32>.stride, index: 1)
                 }
+                if let margins = temporal?.glyphMotionMargins { encoder.setBuffer(margins, offset: 0, index: 10) }
                 if adaptiveGlyphs, let currentPose {
                     let prior = previousPose ?? currentPose
                     var priorView = gridProjection(prior.camera, cols: metrics.cols, rows: metrics.rows)
@@ -448,7 +552,7 @@ final class PathTracer {
                 }
             }
         }
-        if let overlay, overlay.active() {
+        if let overlay, volume == nil || overlay.compositesOverVolume, overlay.active() {
             guard let encoder = command.makeComputeCommandEncoder() else {
                 throw PathTracingError("Could not encode the scene overlay.")
             }
@@ -500,10 +604,13 @@ final class PathTracer {
         previousPose = nil
     }
 
+    var hasVolumeRadiance: Bool { volume != nil }
+
     var diagnosticTextures: [MTLTexture] {
         guard let diagnostics, let effects else { return [] }
         return [diagnostics, tags, grid.cells, attributes, effects, materialSlots, rawAttributes]
             + (temporal?.diagnostics ?? [])
+            + (volume.map { [$0] } ?? [])
     }
 
     func encodeAccelerationUpdate(_ command: MTLCommandBuffer) throws -> Bool {

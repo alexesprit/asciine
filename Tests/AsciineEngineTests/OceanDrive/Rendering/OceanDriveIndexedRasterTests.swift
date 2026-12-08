@@ -25,7 +25,7 @@ struct OceanDriveIndexedRasterTests {
             ])
         let scene = OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
-            geometry: OceanDriveGeometry(mesh: mesh))
+            geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
         let raster = scene.makeCPU()
         _ = raster.render(measure: false, profile: nil)
         let grid = raster.output.buf
@@ -42,7 +42,7 @@ struct OceanDriveIndexedRasterTests {
     @Test func vehicleBeamsBrightenDryRoadCellsAtNight() {
         let traffic = OceanDriveTraffic(
             seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 30 * OceanDriveTraffic.hz)
-        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7, traffic: traffic)
+        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
         scene.rainMode = .off
         scene.advance(11)
         let raster = scene.makeCPU()
@@ -75,7 +75,8 @@ struct OceanDriveIndexedRasterTests {
         let geometry = OceanDriveGeometry(
             mesh: mesh, carMeshes: [.init(vertices: 0..<3, triangles: 0..<1, radius: 2)])
         let scene = OceanDriveScene(
-            cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry)
+            cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry, clock: .fixed(0)
+        )
         let raster = scene.makeCPU()
         _ = raster.render(measure: false, profile: nil)
         let grid = raster.output.buf

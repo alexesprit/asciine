@@ -409,7 +409,7 @@ checkMixedScaleHUD(
 private func checkStreetReframe() {
     Settings.scene = .oceanDrive
     Settings.oceanRain = .on
-    Settings.oceanTime = "12:00"
+    Settings.apply(["timeOfDay": "12:00"])
     guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), isPreview: true),
         let renderer = view.renderer
     else { fail("Missing street preview") }
@@ -440,10 +440,11 @@ private func checkStreetReframe() {
 
 checkStreetReframe()
 
+private func allViews(_ view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap(allViews)
+}
+
 private func checkOceanWeatherSidebar(in root: NSView, view: AsciineView) {
-    func allViews(_ view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap(allViews)
-    }
     let controls = allViews(root)
     guard
         let weather = controls.compactMap({ $0 as? NSPopUpButton }).first(where: {
@@ -556,6 +557,111 @@ private func checkDevelopmentWindowLifecycle() {
     let initialScene = renderer.cpuScene
     guard initialScene is ReefScene else { fail("Expected initial ReefScene in development window.") }
 
+    guard let reef = initialScene as? ReefScene,
+        let settingsFile = Settings.file,
+        let diagnosticSettings = try? Data(contentsOf: settingsFile),
+        let backdrop = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+            $0.accessibilityLabel() == "Water gradient brightness"
+        }), let backdropAction = backdrop.action,
+        let direct = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+            $0.accessibilityLabel() == "Direct light"
+        }), let directAction = direct.action,
+        let reset = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
+            $0.title == "Reset Aquarium"
+        })
+    else { fail("Missing Aquarium diagnostic controls or settings snapshot.") }
+    let defaultLight = reef.diagnostics
+    guard defaultLight.directional == 4, defaultLight.sky == 0.18, defaultLight.sand == 2.4,
+        defaultLight.keySide == 0.65, defaultLight.exposure == 0.8, defaultLight.sandRamp, direct.doubleValue == 4
+    else { fail("Aquarium did not start with Grounded lighting.") }
+    pump(0.5) { !backdrop.isHiddenOrHasHiddenAncestor }
+    guard !backdrop.isHiddenOrHasHiddenAncestor, direct.isHiddenOrHasHiddenAncestor else {
+        fail("Aquarium diagnostics must show backdrop and hide path-tracing controls in raster.")
+    }
+    view.applyDevelopmentPlayback(["paused": true])
+    let pose = reef.time
+    let camera = reef.cam
+    let civilTime = reef.environment.seconds
+    let backdropTop = reef.style.top
+    backdrop.doubleValue = 0.5
+    NSApp.sendAction(backdropAction, to: backdrop.target, from: backdrop)
+    view.animateOneFrame()
+    guard renderer.cpuScene === reef, reef.style.top == backdropTop * 0.5, reef.time == pose,
+        reef.cam == camera, reef.environment.seconds == civilTime
+    else { fail("Editing the Aquarium backdrop did not preserve the running scene.") }
+
+    if PathTracingUnavailable.check(renderer.device) == nil {
+        func drawDiagnosticFrame() {
+            let before = view.framesDrawn
+            view.animateOneFrame()
+            pump(3) {
+                if view.framesDrawn > before { return true }
+                view.animateOneFrame()
+                return view.framesDrawn > before
+            }
+            guard view.framesDrawn > before else {
+                fail(
+                    "Aquarium diagnostic frame did not draw (animating: \(view.isAnimating), technique: \(renderer.technique), setup failure: \(renderer.traceSetupFailure ?? "none"))."
+                )
+            }
+        }
+
+        view.applyDevelopmentPlayback(["paused": true, "renderTechnique": "path-tracing"])
+        drawDiagnosticFrame()
+        pump(2) { !direct.isHiddenOrHasHiddenAncestor }
+        guard !direct.isHiddenOrHasHiddenAncestor else { fail("Path-tracing controls did not appear.") }
+        guard let tracer = renderer.pathTracer else { fail("Aquarium path tracer did not start.") }
+        direct.doubleValue = 0.5
+        NSApp.sendAction(directAction, to: direct.target, from: direct)
+        drawDiagnosticFrame()
+        guard renderer.pathTracer === tracer, reef.time == pose,
+            reef.diagnostics.directional == 0.5
+        else {
+            fail(
+                "Aquarium light update failed (reused tracer: \(renderer.pathTracer === tracer), held pose: \(reef.time == pose), directional: \(reef.diagnostics.directional))."
+            )
+        }
+
+        guard
+            let exposure = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+                $0.accessibilityLabel() == "Exposure"
+            }), let exposureAction = exposure.action, exposure.doubleValue == 0.8
+        else {
+            fail("Aquarium exposure did not start at the Grounded default.")
+        }
+        exposure.doubleValue = 1
+        NSApp.sendAction(exposureAction, to: exposure.target, from: exposure)
+        drawDiagnosticFrame()
+        guard let replacement = renderer.pathTracer, replacement !== tracer, reef.diagnostics.exposure == 1,
+            reef.time == pose, reef.cam == camera, reef.environment.seconds == civilTime
+        else { fail("Editing Aquarium exposure did not rebuild the tracer while preserving playback.") }
+
+        guard
+            let waterOptics = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
+                $0.title == "Water optics"
+            }), waterOptics.state == .on, !waterOptics.isHiddenOrHasHiddenAncestor
+        else { fail("Aquarium water optics should be on by default.") }
+        waterOptics.performClick(nil)
+        drawDiagnosticFrame()
+        guard let bypass = renderer.pathTracer, bypass !== replacement, !bypass.hasVolumeRadiance,
+            !reef.diagnostics.waterOptics, reef.time == pose,
+            reef.cam == camera, reef.environment.seconds == civilTime
+        else { fail("Disabling water optics did not redraw the paused scene without water scattering.") }
+        waterOptics.performClick(nil)
+        drawDiagnosticFrame()
+        guard let restored = renderer.pathTracer, restored !== bypass, restored.hasVolumeRadiance,
+            reef.diagnostics.waterOptics
+        else { fail("Enabling water optics did not restore water scattering.") }
+        waterOptics.performClick(nil)
+    }
+
+    reset.performClick(nil)
+    guard reef.diagnostics == ReefDiagnosticOverrides(), reef.style.top == backdropTop,
+        backdrop.doubleValue == 1, direct.doubleValue == 4,
+        (try? Data(contentsOf: settingsFile)) == diagnosticSettings
+    else { fail("Reset Aquarium did not restore production defaults or changed persisted settings.") }
+    view.applyDevelopmentPlayback(nil)
+
     // 3. Live scene, backend, and technique switching through shared sidebar controls.
     let popups = settingsView.stack.arrangedSubviews
         .compactMap { $0 as? NSStackView }
@@ -576,6 +682,11 @@ private func checkDevelopmentWindowLifecycle() {
     guard Settings.scene == .spheres, let spheresScene = renderer.cpuScene as? SpheresScene,
         spheresScene !== initialScene
     else { fail("Sidebar scene switch did not update persisted settings or live scene.") }
+
+    pump(0.5) { backdrop.isHiddenOrHasHiddenAncestor }
+    guard backdrop.isHiddenOrHasHiddenAncestor, view.aquariumDiagnosticSummary() == nil,
+        view.timeOfDayDiagnosticSummary() == nil
+    else { fail("Spheres exposed Aquarium or civil-time controls.") }
 
     // 4. Simulation restart replaces scene while preserving persisted settings.
     controller.restartSimulation()
@@ -624,6 +735,9 @@ private func checkDevelopmentWindowLifecycle() {
     view.animateOneFrame()
     pump(0.35)
     checkOceanWeatherSidebar(in: contentView, view: view)
+    guard backdrop.isHiddenOrHasHiddenAncestor, view.aquariumDiagnosticSummary() == nil,
+        view.timeOfDayDiagnosticSummary() != nil
+    else { fail("Ocean Drive exposed Aquarium controls or lost its civil-time controls.") }
     scenePopup.selectItem(withTitle: "Spheres")
     NSApp.sendAction(sceneAction, to: scenePopup.target, from: scenePopup)
     backendPopup.selectItem(withTitle: "GPU")
@@ -773,9 +887,9 @@ private func checkPathTracingLifetime() {
     Settings.backend = .gpu
     Settings.scene = .aquarium
     view.reloadOptions()
-    frame(view, expect: .rasterization)
-    guard renderer.selection.fallbackReason == .scene
-    else { fail("Unsupported scene did not report its rasterization fallback.") }
+    frame(view, expect: .pathTracing)
+    guard renderer.selection.fallbackReason == nil
+    else { fail("Aquarium did not activate Metal path tracing.") }
     Settings.scene = .oceanDrive
     view.reloadOptions()
     frame(view, expect: .pathTracing)

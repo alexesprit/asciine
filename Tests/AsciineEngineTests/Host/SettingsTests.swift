@@ -23,7 +23,7 @@ struct SettingsTests {
         #expect(defaults.frameLimit == .fps30)
         #expect(defaults.scene == .aquarium)
         #expect(defaults.oceanRain == .off)
-        #expect(defaults.oceanTime == "local")
+        #expect(defaults.timeOfDay == .local)
         #expect(defaults.backend == .cpu)
         #expect(defaults.technique == .rasterization)
         #expect(defaults.effectiveBackend == .cpu)
@@ -44,7 +44,7 @@ struct SettingsTests {
         custom.frameLimit = .unlimited
         custom.scene = .oceanDrive
         custom.oceanRain = .dynamic
-        custom.oceanTime = "18:30"
+        custom.timeOfDay = .fixed(66_600)
         custom.backend = .gpu
         custom.technique = .pathTracing
         _ = try store.update([
@@ -56,7 +56,7 @@ struct SettingsTests {
             "frameLimit": FrameLimit.unlimited.rawValue,
             "scene": SceneChoice.oceanDrive.rawValue,
             "oceanRain": RainMode.dynamic.rawValue,
-            "oceanTime": "18:30",
+            "timeOfDay": "18:30",
             "backend": RenderBackend.gpu.rawValue,
             "technique": RenderTechnique.pathTracing.rawValue,
         ])
@@ -100,7 +100,7 @@ struct SettingsTests {
             "frameLimit": false,
             "scene": "mars",
             "oceanRain": "hail",
-            "oceanTime": "25:99",
+            "timeOfDay": "25:99",
             "backend": "vulkan",
             "technique": "raymarch",
         ]
@@ -114,6 +114,25 @@ struct SettingsTests {
         #expect(floatFPS.frameLimit == .fps30)
     }
 
+    @Test func timeOfDayUsesOnlyTheGlobalPreference() throws {
+        let root = try Self.makeTempDir("asciine-clock-preference")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.plist")
+        let legacy = ["aquariumTime": "07:45", "oceanTime": "cycle"]
+        try PropertyListSerialization.data(fromPropertyList: legacy, format: .xml, options: 0).write(to: file)
+
+        let store = SettingsStore(url: file)
+        #expect(try store.read().timeOfDay == .local)
+        let (raw, values) = try store.update(["scene": "spheres"])
+        #expect(values.timeOfDay == .local)
+        #expect(raw["timeOfDay"] == nil)
+        #expect(raw["aquariumTime"] as? String == "07:45" && raw["oceanTime"] as? String == "cycle")
+
+        _ = try store.update(["timeOfDay": "18:30"])
+        _ = try store.update(["timeOfDay": "24:00"])
+        #expect(try store.read().timeOfDay == .fixed(66_600))
+    }
+
     @Test func requestedVersusEffectiveRenderConfiguration() {
         var values = SettingsValues()
         values.scene = .aquarium
@@ -122,7 +141,7 @@ struct SettingsTests {
         let aquariumSelection = values.resolveRenderSelection(device: nil)
         #expect(aquariumSelection.requested == RenderConfiguration(technique: .pathTracing, backend: .gpu))
         #expect(aquariumSelection.effective == RenderConfiguration(technique: .rasterization, backend: .gpu))
-        #expect(aquariumSelection.fallbackReason == .scene)
+        #expect(aquariumSelection.fallbackReason == PathTracingUnavailable.check(nil))
 
         values.scene = .spheres
         values.backend = .cpu
@@ -250,7 +269,7 @@ struct SettingsTests {
             "scene": "ocean-drive",
             "backend": "gpu",
             "oceanRain": "on",
-            "oceanTime": "18:00",
+            "timeOfDay": "18:00",
             "glyphStyle": "lines",
             "cellScale": 0.5,
             "hud": false,
@@ -277,11 +296,29 @@ struct SettingsTests {
         #expect(stored.glyphStyle == .dots)
         #expect(stored.scene == .oceanDrive)
         #expect(stored.oceanRain == .on)
-        #expect(stored.oceanTime == "18:00")
+        #expect(stored.timeOfDay == .fixed(64_800))
         #expect(stored.cellScale == .denser)
         #expect(stored.hud == false)
         let raw = try SettingsStore(url: file).readRaw()
         #expect(raw["futureKey"] as? String == "untouched")
+
+        let rows = controls.stack.arrangedSubviews.compactMap { $0 as? NSStackView }
+        let timeRow = try #require(
+            rows.first { row in
+                row.arrangedSubviews.contains { $0 is NSDatePicker }
+            })
+        let picker = try #require(timeRow.arrangedSubviews.compactMap { $0 as? NSDatePicker }.first)
+        #expect(!timeRow.isHidden && !picker.isHidden)
+        picker.dateValue = Date(timeIntervalSinceReferenceDate: 27_900)
+        #expect(picker.sendAction(picker.action, to: picker.target))
+        #expect(Settings.values.timeOfDay == .fixed(27_900))
+        for scene in ["spheres", "aquarium", "ocean-drive"] {
+            Settings.apply(["scene": scene])
+            controls.load()
+            #expect(timeRow.isHidden == (scene == "spheres"))
+            #expect(Settings.values.timeOfDay == .fixed(27_900))
+            #expect(picker.dateValue == Date(timeIntervalSinceReferenceDate: 27_900))
+        }
     }
 
     @Test @MainActor func partialControlEditsPreserveExternalChangesAndRequestedFallbacks() throws {

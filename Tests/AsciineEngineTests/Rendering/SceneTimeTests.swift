@@ -52,8 +52,8 @@ struct SceneTimeTests {
         spheres.advanceLive(elapsed: 2, playbackRate: 4)
         #expect(spheres.time == 8)
 
-        let aquarium: IndependentScene = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7)
-        let reference = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7)
+        let aquarium: IndependentScene = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+        let reference = ReefScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         reference.advanceLive(elapsed: 0)
         reference.advance(0.4)
         aquarium.advanceLive(elapsed: 2, playbackRate: 4)

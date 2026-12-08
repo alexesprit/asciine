@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 extension Anemone {
-    func draw(_ buf: CellBuffer, _ cam: Camera) {
+    func draw(_ buf: CellBuffer, _ cam: Camera, light: V3) {
         let n = Anemone.nodes
         let K = 8
         var ring = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: (n + 1) * K + 1)
@@ -36,7 +36,7 @@ extension Anemone {
                 for j in 0..<K {
                     let ang = Float(j) / Float(K) * TAU
                     let nrm = e1 * cos(ang) + e2 * sin(ang)
-                    let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, sideLight))
+                    let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, light))
                     ring[k * K + j] = Vtx(
                         s: cam.project(arm.pos[k] + nrm * r),
                         lum: min(along * shade * arm.bright * f, 1),

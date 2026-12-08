@@ -53,6 +53,62 @@ package func checkPathTrace() throws {
     let repeated = try draw(camera)
     try traceCheck(first.layers == repeated.layers, "Deterministic constant-radiance fixture")
 
+    var pigmentEdit: TracePigments?
+    var editable = input
+    editable.pigments = TracePigmentSource(
+        initialRevision: 0,
+        updateSince: { revision in
+            pigmentEdit.flatMap { $0.revision == revision ? nil : $0 }
+        })
+    let editableTracer = try renderer.makePathTracer(input: editable, settings: settings)
+    _ = try draw(camera, using: editableTracer)
+    let editCounts = [editableTracer.acceleration.rebuilds, editableTracer.acceleration.refits]
+    pigmentEdit = TracePigments(revision: 1, pigments: [otherPigment, otherPigment])
+    let recolored = try draw(camera, using: editableTracer)
+    try traceCheck(
+        error(recolored.rgb(center), otherPigment * 0.62) < 0.0001,
+        "A live pigment upload changes deterministic diffuse radiance")
+    try traceCheck(
+        editCounts == [editableTracer.acceleration.rebuilds, editableTracer.acceleration.refits],
+        "A live pigment upload preserves acceleration structures")
+    pigmentEdit = TracePigments(revision: 2, pigments: [pigment, otherPigment])
+    let restoredPigment = try draw(camera, using: editableTracer)
+    try traceCheck(
+        error(restoredPigment.rgb(center), first.rgb(center)) < 0.0001,
+        "Reset restores production pigment radiance")
+    try traceCheck(
+        editCounts == [editableTracer.acceleration.rebuilds, editableTracer.acceleration.refits],
+        "Reset preserves acceleration structures")
+
+    var linearDisplay = input
+    linearDisplay.compositeStyle = {
+        var style = scene.style
+        style.linearLight = true
+        return style
+    }
+    let displayTracer = try renderer.makePathTracer(input: linearDisplay, settings: settings)
+    light.directional = V3(repeating: 0.32)
+    let displayed = try draw(camera, using: displayTracer)
+    try traceCheck(
+        displayed.glyph(center) == ch("*") - 32 && error(displayed.rgb(center), pigment * 0.52) < 0.0001,
+        "A perceptual glyph step leaves linear surface radiance unchanged")
+    linearDisplay.resolveExposure = 1.25
+    let exposedTracer = try renderer.makePathTracer(input: linearDisplay, settings: settings)
+    let exposed = try draw(camera, using: exposedTracer)
+    let exposedRed = Int((pigment.x * 0.52 * 1.25 * 255).rounded())
+    try traceCheck(
+        exposed.rgb(center) == displayed.rgb(center) && exposed.glyph(center) == ch("#") - 32
+            && abs(Int(exposed.layers[2][center * 4]) - exposedRed) <= 1,
+        "Resolve exposure scales the surface color and glyph without changing transport radiance")
+    light.directional = V3(repeating: 0.33)
+    let displayHeld = try draw(camera, using: displayTracer)
+    var displayPan = camera
+    displayPan.pos.x += 0.10
+    let displayMoved = try draw(displayPan, using: displayTracer)
+    try traceCheck(
+        displayHeld.glyph(center) == displayed.glyph(center) && displayMoved.glyph(center) == ch("#") - 32,
+        "Stationary glyph hysteresis and camera motion operate in perceptual steps")
+
     light.directional = V3(repeating: 0.431)
     let held = try draw(camera)
     try traceCheck(held.glyph(center) == first.glyph(center), "Stationary glyph hysteresis")
@@ -229,6 +285,13 @@ package func checkPathTrace() throws {
     try checkAtmosphereAndCloudShadows(device: device)
     try checkTemporalHistory(device: device)
     try checkDeformingHistory(device: device, queue: queue)
+    try checkReefDeformation(device: device)
+    try checkDeformingGlyphs(device: device)
+    try checkWaterAbsorption(device: device)
+    try checkDielectricTransport(device: device)
+    try checkThinTransmission(device: device)
+    try checkSingleScattering(device: device)
+    try checkFocusedDirectionalLight(device: device)
     try checkAreaLight(device: device)
     try checkIndexedOceanDrive(device: device)
     try checkLiveOceanWindows(device: device)
@@ -587,6 +650,522 @@ private func checkAtmosphereAndCloudShadows(device: MTLDevice) throws {
     print("Analytical haze, emissive preservation, progressive stability, and cloud shadow checks passed.")
 }
 
+private func checkWaterAbsorption(device: MTLDevice) throws {
+    let size = CGSize(width: 65, height: 90)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    var camera = Camera(
+        pos: V3(0, 4, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    func medium(_ boundary: Float = 2, _ cap: Float = 8, sigma: V3? = nil) -> TraceMedium {
+        TraceMedium(absorption: sigma ?? V3(log(2), log(3), 0), boundaryY: boundary, distantLightDistance: cap)
+    }
+    func expected(_ distance: Float) -> V3 { V3(pow(2, -distance), pow(3, -distance), 1) }
+    func plate(y: Float, down: Bool, material: UInt32, tag: UInt32) -> TraceMesh {
+        let points = [V3(-3, y, 3), V3(3, y, 3), V3(3, y, -3), V3(-3, y, -3)]
+        return TraceMesh(
+            vertices: points.map { TraceVertex(position: $0, normal: V3(0, down ? -1 : 1, 0)) },
+            indices: down ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3],
+            faces: Array(repeating: TraceFace(tag: tag, material: material), count: 2))
+    }
+    let floor = plate(y: 0, down: false, material: 0, tag: 0x102)
+    let ceiling = plate(y: 5, down: true, material: 1, tag: 0x202)
+    let white = V3(repeating: 1)
+    let dark = TraceLighting(direction: V3(0, 1, 0), skyLow: .zero, skyHigh: .zero, directional: .zero)
+    func tracer(
+        _ medium: TraceMedium?, light: TraceLighting, reflection: Float = 0, emitter: Bool = false,
+        temporal: PathTracingSettings.Temporal = .off
+    ) throws -> PathTracer {
+        let meshes = emitter ? [floor, ceiling] : [floor]
+        let input = TraceScene(
+            meshes: meshes,
+            materials: [
+                TraceMaterial(pigment: white, reflection: .mirror(reflection)),
+                TraceMaterial(pigment: white, emission: TraceEmission(channel: 1)),
+            ],
+            medium: medium,
+            instances: {
+                meshes.indices.map { i in
+                    TraceInstance(
+                        mesh: i, tag: 0, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64(i))
+                }
+            }, lighting: { light })
+        return try renderer.makePathTracer(
+            input: input,
+            settings: PathTracingSettings(
+                denoise: .off, sampling: RaytraceSampling(samples: 1, bounces: 1), diagnostics: true, temporal: temporal
+            ))
+    }
+    func draw(_ tracer: PathTracer) throws -> [[UInt8]] {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        return try readTraceDiagnostics(tracer, device: device)
+    }
+    func rgb(_ frame: [[UInt8]]) -> V3 {
+        let raw = frame[6].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+        return V3(raw.x, raw.y, raw.z) * raw.w
+    }
+
+    var daylight = dark
+    daylight.directional = white
+    let unconfigured = try draw(tracer(nil, light: daylight))
+    try traceCheck(
+        try draw(tracer(medium(sigma: .zero), light: daylight)) == unconfigured,
+        "A configured zero absorption medium matches legacy outputs")
+    try traceCheck(
+        error(rgb(try draw(tracer(medium(), light: daylight))), expected(4)) < 0.0001,
+        "Primary and directional rays each traverse exactly two units of water")
+    try traceCheck(
+        error(rgb(try draw(tracer(medium(0), light: daylight))), white) < 0.0001,
+        "Rays that reach the boundary from above travel through dry space")
+
+    var spot = dark
+    spot.spotLights = [
+        TraceSpotLight(
+            positionAndRange: SIMD4(0, 1, 0, 4), directionAndOuterCos: SIMD4(0, -1, 0, 0.5),
+            intensityAndInnerCos: SIMD4(1, 1, 1, 0.9))
+    ]
+    let spotDry = rgb(try draw(tracer(nil, light: spot)))
+    try traceCheck(
+        spotDry.x > 0.5 && error(rgb(try draw(tracer(medium(), light: spot))), spotDry * expected(3)) < 0.0001,
+        "Spot attenuation uses its true endpoint in addition to the primary segment")
+
+    var emission = dark
+    emission.emissionScale.x = 1
+    emission.emissionTransport = true
+    try traceCheck(
+        error(rgb(try draw(tracer(medium(), light: emission, reflection: 1, emitter: true))), expected(4)) < 0.0001,
+        "A reflected emitter hit includes the water on the secondary segment")
+
+    var sky = dark
+    sky.skyHigh = white
+    sky.skyLow = white
+    let mirror = try tracer(medium(2, 0.75), light: sky, reflection: 1, temporal: .bounded)
+    try traceCheck(
+        error(rgb(try draw(mirror)), expected(2.75)) < 0.0001,
+        "A reflection that misses uses the finite environment optical cap")
+    camera.pos.y = 1.5
+    let moved = try draw(mirror)
+    let event = moved[10].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+    try traceCheck(
+        event == 0 && error(rgb(moved), expected(2.25)) < 0.0001,
+        "Reprojected indirect radiance uses the new camera-leg transmittance")
+    print("Water absorption, finite environment paths, and temporal camera distance checks passed.")
+}
+
+private func checkDielectricTransport(device: MTLDevice) throws {
+    let size = CGSize(width: 65, height: 90)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let white = V3(repeating: 1)
+    let air = TraceMaterial(pigment: white, reflection: .dielectric(1))
+    let emitter = TraceMaterial(pigment: white, emission: TraceEmission(channel: 1))
+    var light = TraceLighting(direction: V3(0, 1, 0), skyLow: .zero, skyHigh: .zero, directional: .zero)
+    light.emissionScale.x = 1
+    light.emissionTransport = true
+
+    func face(_ y: Float, down: Bool = false, x: Float = 0, halfWidth: Float = 12, material: UInt32 = 0)
+        -> TraceMesh
+    {
+        let points = [
+            V3(x - halfWidth, y, 4), V3(x + halfWidth, y, 4),
+            V3(x + halfWidth, y, -4), V3(x - halfWidth, y, -4),
+        ]
+        return TraceMesh(
+            vertices: points.map { TraceVertex(position: $0, normal: V3(0, down ? -1 : 1, 0)) },
+            indices: down ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3],
+            faces: Array(repeating: TraceFace(tag: 0x101 + material, material: material), count: 2))
+    }
+    let slab = [face(3), face(2, down: true)]
+    let floor = face(0, material: 1)
+    func fixture(
+        _ meshes: [TraceMesh], index: Float, sigma: Float = 0, samples: UInt32 = 1,
+        temporal: PathTracingSettings.Temporal = .off
+    ) throws -> PathTracer {
+        let input = TraceScene(
+            meshes: meshes, materials: [air, emitter],
+            medium: TraceMedium(
+                absorption: V3(repeating: sigma), boundaryY: 10, distantLightDistance: 8,
+                refractiveIndex: index),
+            instances: {
+                meshes.indices.map {
+                    TraceInstance(
+                        mesh: $0, tag: 0, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64($0))
+                }
+            }, lighting: { light })
+        return try renderer.makePathTracer(
+            input: input,
+            settings: PathTracingSettings(
+                denoise: .off, sampling: RaytraceSampling(samples: samples, bounces: 2),
+                diagnostics: true, temporal: temporal))
+    }
+    func draw(_ tracer: PathTracer, angle: Float = 0) throws -> [[UInt8]] {
+        let camera = Camera(
+            pos: V3(0, 4, 0), right: V3(cos(angle), sin(angle), 0), up: V3(0, 0, -1),
+            fwd: V3(sin(angle), -cos(angle), 0), focal: 40, aspect: 2,
+            cx: Float(grid.cols / 2) + 0.5, cy: Float(grid.rows / 2) + 0.5, orthographic: true)
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        return try readTraceDiagnostics(tracer, device: device)
+    }
+    func rgb(_ frame: [[UInt8]]) -> V3 {
+        let raw = frame[6].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+        return V3(raw.x, raw.y, raw.z) * raw.w
+    }
+
+    let water: Float = 4 / 3
+    let reflectance: Float = 1 / 49
+    let normal = rgb(try draw(fixture(slab + [floor], index: water, samples: 512)))
+    try traceCheck(
+        error(normal, white * pow(1 - reflectance, 2)) < 0.035,
+        "A two-interface air slab at normal incidence transmits the expected Fresnel fraction (\(normal))")
+
+    let angle = Float.pi / 6
+    let refractedX = 3 * tan(angle) + tan(asin(water * sin(angle)))
+    let receiver = face(0, x: refractedX, halfWidth: 0.13, material: 1)
+    try traceCheck(
+        rgb(try draw(fixture(slab + [receiver], index: water, samples: 32), angle: angle)).x > 0.75
+            && rgb(try draw(fixture(slab + [receiver], index: 1), angle: angle)).x < 0.0001,
+        "Snell refraction displaces the exit ray onto the predicted receiver")
+
+    let ceiling = face(5, down: true, material: 1)
+    let tir = rgb(try draw(fixture(slab + [ceiling], index: water), angle: .pi / 3))
+    try traceCheck(error(tir, white) < 0.0001, "Water-to-air rays above the critical angle reflect all radiance")
+
+    let overlap = [face(3), face(1.5, down: true), face(2.5), face(1, down: true), floor]
+    let attenuated = rgb(try draw(fixture(overlap, index: 1, sigma: log(2))))
+    try traceCheck(
+        error(attenuated, white * 0.25) < 0.0001,
+        "Index-matched overlapping air regions exclude exactly their union from absorption")
+
+    let temporal = try fixture(slab + [floor], index: water, temporal: .bounded)
+    _ = try draw(temporal)
+    let frame = try draw(temporal)
+    let event = frame[10].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+    try traceCheck(event & 255 == 12, "A primary dielectric hit rejects temporal surface radiance")
+    print("Dielectric Fresnel, Snell refraction, total internal reflection, air overlap, and history checks passed.")
+}
+
+private func checkThinTransmission(device: MTLDevice) throws {
+    let size = CGSize(width: 65, height: 90)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let white = V3(repeating: 1)
+    let up = V3(0, 1, 0)
+    let dark = TraceLighting(direction: up, skyLow: .zero, skyHigh: .zero, directional: .zero)
+    let camera = Camera(
+        pos: V3(0, 1, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: -up,
+        focal: 40, aspect: 2, cx: Float(grid.cols / 2) + 0.5, cy: Float(grid.rows / 2) + 0.5,
+        orthographic: true)
+
+    func plate(
+        _ y: Float, x: Float = 0, width: Float = 6, down: Bool = false, material: UInt32 = 0,
+        samplesEmission: Bool = false
+    ) -> TraceMesh {
+        let points = [
+            V3(x - width, y, width), V3(x + width, y, width),
+            V3(x + width, y, -width), V3(x - width, y, -width),
+        ]
+        return TraceMesh(
+            vertices: points.map { TraceVertex(position: $0, normal: down ? -up : up) },
+            indices: down ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3],
+            faces: Array(repeating: TraceFace(tag: 0x101 + material * 0x100, material: material), count: 2),
+            samplesEmission: samplesEmission)
+    }
+    let sheet = plate(0)
+    let emitter = TraceMaterial(pigment: white, emission: TraceEmission(channel: 1))
+    func draw(
+        _ transmission: Float, light: TraceLighting, extra: [TraceMesh] = [], medium: TraceMedium? = nil,
+        mis: Bool = true, samples: UInt32 = 1
+    ) throws -> V3 {
+        let meshes = [sheet] + extra
+        let input = TraceScene(
+            meshes: meshes,
+            materials: [TraceMaterial(pigment: white, twoSided: true, thinTransmission: transmission), emitter],
+            medium: medium,
+            instances: {
+                meshes.indices.map {
+                    TraceInstance(
+                        mesh: $0, tag: 0, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64($0))
+                }
+            }, lighting: { light })
+        let tracer = try renderer.makePathTracer(
+            input: input,
+            settings: PathTracingSettings(
+                multipleImportance: mis, denoise: .off, sampling: RaytraceSampling(samples: samples, bounces: 1),
+                diagnostics: true))
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        let bytes = try readTraceDiagnostics(tracer, device: device)[6]
+        let raw = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+        return V3(raw.x, raw.y, raw.z) * raw.w
+    }
+    var front = dark
+    front.directional = white
+    var back = front
+    back.direction = -up
+    try traceCheck(
+        error(try draw(0, light: front), white) < 0.0001 && error(try draw(0, light: back), .zero) < 0.0001
+            && error(try draw(0.25, light: front), white * 0.75) < 0.0001
+            && error(try draw(0.25, light: back), white * 0.25) < 0.0001,
+        "Thin diffuse transport partitions matched directional front and back illumination")
+    try traceCheck(
+        error(try draw(0.25, light: back, extra: [plate(-0.5, material: 1)]), .zero) < 0.0001,
+        "Occlusion is evaluated from the back side of a thin sheet")
+
+    let water = TraceMedium(absorption: V3(log(2), log(3), 0), boundaryY: 4, distantLightDistance: 2)
+    try traceCheck(
+        error(try draw(0.25, light: back, medium: water), V3(1 / 8, 1 / 27, 1) * 0.25) < 0.0001,
+        "Thin transmission retains water attenuation on both sides of the sheet")
+
+    var spot = dark
+    spot.spotLights = [
+        TraceSpotLight(
+            positionAndRange: SIMD4(0, -1, 0, 4), directionAndOuterCos: SIMD4(0, 1, 0, 0.5),
+            intensityAndInnerCos: SIMD4(1, 1, 1, 0.9))
+    ]
+    try traceCheck(
+        error(try draw(0.25, light: spot), white * (0.25 * pow(15.0 / 16, 2))) < 0.0001,
+        "Spotlights can illuminate the opposite side with their ordinary falloff")
+
+    var emission = dark
+    emission.emissionScale.x = 1
+    emission.emissionTransport = true
+    let bounceEmitter = plate(-0.02, width: 100, material: 1)
+    try traceCheck(
+        error(try draw(1, light: emission, extra: [bounceEmitter], samples: 32), white) < 0.0001
+            && error(try draw(0, light: emission, extra: [bounceEmitter], samples: 32), .zero) < 0.0001,
+        "The thin BSDF crosses the sheet and preserves emitter radiance at full transmission")
+
+    let upperLight = plate(0.75, x: 1, width: 0.5, down: true, material: 1, samplesEmission: true)
+    let lowerLight = plate(-0.75, x: 1, width: 0.5, material: 1, samplesEmission: true)
+    let upper = try draw(0.25, light: emission, extra: [upperLight], samples: 1024)
+    let lower = try draw(0.25, light: emission, extra: [lowerLight], samples: 1024)
+    let lowerNEE = try draw(0.25, light: emission, extra: [lowerLight], mis: false, samples: 1024)
+    try traceCheck(
+        lower.x > 0.01 && error(upper, lower * 3) < 0.009 && error(lower, lowerNEE) < 0.004,
+        "Front and back area paths agree with the lobe weights and MIS (\(upper), \(lower), \(lowerNEE))")
+    print("Thin diffuse transmission, back-side visibility, water attenuation, and area MIS checks passed.")
+}
+
+private func checkSingleScattering(device: MTLDevice) throws {
+    let size = CGSize(width: 65, height: 90)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let white = V3(repeating: 1)
+    let absorption = V3(0.2, 0.1, 0)
+    let scattering: Float = 0.25
+    let distance: Float = 3
+    let cap: Float = 4
+    let towardLight = V3(1, 0, 0)
+    var camera = Camera(
+        pos: V3(0, 1, 0), right: V3(1, 0, 0), up: V3(0, 1, 0), fwd: V3(0, 0, -1),
+        focal: 40, aspect: 2, cx: Float(grid.cols / 2) + 0.5, cy: Float(grid.rows / 2) + 0.5,
+        orthographic: true)
+
+    func quad(_ points: [V3], normal: V3, material: UInt32 = 0) -> TraceMesh {
+        TraceMesh(
+            vertices: points.map { TraceVertex(position: $0, normal: normal) },
+            indices: [0, 1, 2, 0, 2, 3],
+            faces: Array(repeating: TraceFace(tag: 0x101, material: material), count: 2))
+    }
+    let wall = quad(
+        [V3(-3, -1, -3), V3(3, -1, -3), V3(3, 3, -3), V3(-3, 3, -3)], normal: V3(0, 0, 1), material: 1)
+    let blocker = quad(
+        [V3(1, -1, 1), V3(1, -1, -5), V3(1, 3, -5), V3(1, 3, 1)], normal: towardLight)
+    func draw(
+        _ meshes: [TraceMesh], direction: V3 = V3(1, 0, 0), active: Bool = true,
+        sigmaA: V3? = nil, sigmaS: Float? = nil, temporal: PathTracingSettings.Temporal = .off,
+        exposure: Float = 1
+    ) throws -> [[UInt8]] {
+        let light = TraceLighting(
+            direction: direction, skyLow: .zero, skyHigh: .zero, directional: active ? white : .zero,
+            emissionScale: SIMD4(active ? 0 : 1, 0, 0, 0))
+        let input = TraceScene(
+            meshes: meshes,
+            materials: [
+                TraceMaterial(pigment: .zero), TraceMaterial(pigment: white, emission: TraceEmission(channel: 1)),
+            ],
+            resolveExposure: exposure,
+            medium: TraceMedium(
+                absorption: sigmaA ?? absorption, boundaryY: 2, distantLightDistance: cap,
+                scattering: sigmaS ?? scattering),
+            instances: {
+                meshes.indices.map {
+                    TraceInstance(
+                        mesh: $0, tag: 0, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64($0))
+                }
+            }, lighting: { light })
+        let tracer = try renderer.makePathTracer(
+            input: input,
+            settings: PathTracingSettings(denoise: .off, diagnostics: true, temporal: temporal))
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        return try readTraceDiagnostics(tracer, device: device)
+    }
+    func value(_ bytes: [UInt8]) -> SIMD4<Float> {
+        bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+    }
+    func rgb(_ value: SIMD4<Float>) -> V3 { V3(value.x, value.y, value.z) }
+    func expected(_ view: Float, light: Float) -> V3 {
+        func channel(_ sigmaA: Float) -> Float {
+            let sigmaT = sigmaA + scattering
+            return scattering / (4 * .pi) * exp(-sigmaT * light) * (1 - exp(-sigmaT * view)) / sigmaT
+        }
+        return V3(channel(absorption.x), channel(absorption.y), channel(absorption.z))
+    }
+    let lit = try draw([wall])
+    let volume = value(lit[7])
+    try traceCheck(
+        volume.w == 6 && error(rgb(volume), expected(distance, light: cap)) < 0.00001,
+        "Directional single scattering matches the analytical homogeneous RGB integral (\(volume))")
+    let shadow = value(try draw([wall, blocker])[7])
+    let reversed = value(try draw([wall, blocker], direction: -towardLight)[7])
+    try traceCheck(
+        shadow.w == 6 && rgb(shadow) == .zero && error(rgb(reversed), rgb(volume)) < 0.00001,
+        "Volume illumination is occluded and responds to directional changes")
+
+    let miss = try draw([blocker], direction: -towardLight, temporal: .bounded)
+    let missTag = miss[1].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+    try traceCheck(
+        missTag == 0 && miss[2][center * 4 + 3] != 0
+            && error(rgb(value(miss[11])), expected(cap, light: cap)) < 0.00001,
+        "A miss shows volume glyphs within the optical cap without claiming a surface or history")
+    let exposedMiss = try draw([blocker], direction: -towardLight, temporal: .bounded, exposure: 1.25)
+    let exposedRed = Int((expected(cap, light: cap).x * 1.25 * 255).rounded())
+    try traceCheck(
+        exposedMiss[11] == miss[11] && abs(Int(exposedMiss[2][center * 4]) - exposedRed) <= 1,
+        "Resolve exposure scales displayed volume on a miss while preserving the physical volume plane")
+    try traceCheck(
+        try draw([wall], temporal: .bounded)[11] == lit[7],
+        "Surface temporal accumulation leaves the separate deterministic volume plane intact")
+
+    let withoutSource = try draw([wall], active: false)
+    let absorptionOnly = try draw([wall], active: false, sigmaA: absorption + scattering, sigmaS: 0)
+    try traceCheck(
+        Array(withoutSource.dropLast()) == absorptionOnly && value(withoutSource[7]) == .zero,
+        "With no incident light, scattering extinction matches equivalent absorption and adds no radiance")
+
+    camera.pos.y = 3
+    let dry = try draw([blocker], direction: -towardLight)
+    try traceCheck(value(dry[7]) == .zero, "A primary miss above the waterline launches no volume queries")
+    camera.fwd = V3(0, -1, 0)
+    camera.up = V3(0, 0, -1)
+    let floor = quad(
+        [V3(-3, -1, 3), V3(3, -1, 3), V3(3, -1, -3), V3(-3, -1, -3)], normal: V3(0, 1, 0), material: 1)
+    let crossing = value(try draw([floor])[7])
+    try traceCheck(
+        error(rgb(crossing), expected(3, light: cap)) < 0.00001,
+        "A ray that crosses the waterline integrates only the submerged part of the camera path")
+    print("Homogeneous volume radiance, directional occlusion, miss glyphs, and extinction checks passed.")
+}
+
+private func checkFocusedDirectionalLight(device: MTLDevice) throws {
+    let size = CGSize(width: 65, height: 90)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let up = V3(0, 1, 0)
+    let white = V3(repeating: 1)
+    let direction = V3(0.6, 0.8, 0)
+    let index: Float = 4 / 3
+    let sigma: Float = 0.1
+    let camera = Camera(
+        pos: V3(0, 1, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: -up,
+        focal: 40, aspect: 2, cx: Float(grid.cols / 2) + 0.5, cy: Float(grid.rows / 2) + 0.5,
+        orthographic: true)
+
+    func plate(y: Float, x: Float = 0, span: Float = 5, tag: UInt32) -> TraceMesh {
+        let vertices = [
+            V3(x - span, y, span), V3(x + span, y, span), V3(x + span, y, -span), V3(x - span, y, -span),
+        ]
+        return TraceMesh(
+            vertices: vertices.map { TraceVertex(position: $0, normal: up) },
+            indices: [0, 1, 2, 0, 2, 3], faces: Array(repeating: TraceFace(tag: tag), count: 2))
+    }
+    let floor = plate(y: 0, tag: 0x101)
+    let flat = TraceSurfaceWaves(first: .zero, second: .zero, third: .zero)
+    func render(
+        _ waves: TraceSurfaceWaves?, blocker: TraceMesh? = nil, sun: V3? = nil, samples: UInt32 = 1,
+        boundaryY: Float = 2
+    ) throws -> (radiance: V3, shadow: V3) {
+        let meshes = [floor] + (blocker.map { [$0] } ?? [])
+        let input = TraceScene(
+            meshes: meshes, materials: [TraceMaterial(pigment: white)],
+            medium: TraceMedium(
+                absorption: V3(repeating: sigma), boundaryY: boundaryY, distantLightDistance: 8, refractiveIndex: index),
+            surfaceWaves: waves.map { value in { value } },
+            instances: {
+                meshes.indices.map {
+                    TraceInstance(
+                        mesh: $0, tag: 0, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: UInt64($0))
+                }
+            },
+            lighting: { TraceLighting(direction: sun ?? direction, skyLow: .zero, skyHigh: .zero, directional: white) })
+        let tracer = try renderer.makePathTracer(
+            input: input,
+            settings: PathTracingSettings(
+                denoise: .off, sampling: RaytraceSampling(samples: samples, bounces: 1), diagnostics: true))
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+        let frame = try readTraceDiagnostics(tracer, device: device)
+        let raw = frame[6].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+        let effects = frame[4].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 16, as: SIMD4<Float>.self) }
+        return (V3(raw.x, raw.y, raw.z) * raw.w, V3(effects.x, effects.y, effects.w))
+    }
+    let sine = direction.x / index
+    let cosine = sqrt(1 - sine * sine)
+    let rs = (direction.y - index * cosine) / (direction.y + index * cosine)
+    let rp = (index * direction.y - cosine) / (index * direction.y + cosine)
+    let expected = white * (direction.y * (1 - (rs * rs + rp * rp) / 2) * exp(-sigma * (1 + 2 / cosine)))
+    try traceCheck(
+        error(try render(flat).radiance, expected) < 0.0001,
+        "A flat interface matches analytical Snell/Fresnel directional energy and optical distance")
+    let shallow = try render(flat, sun: up, boundaryY: 0.002)
+    let broad = try render(nil, sun: up, boundaryY: 0.002)
+    try traceCheck(
+        shallow.radiance.x.isFinite && shallow.radiance.x > 0 && shallow.shadow.y == broad.shadow.y,
+        "A focused connection ending within the shadow bias keeps finite light without a visibility query")
+    let bent = try render(flat, blocker: plate(y: 0.9, x: 0.9 * sine / cosine, span: 0.06, tag: 0x404))
+    try traceCheck(
+        bent.radiance == .zero && bent.shadow.x == 4 && bent.shadow.y == 1,
+        "The finite bent shadow ray detects the actual blocker exactly once")
+    for y: Float in [0.9, 2.5] {
+        let x = y < 2 ? y * direction.x / direction.y : y * sine / cosine
+        try traceCheck(
+            error(try render(flat, blocker: plate(y: y, x: x, span: 0.06, tag: 0x404)).radiance, expected) < 0.0001,
+            "Blockers on the straight leg or beyond the entry do not block the focused light")
+    }
+    let sun = simd_normalize(V3(1, 0.2, 0))
+    try traceCheck(
+        try render(flat, sun: sun).radiance == render(nil, sun: sun).radiance,
+        "At grazing incidence the tracer smoothly returns to the broad directional model")
+    let trough = TraceSurfaceWaves(first: SIMD4(4, 0, 0.02, 0.4), second: .zero, third: .zero)
+    let crest = TraceSurfaceWaves(first: SIMD4(4, 0, 0.02, 3.5), second: .zero, third: .zero)
+    let a = try render(trough).radiance
+    let b = try render(crest).radiance
+    try traceCheck(
+        error(a, b) > 0.01 && a == (try render(trough, samples: 4).radiance),
+        "Changing the wave phase changes focused irradiance independently of trace sample count")
+    print(
+        "Flat-interface optics, bent geometry visibility, angular fallback, and deterministic caustic phase checks passed."
+    )
+}
+
 private func checkTemporalHistory(device: MTLDevice) throws {
     let size = CGSize(width: 165, height: 110)
     let grid = GridMetrics(pixels: size, cellWidth: 5)
@@ -672,6 +1251,178 @@ private func checkTemporalHistory(device: MTLDevice) throws {
         try read(camera, renderer: otherRenderer, tracer: other, pass: otherPass).0.x == 2,
         "A different viewport validates its own previous pose after world changes")
     print("Temporal camera, rigid motion, 65-instance upload, disocclusion, and viewport checks passed.")
+}
+
+private func checkReefDeformation(device: MTLDevice) throws {
+    let size = CGSize(width: 960, height: 600)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let scene = ReefScene(cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+    scene.advance(7.25)
+    let camera = scene.cam
+    let settings = PathTracingSettings(diagnostics: true, temporal: .bounded)
+    var input = try scene.makeTraceInput(device: device)
+    guard let waves = input.surfaceWaves else { throw offscreenFailure("Missing Reef surface waves.") }
+    var invalidWaves = false
+    input.surfaceWaves = {
+        invalidWaves ? TraceSurfaceWaves(first: SIMD4(0, 0, -1, 0), second: .zero, third: .zero) : waves()
+    }
+    let tracer = try renderer.makePathTracer(input: input, settings: settings)
+    func draw(_ tracer: PathTracer, camera: Camera) throws -> [[UInt8]] {
+        try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: scene.style, pass: pass, present: nil))
+        return try readTraceDiagnostics(tracer, device: device)
+    }
+    func read<T>(_ layer: [UInt8], _ type: T.Type) -> [T] {
+        stride(from: 0, to: layer.count, by: MemoryLayout<T>.stride).map { offset in
+            layer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
+        }
+    }
+    let first = try draw(tracer, camera: camera)
+    var shifted = camera
+    shifted.pos.x += 0.01
+    _ = try draw(tracer, camera: shifted)
+    try traceCheck(
+        tracer.acceleration.deformRefits == 0 && tracer.acceleration.refits == 0
+            && tracer.acceleration.rebuilds == 0, "Reef camera motion leaves frozen geometry alone")
+
+    scene.advance(1 / 60)
+    invalidWaves = true
+    do {
+        _ = try draw(tracer, camera: camera)
+        throw offscreenFailure("Expected invalid Reef waves to reject the frame.")
+    } catch let error as PathTracingError {
+        try traceCheck(error.localizedDescription == "Invalid path tracing surface waves.", "Reject invalid live waves")
+    }
+    try traceCheck(tracer.acceleration.deformRefits == 0, "A rejected frame leaves the deformation pose untouched")
+    invalidWaves = false
+    var last = try draw(tracer, camera: camera)
+    for _ in 1..<8 {
+        scene.advance(1 / 60)
+        last = try draw(tracer, camera: camera)
+    }
+    try traceCheck(
+        tracer.acceleration.deformRefits == 8 && tracer.acceleration.refits == 8
+            && tracer.acceleration.rebuilds == 0, "One dynamic mesh and instance refit per Reef tick")
+
+    let firstTags = read(first[1], UInt32.self)
+    let lastTags = read(last[1], UInt32.self)
+    let firstSurface = read(first[0], SIMD4<Float>.self)
+    let lastSurface = read(last[0], SIMD4<Float>.self)
+    let events = read(last[10], UInt32.self)
+    let groups: [(String, (UInt32) -> Bool)] = [
+        ("fish", { $0 == 1 }), ("coral", { (20..<100).contains($0) }), ("tentacle", { $0 >= 100 }),
+    ]
+    for (name, includes) in groups {
+        let stable = lastTags.indices.filter { firstTags[$0] == lastTags[$0] && includes(lastTags[$0] >> 8) }
+        let changed = stable.filter { abs(firstSurface[$0].w - lastSurface[$0].w) > 0.0001 }
+        try traceCheck(!changed.isEmpty, "Reef \(name) intersections move while the camera is fixed")
+        try traceCheck(changed.contains { events[$0] == 0 }, "Reef \(name) deformed hits reuse valid history")
+        print(
+            "Reef \(name): \(changed.count) moved same-owner hits, \(changed.filter { events[$0] == 0 }.count) accepted."
+        )
+    }
+    try traceCheck(
+        lastTags.indices.contains {
+            firstTags[$0] == 0x902 && lastTags[$0] == 0x902
+                && firstSurface[$0].w == lastSurface[$0].w && events[$0] == 0
+        }, "Reef sand retains geometry and history during the refit")
+
+    let fresh = try renderer.makePathTracer(input: scene.makeTraceInput(device: device), settings: settings)
+    let rebuilt = try draw(fresh, camera: camera)
+    try traceCheck(last[1] == rebuilt[1], "Reef refit and fresh build agree on visible owners")
+    let rebuiltSurface = read(rebuilt[0], SIMD4<Float>.self)
+    try traceCheck(
+        zip(lastSurface, rebuiltSurface).allSatisfy { a, b in
+            simd_reduce_max(abs(a - b)) < 0.0001
+        }, "Reef refit and fresh build agree on visible surface normals and depth")
+}
+
+private func checkDeformingGlyphs(device: MTLDevice) throws {
+    let size = CGSize(width: 165, height: 110)
+    let grid = GridMetrics(pixels: size, cellWidth: 5)
+    let renderer = try traceFixtureRenderer(device, grid: grid)
+    let pass = try traceFixturePass(size, device: device)
+    let style = SpheresIndependentScene(cols: grid.cols, rows: grid.rows, cellAspect: 2).style
+    let camera = Camera(
+        pos: V3(0, 2, 0), right: V3(1, 0, 0), up: V3(0, 0, -1), fwd: V3(0, -1, 0),
+        focal: 12, aspect: 2, cx: Float(grid.cols) / 2, cy: Float(grid.rows) / 2, orthographic: true)
+    let center = grid.cols / 2 + (grid.rows / 2) * grid.cols
+    let library = try device.makeLibrary(
+        source: """
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Vertex { float3 position, normal; };
+            kernel void slide(const device Vertex *rest [[buffer(0)]], device Vertex *posed [[buffer(1)]],
+                              constant float4 &pose [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+                Vertex v = rest[i];
+                v.position.x += pose.x;
+                posed[i] = v;
+            }
+            """, options: nil)
+    guard let parameters = device.makeBuffer(length: 16) else { throw offscreenFailure("Missing slide parameters.") }
+    let pipeline = try library.computePipeline("slide")
+    let settings = PathTracingSettings(diagnostics: true, temporal: .bounded)
+    let oldGlyph = ch("=") - 32, brightGlyph = ch("+") - 32
+    func run(tracking: Bool, shift: Float, split: Bool = false) throws -> (glyph: UInt8, transport: [[UInt8]]) {
+        let points =
+            split
+            ? [
+                V3(-2, 0, -1), V3(0.003, 0, 6), V3(0.003, 0, -1),
+                V3(0.003, 0, -1), V3(0.003, 0, 6), V3(2, 0, -1),
+            ]
+            : [V3(-2, 0, -1), V3(-2, 0, 6), V3(4, 0, -1)]
+        let mesh = TraceMesh(
+            vertices: points.map { TraceVertex(position: $0, normal: V3(0, 1, 0)) },
+            indices: points.indices.map(UInt32.init), faces: Array(repeating: TraceFace(), count: points.count / 3))
+        var pose: Float = 0
+        var strength: Float = 0.49
+        let input = TraceScene(
+            meshes: [mesh], materials: [TraceMaterial(pigment: V3(repeating: 1))],
+            deformation: TraceDeformation(
+                mesh: 0, pose: { SIMD4(pose, 0, 0, 0) }, pipeline: pipeline, parameters: parameters,
+                tracksGlyphMotion: tracking),
+            instances: {
+                [
+                    TraceInstance(
+                        mesh: 0, tag: 0x102, materialBase: 0, translation: .zero,
+                        linear: matrix_identity_float3x3, normal: matrix_identity_float3x3)
+                ]
+            },
+            lighting: {
+                TraceLighting(
+                    direction: V3(0, 1, 0), skyLow: .zero, skyHigh: .zero, directional: V3(repeating: strength))
+            })
+        let tracer = try renderer.makePathTracer(input: input, settings: settings)
+        func draw() throws -> [[UInt8]] {
+            try waitForRaytrace(renderer.drawTrace(tracer, camera: camera, style: style, pass: pass, present: nil))
+            return try readTraceDiagnostics(tracer, device: device)
+        }
+        let first = try draw()
+        try traceCheck(first[2][center * 4 + 3] == oldGlyph, "Start below the glyph threshold")
+        pose = shift
+        strength = 0.51
+        let last = try draw()
+        let tag = last[1].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+        let event = last[10].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: center * 4, as: UInt32.self) }
+        try traceCheck(tag == 0x102 && event == 0, "The sampled triangle remains covered and reuses radiance history")
+        return (last[2][center * 4 + 3], [last[6], last[8]])
+    }
+
+    let frozen = try run(tracking: true, shift: 0)
+    let legacy = try run(tracking: false, shift: 2.0 / 24)
+    let moved = try run(tracking: true, shift: 2.0 / 24)
+    try traceCheck(
+        frozen.glyph == oldGlyph && legacy.glyph == oldGlyph && moved.glyph == brightGlyph,
+        "Deforming glyphs retain hysteresis when still and release it during fast movement")
+    try traceCheck(legacy.transport == moved.transport, "Glyph motion leaves temporal radiance unchanged")
+
+    let neighbor = try run(tracking: false, shift: -0.02, split: true)
+    let crossed = try run(tracking: true, shift: -0.02, split: true)
+    try traceCheck(
+        neighbor.glyph == oldGlyph && crossed.glyph == brightGlyph,
+        "A neighboring primitive match cannot authorize reusing the old glyph in this cell")
+    print("Deforming glyph motion, stationary hold, and same-cell primitive checks passed.")
 }
 
 private func checkDeformingHistory(device: MTLDevice, queue: MTLCommandQueue) throws {
@@ -806,7 +1557,7 @@ private func checkIndexedOceanDrive(device: MTLDevice) throws {
     let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
     let scene = OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
-        geometry: OceanDriveGeometry(mesh: mesh))
+        geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let tracer = try renderer.makePathTracer(
         input: scene.makeTraceInput(device: device, options: OceanDriveTraceOptions(pass: .visibility)),
@@ -1262,7 +2013,7 @@ private func checkTracedBrakes(device: MTLDevice) throws {
     let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [leader, follower])
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
     let scene = OceanDriveScene(
-        cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7, lens: lens, traffic: traffic)
+        cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7, lens: lens, traffic: traffic, clock: .fixed(0))
     try traceCheck(
         scene.geometry.missingBundledAssets(traffic: true).isEmpty, "Required production street and vehicle assets")
     let renderer = try traceFixtureRenderer(device, grid: grid)

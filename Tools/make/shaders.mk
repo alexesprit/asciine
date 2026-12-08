@@ -43,7 +43,7 @@ $(foreach scene,$(SHADER_SCENES),$(eval $(call scene_library,$(scene),-legacy,le
 
 $(SHADER_DIR)/PathTrace.metallib: $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air
 
-$(METAL_DIR)/PathTrace.air: $(GRID_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h
+$(METAL_DIR)/PathTrace.air: $(GRID_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h $(GRID_DIR)/DisplayTransfer.h
 $(METAL_DIR)/TraceGrid.air: $(GRID_DIR)/Grid.metal $(GRID_DIR)/Grid.h
 $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
 	@mkdir -p $(@D)

@@ -1,4 +1,5 @@
 #include <metal_stdlib>
+#include "DisplayTransfer.h"
 using namespace metal;
 
 struct Uniforms {
@@ -16,6 +17,10 @@ vertex VOut ascii_vertex(uint vid [[vertex_id]]) {
     VOut o;
     o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
     return o;
+}
+
+static float3 decodeSRGB(float3 color) {
+    return select(pow((color + 0.055f) / 1.055f, float3(2.4f)), color / 12.92f, color <= 0.04045f);
 }
 
 template <bool scalar>
@@ -37,9 +42,16 @@ static float4 composite(VOut in, constant Uniforms &u,
     float3 col = mix(u.gradientTop.rgb, u.gradientBottom.rgb, smoothstep(0.0, 0.9, uv.y));
     float2 v = uv - float2(0.5, 0.42);
     col *= 1.0 - 0.55 * dot(v, v);
+    uint presentationFlags = uint(u.gradientBottom.w);
+    bool linearLight = (presentationFlags & 1u) != 0;
+    bool additiveUncovered = (presentationFlags & 2u) != 0 && !is_null_texture(coverage) && !covered;
+    // The background and backing are authored in display space.
+    if (linearLight) col = decodeSRGB(col);
     if (u.surfaceBacking.a > 0 && covered) {
-        col = mix(col, u.surfaceBacking.rgb, u.surfaceBacking.a);
+        float3 backing = linearLight ? decodeSRGB(u.surfaceBacking.rgb) : u.surfaceBacking.rgb;
+        col = mix(col, backing, u.surfaceBacking.a);
     }
+    float3 backdrop = col;
     col += halo * u.gradientTop.w;
 
     if (inGrid) {
@@ -53,9 +65,11 @@ static float4 composite(VOut in, constant Uniforms &u,
             }
             float a = atlas.read(uint2(gi * int(u.cw) + lp.x, lp.y)).r;
             col = mix(col, c.rgb, a);
+            // Restore displaced backdrop while preserving the existing glow weighting.
+            if (additiveUncovered) col += backdrop * a;
         }
     }
-    return float4(col, 1.0);
+    return float4(linearLight ? encodeSRGB(col) : col, 1.0);
 }
 
 fragment float4 ascii_fragment(VOut in [[stage_in]],

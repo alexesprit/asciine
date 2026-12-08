@@ -56,7 +56,7 @@ struct RaytraceOptions {
 
     var mode = Mode.rt1
     var scene = SceneChoice.spheres
-    var clock = OceanDriveClock.fixed(0)
+    var clock: SceneClock?
     var rain = RainMode.off
     var weatherPreset: WeatherPreset?
     var weatherSpeed: Float = 1
@@ -91,6 +91,8 @@ struct RaytraceOptions {
     var scale: CGFloat = 1
     var cellScale = CellScale.normal
     var glyphStyle = GlyphStyle.classic
+    var outputTransform: TraceOutputTransform?
+    var cameraZOffset: Float = 0
     var time: Float = 7.25
     var frozen = false
     var progressive = false
@@ -108,6 +110,8 @@ struct RaytraceOptions {
     var asset: String?
     var requireAssets = false
     var diagnostics: String?
+    var aquariumDiagnostics: NSDictionary?
+    var aquariumInspection: ReefTraceInspection?
     var benchmark = false
     var benchmarkFrames: Int?
     var benchmarkLayer = false
@@ -169,6 +173,16 @@ struct RaytraceOptions {
                         throw offscreenFailure("Expected --glyph-style \(GlyphStyle.arguments).")
                     }
                     glyphStyle = value
+                case "--output-transform":
+                    guard let mode = TraceOutputTransform(rawValue: value) else {
+                        throw offscreenFailure("Expected --output-transform legacy|bounded-peak.")
+                    }
+                    outputTransform = mode
+                case "--camera-z-offset":
+                    guard let offset = Float(value), (-3...8).contains(offset) else {
+                        throw offscreenFailure("Expected --camera-z-offset in -3...8 scene units.")
+                    }
+                    cameraZOffset = offset
                 case "--cell-scale":
                     guard cellScaleArgument == nil else { throw offscreenFailure("Repeated option --cell-scale.") }
                     cellScaleArgument = value
@@ -222,12 +236,11 @@ struct RaytraceOptions {
                         throw offscreenFailure("Expected --scene aquarium|spheres|ocean-drive.")
                     }
                     self.scene = scene
-                case "--ocean-time":
-                    guard let clock = OceanDriveClock(argument: value), clock != .local else {
-                        throw offscreenFailure("Expected --ocean-time HH:MM or cycle.")
+                case "--time-of-day":
+                    guard let clock = SceneClock(argument: value) else {
+                        throw offscreenFailure("Expected --time-of-day local|cycle|HH:MM.")
                     }
                     self.clock = clock
-                    oceanOptions = true
                 case "--emission":
                     guard let emission = Emission(rawValue: value) else {
                         throw offscreenFailure("Expected --emission off|visible|transport.")
@@ -339,6 +352,32 @@ struct RaytraceOptions {
                     self.time = time
                 case "--out": output = value
                 case "--diagnostics": diagnostics = value
+                case "--aquarium-diagnostics":
+                    guard let data = value.data(using: .utf8),
+                        let fields = try JSONSerialization.jsonObject(with: data) as? NSDictionary,
+                        fields.allKeys.allSatisfy({
+                            [
+                                "directional", "sky", "waves", "background", "backgroundVariation", "glow",
+                                "anemone", "sand", "fishChroma", "keySide",
+                                "anemoneBody", "anemoneTip", "sandWarmth", "waterPalette", "sandRamp", "waterOptics",
+                            ].contains(
+                                $0 as? String ?? "")
+                        }), fields.allValues.allSatisfy({ ($0 as? NSNumber)?.floatValue.isFinite == true })
+                    else { throw offscreenFailure("Expected an Aquarium diagnostic multiplier JSON object.") }
+                    aquariumDiagnostics = fields
+                case "--aquarium-inspection":
+                    guard let data = value.data(using: .utf8),
+                        let fields = try JSONSerialization.jsonObject(with: data) as? NSDictionary,
+                        fields.allKeys.allSatisfy({ ReefTraceInspection.keys.contains($0 as? String ?? "") }),
+                        fields.allValues.allSatisfy({
+                            guard let number = ($0 as? NSNumber)?.floatValue else { return false }
+                            return number.isFinite && (0...2).contains(number)
+                        }), (fields["exposure"] as? NSNumber)?.floatValue != 0
+                    else {
+                        throw offscreenFailure(
+                            "Expected Aquarium capture-only transport multipliers in 0...2 (exposure > 0).")
+                    }
+                    aquariumInspection = ReefTraceInspection(fields)
                 case "--samples", "--bounces", "--seed", "--trace-seed", "--sample-seed", "--accumulate",
                     "--reference-spp",
                     "--sequence",
@@ -395,11 +434,11 @@ struct RaytraceOptions {
         guard !(window && benchmark), window || (frames == nil && windowFPS == 60),
             diagnostics == nil || (!window && !benchmark)
         else { throw offscreenFailure("Diagnostics require an offscreen capture. Use --frames with --window.") }
-        if scene == .aquarium && mode.rasterBackend == nil {
-            throw offscreenFailure("Aquarium requires a raster mode.")
+        guard clock == nil || scene.supportsTimeOfDay else {
+            throw offscreenFailure("--time-of-day requires --scene aquarium or ocean-drive.")
         }
         guard !oceanOptions || scene == .oceanDrive else {
-            throw offscreenFailure("Ocean time and rain require --scene ocean-drive.")
+            throw offscreenFailure("Ocean Drive weather options require --scene ocean-drive.")
         }
         guard !hasLampEmissionOverride || (mode.rasterBackend == nil && asset == nil) else {
             throw offscreenFailure("Directional street lamp emission requires ray tracing without --asset.")
@@ -438,6 +477,12 @@ struct RaytraceOptions {
         if cpuPalms && (!frozen || mode.rasterBackend != nil) {
             throw offscreenFailure("--cpu-palms requires a frozen ray tracing capture.")
         }
+        if outputTransform != nil && mode != .rt4 {
+            throw offscreenFailure("--output-transform requires RT4.")
+        }
+        if scene == .aquarium && outputTransform != nil {
+            throw offscreenFailure("--output-transform is unavailable for Aquarium.")
+        }
         if reflectionHistory && denoise != .adaptive {
             throw offscreenFailure("--reflection-history requires adaptive denoising.")
         }
@@ -463,8 +508,8 @@ struct RaytraceOptions {
         }
         if soak != nil {
             guard !window, !benchmark, !frozen, sequence == 1, diagnostics == nil,
-                scene == .oceanDrive, mode.rasterBackend == nil
-            else { throw offscreenFailure("--soak requires an advancing offscreen Ocean Drive RT run.") }
+                scene.supportsPathTracing, mode.rasterBackend == nil
+            else { throw offscreenFailure("--soak requires an advancing offscreen path tracing run.") }
         }
         if progressive {
             guard sequence > 1 || (frozen && (window || benchmark)) else {
@@ -555,7 +600,8 @@ final class RaytraceExperiment {
             weatherOverride = override
         }
         let sceneOptions = SceneOptions(
-            rain: options.rain, clock: options.clock, environment: ProcessInfo.processInfo.environment,
+            rain: options.rain, clock: options.clock ?? .local,
+            environment: ProcessInfo.processInfo.environment,
             weatherOverride: weatherOverride, weatherSpeed: options.weatherSpeed)
         let aspect = Float(metrics.cellH) / Float(metrics.cellW)
         var inspected = inspection
@@ -597,6 +643,15 @@ final class RaytraceExperiment {
             phase: options.moonPhase.map(Double.init),
             angle: options.moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
         scene.advance(options.time)
+        if options.aquariumInspection != nil && (options.scene != .aquarium || options.mode != .rt4) {
+            throw offscreenFailure("--aquarium-inspection requires Aquarium RT4.")
+        }
+        if let fields = options.aquariumDiagnostics {
+            guard let reef = scene as? ReefScene else {
+                throw offscreenFailure("--aquarium-diagnostics requires Aquarium.")
+            }
+            reef.configureDiagnostics(ReefDiagnosticOverrides(fields))
+        }
         if options.requireAssets, let ocean = scene as? OceanDriveScene {
             let missing = ocean.geometry.missingBundledAssets(traffic: sceneOptions.trafficEnabled)
             guard missing.isEmpty else {
@@ -616,13 +671,18 @@ final class RaytraceExperiment {
             raytracer = nil
         } else {
             if let failure = PathTracingUnavailable.check(device) { throw offscreenFailure(failure.message) }
-            let input: TraceScene
-            switch scene {
-            case let spheres as SpheresScene: input = spheres.makeTraceInput(device: device)
-            case let ocean as OceanDriveScene:
+            var input: TraceScene
+            if let ocean = scene as? OceanDriveScene {
                 input = try ocean.makeTraceInput(device: device, options: options.oceanTraceOptions)
-            default: throw offscreenFailure("This scene does not support path tracing.")
+            } else if let reef = scene as? ReefScene {
+                input = try reef.makeTraceInput(
+                    device: device, pass: options.mode.pass, inspection: options.aquariumInspection)
+            } else if let adapter = scene.pathTracing {
+                input = try adapter.makeTraceInput(device: device)
+            } else {
+                throw offscreenFailure("This scene does not support path tracing.")
             }
+            if let outputTransform = options.outputTransform { input.outputTransform = { outputTransform } }
             renderer.selectConfiguration(
                 RenderConfiguration(technique: .pathTracing, backend: .gpu), sceneSupportsPathTracing: true)
             raytracer = try renderer.makePathTracer(input: input, settings: options.pathSettings)
@@ -642,7 +702,10 @@ final class RaytraceExperiment {
         if options.dayAt == frame, let ocean = scene as? OceanDriveScene {
             ocean.clock = .fixed(12 * 60 * 60)
         }
-        return options.motionStress?.camera(scene.cam, frame: frame, orbit: options.scene == .spheres) ?? scene.cam
+        var camera =
+            options.motionStress?.camera(scene.cam, frame: frame, orbit: options.scene == .spheres) ?? scene.cam
+        camera.pos.z += options.cameraZOffset
+        return camera
     }
 
     func selectGlyphStyle(_ style: GlyphStyle) throws {
@@ -706,6 +769,10 @@ final class RaytraceExperiment {
 }
 
 func runRaytrace(_ arguments: [String]) throws {
+    if arguments.first == "color-audit" {
+        try runColorAudit(Array(arguments.dropFirst()))
+        return
+    }
     if arguments.first == "denoise-metrics" {
         try DenoiseMetrics.run(Array(arguments.dropFirst()))
         return
@@ -720,13 +787,19 @@ func runRaytrace(_ arguments: [String]) throws {
             asciine-render raytrace [--scene aquarium|spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)] [--scale N]
               Legacy alias: --denser (0.5).
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
+              Aquarium: [--aquarium-diagnostics '{"directional":4,"sky":0.4,"sandRamp":1}'] (session-only multipliers)
+              Capture-only Aquarium RT4: [--aquarium-inspection JSON] (0...2 multipliers; exposure > 0)
+                Keys: absorptionRed, absorptionGreen, absorptionBlue, scattering, exposure, fishChroma,
+                anemone, sand, coral, clam, fill, keySide (1 = authored direction).
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
-              [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
+              [--seed N] [--time-of-day local|cycle|HH:MM] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
               [--weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain] [--weather-speed N]
               [--cloud-coverage 0...1] [--cloud-density 0...1] [--haze 0...1] [--moon-phase 0...1] [--moon-angle DEG]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
               RT4: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
+              Non-Aquarium RT4 output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
+              Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
               RT4 denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history] [--firefly-filter on|off]
               RT4 sequence: [--motion-stress fast|camera|combined|cut]
               RT4 accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
@@ -740,6 +813,8 @@ func runRaytrace(_ arguments: [String]) throws {
               [--street-lamp-base X,Y,Z] [--street-lamp-height METRES] [--street-lamp-intensity N]
               [--street-lamp-color R,G,B] [--street-lamp-size WIDTH,LENGTH] [--street-lamp-orientation TILT,YAW]
               Denoise summary: asciine-render raytrace denoise-metrics DIRECTORY [--extra DIRECTORY]
+              Color pipeline audit: asciine-render raytrace color-audit NEW_DIRECTORY [--output-transform legacy|bounded-peak]
+              Aquarium color audit: asciine-render raytrace color-audit aquarium NEW_DIRECTORY
             """)
         return
     }
@@ -773,6 +848,7 @@ func runRaytrace(_ arguments: [String]) throws {
 
 private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, options: RaytraceOptions, device: MTLDevice) {
     print("glyph_style=\(options.glyphStyle.rawValue)")
+    if let mode = options.outputTransform { print("output_transform=\(mode.rawValue)") }
     let metrics = experiment.metrics
     let path = experiment.raytracer == nil ? "\(options.mode.rawValue) raster" : "Metal hardware triangle intersections"
     print("\(device.name) RT=\(device.supportsRaytracing) Apple9+=\(device.supportsFamily(.apple9)) path=\(path)")
@@ -1008,7 +1084,8 @@ private func saveRaytraceDiagnostics(
     let temporalNames = [
         "fresh-radiance.f32", "temporal-radiance.f32", "temporal-stats.f32", "temporal-events.u32",
     ]
-    let names = options.temporal == .off ? baseNames : baseNames + temporalNames
+    var names = options.temporal == .off ? baseNames : baseNames + temporalNames
+    if raytracer.hasVolumeRadiance { names.append(TemporalPlanes.volume) }
     let count = metrics.cols * metrics.rows
     guard data.count == names.count else { throw offscreenFailure("Unexpected diagnostic layer count.") }
     for (name, bytes) in zip(names, data) {

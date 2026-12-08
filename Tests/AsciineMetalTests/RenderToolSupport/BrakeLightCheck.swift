@@ -23,7 +23,7 @@ package func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
     let scene = OceanDriveScene(
         cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7,
-        lens: lens, traffic: traffic)
+        lens: lens, traffic: traffic, clock: .fixed(0))
 
     func sample() throws -> SIMD2<Int> {
         var samples = SIMD2<Int>(repeating: 0)

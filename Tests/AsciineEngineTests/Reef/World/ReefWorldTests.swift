@@ -7,9 +7,9 @@ import Testing
 struct ReefWorldTests {
 
     @Test func liveFishStartsVaryBySeedAndScatterOnce() {
-        let live = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
-        let replay = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
-        let other = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 9)
+        let live = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+        let replay = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+        let other = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 9, clock: .fixed(43_200))
         let fixedStart = live.world.fish.pos
         for scene in [live, replay, other] { scene.advanceLive(elapsed: 0) }
         let spawn = live.world.fish.pos
@@ -20,8 +20,8 @@ struct ReefWorldTests {
     }
 
     @Test func offlineReefMatchesIndividualSteps() throws {
-        let batched = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
-        let individual = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let batched = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+        let individual = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         batched.advance(4)
         for _ in 0..<240 { individual.advance(1 / 60) }
         guard batched.time == individual.time, batched.world.fish.pos == individual.world.fish.pos,
@@ -30,7 +30,7 @@ struct ReefWorldTests {
     }
 
     @Test func clamReactsOnceAndReopensAfterTheFishPasses() {
-        let scene = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let scene = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         let world = scene.world
         world.fish.pos = world.clam.mouth
         let before = world.bubbles.count
@@ -55,7 +55,7 @@ struct ReefWorldTests {
 
 extension ReefWorldTests {
     @Test(arguments: [false, true]) func reefLifeRemainsBoundedAcrossHabitats(portrait: Bool) throws {
-        let scene = ReefScene(cols: portrait ? 72 : 220, rows: 64, cellAspect: 2, seed: 7)
+        let scene = ReefScene(cols: portrait ? 72 : 220, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         let world = scene.world
         let roots = world.anemone.arms.map(\.root)
         let snowCount = world.snow.count
@@ -84,14 +84,14 @@ extension ReefWorldTests {
     }
 
     @Test func fractionalTicksAccumulateAndNonpositiveInputsDoNotAdvance() {
-        let scene = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let scene = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         let start = scene.world.fish.pos
         scene.advance(0)
         scene.advance(-1)
         scene.advance(0.008)
         #expect(scene.world.fish.pos == start)
         scene.advance(0.009)
-        let control = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7)
+        let control = ReefScene(cols: 120, rows: 64, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         control.advance(1 / 60)
         #expect(scene.world.fish.pos == control.world.fish.pos)
         #expect(scene.world.fish.pos != start)
@@ -100,8 +100,8 @@ extension ReefWorldTests {
 
 extension ReefWorldTests {
     @Test func drawingReefDoesNotConsumeSimulationStateOrFutureRandomness() {
-        let drawn = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7)
-        let control = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7)
+        let drawn = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7, clock: .fixed(43_200))
+        let control = ReefScene(cols: 80, rows: 40, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         drawn.advance(17)
         control.advance(17)
         let cpu = drawn.makeCPU()

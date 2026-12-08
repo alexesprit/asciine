@@ -55,7 +55,8 @@ final class TraceAcceleration {
     }
     private var lastPose: SIMD4<Float>?
     private(set) var deformRefits = 0
-    private let vertices, indices, geometry, materials: MTLBuffer
+    private let vertices, indices, geometry: MTLBuffer
+    private var materials: MTLBuffer
     private var faces: MTLBuffer
     private(set) var areaLights: TraceAreaLights
     private let areaSampling: PathTracingSettings.AreaSampling
@@ -278,6 +279,24 @@ final class TraceAcceleration {
             })
         else { throw PathTracingError("Could not allocate scene data.") }
         return buffer
+    }
+
+    func updatePigments(_ pigments: [V3], scene: TraceScene, device: MTLDevice) throws {
+        guard pigments.count == materialCount else { throw PathTracingError("Invalid trace pigment count.") }
+        let updated = try zip(scene.materials, pigments).map { material, pigment in
+            guard Self.finite(pigment), min(pigment.x, pigment.y, pigment.z) >= 0,
+                max(pigment.x, pigment.y, pigment.z) <= 1
+            else { throw PathTracingError("Invalid trace reflectance.") }
+            if pigment == material.pigment { return material }
+            guard material.emission == nil, case .mirror(0) = material.reflection else {
+                throw PathTracingError("Live pigments require non-emissive diffuse materials.")
+            }
+            return TraceMaterial(
+                pigment: pigment, reflection: material.reflection, twoSided: material.twoSided,
+                glyph: material.glyph, thinTransmission: material.thinTransmission)
+        }
+        // Replacement leaves buffers retained by in-flight commands intact.
+        materials = try Self.upload(updated.map(TraceMaterialUniforms.init), device: device)
     }
 
     func updateAppearance(

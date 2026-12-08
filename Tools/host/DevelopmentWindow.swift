@@ -158,7 +158,10 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
     private let saverView: ScreenSaverView
     private let settingsView: NSView?
     private let playback: DevelopmentPlaybackSection
+    private let civilTimeDiagnostics: CivilTimeDiagnosticsSection
+    private let aquariumDiagnostics: AquariumDiagnosticsSection
     private let oceanDiagnostics: OceanDiagnosticsSection
+    private var diagnosticTimer: Timer?
     private let sidebarContainer: NSVisualEffectView
     private let sidebarWidthConstraint: NSLayoutConstraint
     private let separator: NSBox
@@ -182,8 +185,12 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         self.settingsView = settingsView
         self.terminateOnClose = terminateOnClose
         playback = DevelopmentPlaybackSection(saverView: saverView)
+        civilTimeDiagnostics = CivilTimeDiagnosticsSection(
+            saverView: saverView, initial: initialDiagnostics.timeOfDay, sidebarWidth: Self.sidebarWidth)
+        aquariumDiagnostics = AquariumDiagnosticsSection(saverView: saverView, sidebarWidth: Self.sidebarWidth)
         oceanDiagnostics = OceanDiagnosticsSection(
             saverView: saverView, initial: initialDiagnostics, sidebarWidth: Self.sidebarWidth)
+        initialDiagnostics.apply(to: saverView)
         let targetScreen =
             NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
             ?? NSScreen.main
@@ -279,7 +286,10 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
             sidebarItems.append(settingsView)
         }
         sidebarItems.append(playback.containerView)
-        sidebarItems.append(oceanDiagnostics.containerView)
+        let diagnosticViews = [
+            civilTimeDiagnostics.containerView, aquariumDiagnostics.containerView, oceanDiagnostics.containerView,
+        ]
+        sidebarItems.append(contentsOf: diagnosticViews)
         sidebarItems.append(contentsOf: [bottomRule, actionsStack])
 
         let sidebarStack = NSStackView(views: sidebarItems)
@@ -330,9 +340,10 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
             sidebarStack.topAnchor.constraint(equalTo: documentView.topAnchor),
             sidebarStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
             topRule.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
-            oceanDiagnostics.containerView.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
             bottomRule.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor),
         ])
+        NSLayoutConstraint.activate(
+            diagnosticViews.map { $0.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor) })
 
         window.contentView = root
     }
@@ -407,7 +418,24 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         NSApp.windowsMenu = windowMenu
     }
 
+    deinit {
+        diagnosticTimer?.invalidate()
+    }
+
+    private func refreshDiagnostics() {
+        civilTimeDiagnostics.refresh()
+        aquariumDiagnostics.refresh()
+        oceanDiagnostics.refresh()
+    }
+
     package func showAndStart() {
+        if diagnosticTimer == nil {
+            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshDiagnostics() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            diagnosticTimer = timer
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         syncAnimationState()
@@ -449,6 +477,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
             _ = saverView.perform(selector)
         }
         oceanDiagnostics.pushDiagnostics()
+        refreshDiagnostics()
     }
 
     @objc package func cycleGlyphStyle() {
@@ -518,7 +547,8 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
     package func windowWillClose(_: Notification) {
         isClosing = true
         playback.stopPolling()
-        oceanDiagnostics.stopPolling()
+        diagnosticTimer?.invalidate()
+        diagnosticTimer = nil
         if saverView.isAnimating { saverView.stopAnimation() }
         if terminateOnClose { NSApp.terminate(nil) }
     }
@@ -536,7 +566,8 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
     package func applicationWillTerminate(_: Notification) {
         isClosing = true
         playback.stopPolling()
-        oceanDiagnostics.stopPolling()
+        diagnosticTimer?.invalidate()
+        diagnosticTimer = nil
         if saverView.isAnimating { saverView.stopAnimation() }
     }
 }

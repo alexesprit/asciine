@@ -18,6 +18,10 @@ struct TraceMaterialUniforms {
     let variableGloss: UInt8
     // periphery:ignore - Read by the Metal path tracing kernels.
     let highlightGlyph: UInt8
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let thinTransmission: UInt16
+    // periphery:ignore - Read by the Metal path tracing kernels.
+    let indexOfRefraction: Float
 
     // xyz: mesh-local tangent; w: power normalization (zero selects Lambertian).
     // periphery:ignore - Read by the Metal emission helper.
@@ -34,9 +38,15 @@ struct TraceMaterialUniforms {
         case .mirror(let probability):
             reflectivity = probability
             variableGloss = 0
+            indexOfRefraction = 0
         case .variableGloss:
             reflectivity = 0
             variableGloss = 1
+            indexOfRefraction = 0
+        case .dielectric(let index):
+            reflectivity = 0
+            variableGloss = 0
+            indexOfRefraction = index
         }
         switch material.glyph {
         case .ramp:
@@ -52,7 +62,16 @@ struct TraceMaterialUniforms {
         emissionChannel = material.emission?.channel ?? 0
         instanceEmission = material.emission?.instanceGain?.rawValue ?? 0
         twoSided = material.twoSided ? 1 : 0
+        thinTransmission = UInt16((material.thinTransmission * 65535).rounded())
     }
+}
+
+struct TraceResolveUniforms {
+    // periphery:ignore - Read by the Metal resolve kernel.
+    let linearLight: UInt32
+    let exposure: Float
+    // periphery:ignore - Read by the Metal resolve kernel.
+    let outputTransform: UInt32
 }
 
 struct TraceFrameUniforms {

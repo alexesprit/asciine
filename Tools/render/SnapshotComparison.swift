@@ -104,6 +104,11 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
         cand.frames.allSatisfy { $0.input.preset == "blue" }
         ? ref.frames.filter { !["emerald", "twilight"].contains($0.input.preset) }
         : ref.frames
+    if referenceFrames.allSatisfy({ $0.input.preset == "blue" && $0.input.timeOfDay == nil }),
+        cand.frames.allSatisfy({ $0.input.preset == "blue" && $0.input.timeOfDay != nil })
+    {
+        throw snapshotError("The Aquarium reference uses legacy Classic lighting. A timed reference is required.")
+    }
     guard referenceFrames.map(\.input) == cand.frames.map(\.input) else {
         throw snapshotError("Snapshot fixture inputs differ. Compare captures made with the same fixture plan.")
     }

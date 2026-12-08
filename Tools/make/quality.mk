@@ -47,7 +47,7 @@ unused:
 			-Xswiftc -index-store-path -Xswiftc "$$PWD/$$scan/index" -Xswiftc -index-ignore-system-modules; \
 		$(SWIFTC) -swift-version 5 -module-cache-path $(TOOLS_DIR)/periphery-module-cache \
 			-index-store-path "$$scan/index" -index-ignore-system-modules \
-			-module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift; \
+			-module-name AsciineHost -o "$$scan/host" $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift $(ASCIINE_SRC)/World/SceneClock.swift; \
 		printf '{"indexstores":["%s/index"],"plists":["Resources/Info.plist"],"test_targets":[],"xibs":[],"xcdatamodels":[],"xcmappingmodels":[]}\n' \
 			"$$scan" > "$$scan/project.json"; \
 		periphery scan --generic-project-config "$$scan/project.json" --retain-objc-annotated \

@@ -11,7 +11,7 @@ build/asciine-render --scene ocean-drive --backend gpu --seed 7 --size 960x600 -
 build/asciine-render --scene ocean-drive --backend cpu --seed 7 --size 1280x720 --scale 2 --denser --times 0 --no-hud --out build/ocean-denser.png
 build/asciine-render snapshot capture build/ocean-snapshots local --scene ocean-drive
 build/asciine-render --scene ocean-drive --backend gpu --technique path-tracing \
-  --rain-mode on --ocean-time 00:00 --times 7.25 --out build/ocean-trace.png
+  --rain-mode on --time-of-day 00:00 --times 7.25 --out build/ocean-trace.png
 make check-ocean-drive
 ```
 
@@ -21,11 +21,11 @@ Palms bend in a light breeze. Repeating a capture with the same seed and simulat
 
 The two palm rows line up across the road at 9 m intervals. Nine curb lamps alternate sides midway between adjacent palms in the indexed street mesh used by CPU rasterization, Metal rasterization, and path tracing. Each row has 18 m between lamps and is offset by 9 m from the opposite row. Placement yaw rotates the complete fixture about its base, so both supports and heads extend inward over the road; head tilt remains independent. The lenses face the road. Edit [StreetLamp.blend](../../Sources/Asciine/OceanDrive/Assets/Sources/Street/StreetLamp.blend) and use the asset export workflow below to update the fixture.
 
-The curb lamps turn on at 18:00 and off at 06:00 on the Ocean Drive clock. During daylight the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--ocean-time` to `12:00` to check the daytime appearance.
+The curb lamps turn on at 18:00 and off at 06:00 on the Ocean Drive clock. During daylight the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--time-of-day` to `12:00` to check the daytime appearance.
 
 ```sh
 build/asciine-render raytrace --scene ocean-drive --mode rt4 --production-lighting \
-  --window --ocean-time 00:00 --samples 4
+  --window --time-of-day 00:00 --samples 4
 ```
 
 The `raytrace` command uses the scene's curb fixtures by default. `--production-lighting` also selects the production night sky fill and rain overlay for RT4 captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
@@ -87,7 +87,7 @@ This applies to the current Blender session. Saving `Assets/Sources/Vehicles/Cou
 Open the exported file in Asset Preview once and leave it running while you edit in Blender.
 
 ```sh
-build/asciine-render raytrace --scene ocean-drive --mode raster --window --ocean-time 12:00 \
+build/asciine-render raytrace --scene ocean-drive --mode raster --window --time-of-day 12:00 \
   --asset Sources/Asciine/OceanDrive/Assets/Runtime/Vehicles/Coupe.json
 ```
 
@@ -115,18 +115,18 @@ Run `make check-traffic` for the headless simulation suite. It uses the SwiftPM 
 
 Use `ASCIINE_OCEAN_NO_TRAFFIC=1` when capturing a Phase 1 comparison. The seed still reproduces the same architecture and palms. At Normal density, nearer vehicles show separate wheels and lamps while distant vehicles resolve to a few cells. A moving camera would also require refreshing the CPU projection cache and checking the far depth bound. Fine roof and window details read best at Denser density.
 
-## Boulevard time
+## Time of day
 
-Ocean Drive follows local civil time in the saver. In Options, **Boulevard time** selects local time, a fixed hour, or a two-minute cycle. The configuration CLI accepts any minute on the 24-hour clock. Offscreen rendering and snapshots default to midnight lighting and overnight traffic.
+Ocean Drive follows Asciine’s global **Time of Day** preference. It defaults to system time and also supports a fixed hour and minute or a two-minute day/night cycle. Offscreen rendering defaults to system time. Snapshot fixtures use midnight for repeatability.
 
 ```sh
-Tools/asciine config set --scene ocean-drive --ocean-time local
-Tools/asciine config set --scene ocean-drive --ocean-time 18:30
-build/asciine-render --scene ocean-drive --ocean-time 06:00 --times 4 --no-hud --out build/dawn.png
-build/asciine-render --scene ocean-drive --ocean-time cycle --times 0,30,60,90 --no-hud --out build/cycle.png
+Tools/asciine config set --time-of-day local
+Tools/asciine config set --time-of-day 18:30
+build/asciine-render --scene ocean-drive --time-of-day 06:00 --times 4 --no-hud --out build/dawn.png
+build/asciine-render --scene ocean-drive --time-of-day cycle --times 0,30,60,90 --no-hud --out build/cycle.png
 ```
 
-`OceanDriveClock` reads the injected date in the current calendar and time zone when local mode is selected and once per advancing simulation second. A system clock, time zone or daylight-saving change takes effect on the next sample. Pausing the simulation holds the sample. Fixed time uses the selected hour and minute. Cycle mode starts at midnight and advances 720 civil seconds per simulation second. Fixed and cycle captures run entirely from their inputs. In cycle mode traffic arrivals sample the same civil timeline as lighting at each traffic tick. Freezing the clock holds the arrival rate while cars continue moving. Cycle Speed changes the rate from the current civil time, and unfreezing resumes from the held time.
+Ocean Drive uses `SceneClock` to read the current calendar and time zone when local mode is selected and once per advancing simulation second. A system clock, time zone or daylight-saving change takes effect on the next sample. Pausing the simulation holds the sample. Fixed time uses the selected hour and minute. Cycle mode starts at midnight and advances 720 civil seconds per simulation second. Fixed and cycle captures run entirely from their inputs. In cycle mode traffic arrivals sample the same civil timeline as lighting at each traffic tick. Freezing the clock holds the arrival rate while cars continue moving. Cycle Speed changes the rate from the current civil time, and unfreezing resumes from the held time.
 
 `OceanDriveEnvironment` derives effective illumination from civil time, `OceanDriveWeather.Atmosphere`, and independent `OceanDriveCelestial` Sun and Moon trajectories. The scene publishes one environment value for its CPU raster, Metal raster, Metal path tracing, and atmospheric backdrop stages. Sun and Moon follow distinct inclined orbital arcs with independent lunar phase evolution (`~7.37` simulated days per lunar month in cycle mode) and dual directional lights. Increasing cloud coverage, density, haze, and precipitation attenuate direct sunlight and moonlight while shifting diffuse sky fill, atmospheric backdrop palette, analytical distance haze, and local cloud-plane shadow transmittance. Physical sky radiance and cloud shadows remain in the scene-agnostic `SkyField`, while `ASCIISky` maps uncovered sky cells to character-grid ASCII glyphs and colors (drifting cloud formations, overcast structural relief, and visible Sun and phased Moon disks) inside CPU raster resolve, Metal raster resolve, and Metal path-tracing resolve (`TraceScene.presentationSky`). The path tracer folds its night fill into the horizon and zenith radiance of the transport sky. Cloud cover still shapes that radiance. The ASCII compositor renders the continuous atmospheric background gradient behind uncovered cells and blends covered cells toward a dark neutral backing between glyph strokes during daylight and twilight. Artificial lights (neon signs, hotel windows, canopy/street lamps, and vehicle headlamps/taillamps) respond smoothly to civil time and filtered atmospheric gloom with asymmetric rise and fall rates. The road-lamp material switches at a daytime gloom threshold of 0.55. Ocean Drive publishes one seeded room-light state to all renderers: CPU raster relights cached street triangles when lighting or room states change, Metal raster reads room-state bits, and path tracing updates affected face materials and sampled area lights.
 
@@ -137,8 +137,8 @@ Ocean Drive Options offers three rain modes. **Off** disables precipitation whil
 **Atmo Speed** (`--weather-speed` for captures) changes the rate of cloud and haze variation, their transitions, gloom filtering, and cloud drift. Speed changes preserve the atmospheric timeline position. Rain episodes, drop motion, and surface wetting and drying continue at simulation speed, and cloud formation still responds to upcoming rain. The Moon **Phase** and **Angle** controls can be set independently. Clearing Phase resumes evolution from the displayed phase. Clearing Angle immediately returns the Moon to its orbit for the current civil time and phase. For a reproducibly moonlit capture, specify `--moon-phase 0.52` explicitly.
 
 ```sh
-build/asciine-render --scene ocean-drive --backend gpu --ocean-time 00:00 --rain-mode dynamic --seed 7 --times 5,28,35,55,75,80 --no-hud --out build/weather.png
-build/asciine-render raytrace --scene ocean-drive --mode rt4 --samples 4 --temporal bounded --visible-rain --ocean-time 14:00 --weather-preset heavy-rain --out build/storm-day.png
+build/asciine-render --scene ocean-drive --backend gpu --time-of-day 00:00 --rain-mode dynamic --seed 7 --times 5,28,35,55,75,80 --no-hud --out build/weather.png
+build/asciine-render raytrace --scene ocean-drive --mode rt4 --samples 4 --temporal bounded --visible-rain --time-of-day 14:00 --weather-preset heavy-rain --out build/storm-day.png
 ```
 
 `OceanDriveWeather` advances on the CPU at 60 fixed ticks per simulation second. Precipitation, continuous cloud coverage/density, atmospheric haze, filtered ambient gloom, horizontal wind velocity, and integrated cloud/rain displacements are independent of civil time and the grid. The initial surface wetness is 55% of the starting intensity, followed by two simulated seconds that seed existing drops. On a running scene, mode changes slew toward the new target at up to 0.13 intensity units per second. Existing drops finish their lifetimes. Wetting is fastest on dry asphalt in heavy rain. A dry spell removes 0.013 wetness units per second, so fully saturated asphalt takes about 77 seconds to dry. Changing density or resizing a running view retains the weather, celestial, and traffic timelines.

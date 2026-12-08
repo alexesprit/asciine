@@ -29,7 +29,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
             } else {
                 weather.mode = newValue
             }
-            updateEnvironment(force: true)
+            updateEnvironment()
         }
     }
     private var weatherRates: WeatherRates
@@ -42,72 +42,46 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     var time: Float { Float(seconds) }
     var windIntensity: Float = 1
     var debugDescription: String { "Ocean Drive (\(environment.diagnosticSummary))" }
-    var clock: OceanDriveClock {
-        didSet {
-            guard clock != oldValue else { return }
+    private let now: () -> Date
+    private(set) var civilClock: SceneClock.Progress
+    var civilSeconds: Double { civilClock.civilSeconds }
+
+    var clock: SceneClock {
+        get { civilClock.mode }
+        set {
+            guard newValue != clock else { return }
             baseCelestial = OceanDriveCelestial(lunarPhase: celestial.lunarPhase)
             celestialAnchorSeconds = seconds
-            cycleAnchor = nil
-            updateEnvironment(force: true)
-            if clock == .cycle && (clockSpeed != 1 || civilTimeFrozen) {
-                cycleAnchor = (seconds, civilSeconds)
-            }
+            civilClock.select(newValue, at: seconds, now: now)
+            updateEnvironment(refreshClock: false)
         }
     }
-    private let now: () -> Date
-    private(set) var civilSeconds = 0.0
-    private var cycleAnchor: (simulation: Double, civil: Double)?
-    var civilTimeFrozen = false {
-        didSet {
-            guard civilTimeFrozen != oldValue else { return }
-            if clock == .cycle { cycleAnchor = (seconds, civilSeconds) }
-            updateEnvironment(force: true)
+
+    var civilTimeFrozen: Bool {
+        get { civilClock.frozen }
+        set {
+            guard newValue != civilClock.frozen else { return }
+            civilClock.setFrozen(newValue, at: seconds, now: now)
+            updateEnvironment(refreshClock: false)
         }
     }
-    var clockSpeed: Float = 1 {
-        didSet {
-            if clock == .cycle && clockSpeed != oldValue { cycleAnchor = (seconds, civilSeconds) }
-        }
+
+    var clockSpeed: Float {
+        get { civilClock.speed }
+        set { civilClock.setSpeed(newValue, at: seconds) }
     }
+
     var solarPathOverride: OceanDriveSolarPath? {
         didSet {
-            if solarPathOverride != oldValue { updateEnvironment(force: true) }
+            if solarPathOverride != oldValue { updateEnvironment() }
         }
     }
     private(set) var environment = OceanDriveEnvironment.midnight
 
-    private func cycleCivilTime(at simulation: Double) -> Double {
-        if civilTimeFrozen { return civilSeconds }
-        if let anchor = cycleAnchor {
-            let sample = anchor.civil + (simulation - anchor.simulation) * 720 * Double(max(0, clockSpeed))
-            return sample.truncatingRemainder(dividingBy: 86400)
-        }
-        return clock.seconds(at: simulation, now: now)
-    }
-
-    private func updateEnvironment(force: Bool = false) {
-        let sample: Double
-        switch clock {
-        case .fixed(let fixedSec):
-            sample = Double(fixedSec)
-        case .cycle:
-            sample = cycleCivilTime(at: seconds)
-        case .local:
-            sample = civilTimeFrozen ? civilSeconds : clock.seconds(at: seconds, now: now)
-        }
-        let atmosphere = weather.atmosphere
-        if !force && sample == civilSeconds && atmosphere.cloudCoverage == environment.cloudCoverage
-            && atmosphere.cloudDensity == environment.cloudDensity && atmosphere.haze == environment.haze
-            && atmosphere.rainIntensity == environment.rainIntensity && atmosphere.wetness == environment.wetness
-            && atmosphere.ambientGloom == environment.ambientGloom
-            && atmosphere.cloudDisplacement == environment.cloudDisplacement
-            && Float(celestial.lunarPhase) == environment.lunarPhase
-        {
-            return
-        }
-        civilSeconds = sample
+    private func updateEnvironment(refreshClock: Bool = true) {
+        if refreshClock { civilClock.sample(at: seconds, refreshLocal: true, now: now) }
         environment = OceanDriveEnvironment(
-            seconds: sample, weather: atmosphere, celestial: celestial, solarPath: solarPathOverride)
+            seconds: civilSeconds, weather: weather.atmosphere, celestial: celestial, solarPath: solarPathOverride)
     }
     var style: ASCIICompositeStyle {
         ASCIICompositeStyle(
@@ -120,7 +94,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, lens: OceanDriveLens = OceanDriveLens(),
         traffic: OceanDriveTraffic? = nil, trafficEnabled: Bool = true, geometry: OceanDriveGeometry? = nil,
-        clock: OceanDriveClock = .fixed(0), now: @escaping () -> Date = Date.init,
+        clock: SceneClock = .local, now: @escaping () -> Date = Date.init,
         weatherRates: WeatherRates = WeatherRates(), weatherOverride: WeatherOverride? = nil,
         celestial: OceanDriveCelestial? = nil
     ) {
@@ -134,10 +108,9 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         baseCelestial = OceanDriveCelestial(lunarPhase: initialCelestial.lunarPhase)
         celestialAnchorSeconds = 0
         self.celestial = initialCelestial
-        self.clock = clock
         self.now = now
-        let initialCivilSeconds = clock.seconds(at: 0, now: now)
-        civilSeconds = initialCivilSeconds
+        civilClock = SceneClock.Progress(clock, now: now)
+        let initialCivilSeconds = civilClock.civilSeconds
         environment = OceanDriveEnvironment(
             seconds: initialCivilSeconds, weather: weather.atmosphere, celestial: self.celestial)
         self.cols = cols
@@ -176,12 +149,8 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         followsTrafficClock = street.followsTrafficClock
         seconds = street.seconds
         now = street.now
-        clock = street.clock
+        civilClock = street.civilClock
         environment = street.environment
-        civilSeconds = street.civilSeconds
-        cycleAnchor = street.cycleAnchor
-        civilTimeFrozen = street.civilTimeFrozen
-        clockSpeed = street.clockSpeed
         solarPathOverride = street.solarPathOverride
         windIntensity = street.windIntensity
     }
@@ -200,7 +169,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         }
         if weather.override != options.weatherOverride {
             weather.override = options.weatherOverride
-            updateEnvironment(force: true)
+            updateEnvironment()
         }
     }
 
@@ -214,7 +183,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         moonAngleOverride = angle
         lunarOverrideRevision &+= 1
         updateCelestial()
-        updateEnvironment(force: true)
+        updateEnvironment()
     }
 
     private func updateCelestial() {
@@ -249,15 +218,8 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         seconds += Double(dt)
         weather.advance(to: Int((seconds * Double(OceanDriveWeather.hz)).rounded()))
         updateCelestial()
-        if !civilTimeFrozen {
-            if clock == .cycle {
-                civilSeconds = cycleCivilTime(at: seconds)
-            } else if clock == .local && (refreshLocalClock || Int(previous) != Int(seconds)) {
-                civilSeconds = clock.seconds(at: seconds, now: now)
-            }
-        }
-        environment = OceanDriveEnvironment(
-            seconds: civilSeconds, weather: weather.atmosphere, celestial: celestial, solarPath: solarPathOverride)
+        civilClock.sample(at: seconds, refreshLocal: refreshLocalClock || Int(previous) != Int(seconds), now: now)
+        updateEnvironment(refreshClock: false)
         guard trafficEnabled else { return }
         let hz = Double(OceanDriveTraffic.hz)
         let target = Int(seconds * hz)
@@ -265,7 +227,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
             traffic.advance(to: target)
         } else if clock == .cycle {
             traffic.advance(to: target) { tick in
-                OceanDriveTraffic.arrivalRate(at: cycleCivilTime(at: Double(tick) / hz))
+                OceanDriveTraffic.arrivalRate(at: civilClock.cycleSeconds(at: Double(tick) / hz))
             }
         } else {
             let rate = OceanDriveTraffic.arrivalRate(at: civilSeconds)

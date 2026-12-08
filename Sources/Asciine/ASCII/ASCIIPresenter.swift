@@ -12,6 +12,10 @@ struct ASCIICompositeStyle {
     var compactGlow = false
     let glowStrength: Float
     var surfaceBacking: SIMD4<Float> = .zero
+    /// Blend linear cell and glow values, then encode sRGB for the unorm output.
+    var linearLight = false
+    /// For radiance-only background glyphs; requires an explicit surface coverage texture.
+    var additiveUncoveredGlyphs = false
 }
 
 private struct CompositeUniforms {
@@ -169,7 +173,8 @@ final class ASCIIPresenter {
             cell: SIMD4(origin.x, origin.y, Float(cellSize.x), Float(cellSize.y)),
             dimensions: SIMD4(
                 Float(grid.cells.width), Float(grid.cells.height), Float(targetSize.width), Float(targetSize.height)),
-            gradientTop: SIMD4(style.top, style.glowStrength), gradientBottom: SIMD4(style.bottom, 0),
+            gradientTop: SIMD4(style.top, style.glowStrength),
+            gradientBottom: SIMD4(style.bottom, (style.linearLight ? 1 : 0) + (style.additiveUncoveredGlyphs ? 2 : 0)),
             surfaceBacking: style.surfaceBacking)
         let compositePass: MTLRenderPassDescriptor
         if let timings, timings.atStageBoundary, let profiledPass = pass.copy() as? MTLRenderPassDescriptor {

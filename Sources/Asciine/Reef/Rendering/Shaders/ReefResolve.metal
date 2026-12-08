@@ -44,6 +44,19 @@ uchar rimGlyph(Rim rim, bool rounded) {
     return tx * ty < 0.0f ? '/' : '\\';
 }
 
+Cell waterBands(int2 p, float horizon, float time, float3 light) {
+    int lane = p.x + p.y;
+    if (lane % 3 == 0) {
+        float band = noise(float(lane) * 0.042f + time * 0.025f, 3.7f);
+        float intensity = max(0.0f, band - 0.56f) / 0.44f;
+        intensity *= reefSmooth(horizon + 8.0f, horizon - 14.0f, float(p.y));
+        if (intensity > 0.04f && hash01(lane, (p.y - int(time * 1.3f)) >> 2) < 0.5f) {
+            return {'/', light * (0.22f + 0.7f * intensity)};
+        }
+    }
+    return {0, float3(0.0f)};
+}
+
 Cell background(int2 p, constant ResolveUniforms &u) {
     float time = u.grid.w;
     float dr = float(p.y) + 0.5f - u.grid.y;
@@ -59,16 +72,7 @@ Cell background(int2 p, constant ResolveUniforms &u) {
             if (b > 0.1f) return {uchar(b > 0.52f ? ':' : '.'), u.sand.rgb * (0.3f + 0.55f * b)};
         }
     }
-    int lane = p.x + p.y;
-    if (lane % 3 == 0) {
-        float band = noise(float(lane) * 0.042f + time * 0.025f, 3.7f);
-        float intensity = max(0.0f, band - 0.56f) / 0.44f;
-        intensity *= reefSmooth(u.grid.y + 8.0f, u.grid.y - 14.0f, float(p.y));
-        if (intensity > 0.04f && hash01(lane, (p.y - int(time * 1.3f)) >> 2) < 0.5f) {
-            return {'/', u.light.rgb * (0.22f + 0.7f * intensity)};
-        }
-    }
-    return {0, float3(0.0f)};
+    return waterBands(p, u.grid.y, time, u.light.rgb);
 }
 
 constant char bodyRamp[] = "-=+#@&%8BQ$";
@@ -135,6 +139,7 @@ kernel void reef_resolve(
             case 2: cell = body(v.xyz, v.w, neighbors); break;
             case 3: cell = arm(v.xyz, v.w, neighbors.rim(), u); break;
         }
+        cell.color *= u.colorGain.rgb;
         storeCell(cell, p, cells, glow, material == 1u && v.w > 0.0f ? atlasFlag : 0u);
         visible = uint(material != 0 && (material != 3 || cell.glyph != 0));
     }
@@ -142,4 +147,16 @@ kernel void reef_resolve(
         uint total = simd_sum(visible);
         if (lane == 0 && total != 0) atomic_fetch_add_explicit(count, total, memory_order_relaxed);
     }
+}
+
+// These distant bands are part of the ASCII backdrop.
+kernel void reef_trace_backdrop(
+    texture2d<float, access::write> cells [[texture(0)]],
+    texture2d<uint, access::read> tags [[texture(2)]],
+    constant float2 &horizonAndTime [[buffer(0)]],
+    constant float3 &light [[buffer(1)]],
+    uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= cells.get_width() || p.y >= cells.get_height() || tags.read(p).r != 0) return;
+    Cell cell = waterBands(int2(p), horizonAndTime.x, horizonAndTime.y, light);
+    if (cell.glyph) writeGlyph(cell, p, cells);
 }

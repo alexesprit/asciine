@@ -42,6 +42,12 @@ previous rendered vertex snapshot. The tracer reads it before recording the
 current pose on the same command buffer as the history update. A refit by
 itself leaves that snapshot intact.
 
+With bounded temporal accumulation and adaptive glyphs, Reef also uses the
+prior triangle projection to set the glyph hysteresis margin. Radiance can reuse
+a neighboring prior cell, while a glyph stays at its original cell and requires
+the same prior instance, face tag, material, and primitive there. Other scenes
+use the instance translation and camera to estimate glyph motion.
+
 History memory scales with the viewport's cell count and instance capacity.
 Deformation adds per-cell correspondence data and a snapshot that scales
 with the deforming mesh's vertex count. Diagnostic export adds per-cell

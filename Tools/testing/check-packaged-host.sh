@@ -20,7 +20,7 @@ smoke() {
 if [ "${2:-}" = "--path-tracing" ]; then
     build/asciine-lifecycle-check --settings "$settings" --path-tracing
     backend=gpu
-    for scene in spheres ocean-drive; do
+    for scene in aquarium spheres ocean-drive; do
         plutil -create xml1 "$settings"
         plutil -insert backend -string gpu "$settings"
         plutil -insert technique -string path-tracing "$settings"

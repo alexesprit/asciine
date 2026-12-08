@@ -7,8 +7,9 @@ import Testing
 struct PalmPoseTests {
 
     @Test func windAndTrafficAreIndependentOfViewportAndPartition() throws {
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
-        let other = OceanDriveScene(cols: scene.cols * 2, rows: scene.rows * 2, cellAspect: 1, seed: 7)
+        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
+        let other = OceanDriveScene(
+            cols: scene.cols * 2, rows: scene.rows * 2, cellAspect: 1, seed: 7, clock: .fixed(0))
         func positions(_ scene: OceanDriveScene) -> [V3] {
             var result: [V3] = []
             scene.posePalms { _, surface in result.append(surface.position) }
@@ -41,7 +42,7 @@ extension PalmPoseTests {
                 vertices: order.map { .init(position: positions[$0], normal: V3(0, 1, 0), deformationPart: parts[$0]) })
             let scene = OceanDriveScene(
                 cols: 8, rows: 8, cellAspect: 1, seed: 7, trafficEnabled: false,
-                geometry: OceanDriveGeometry(mesh: mesh, palms: [rig]))
+                geometry: OceanDriveGeometry(mesh: mesh, palms: [rig]), clock: .fixed(0))
             scene.advance(6)
             var result: [Int: V3] = [:]
             scene.posePalms { result[order[$0]] = $1.position }
@@ -53,7 +54,7 @@ extension PalmPoseTests {
     }
 
     @Test func trunkStaysOnItsHingeAndFrondsFollowTheCrown() throws {
-        let scene = OceanDriveScene(cols: 64, rows: 32, cellAspect: 2, seed: 7)
+        let scene = OceanDriveScene(cols: 64, rows: 32, cellAspect: 2, seed: 7, clock: .fixed(0))
         scene.advance(6)
         var posed: [Int: V3] = [:]
         scene.posePalms { index, surface in posed[index] = surface.position }

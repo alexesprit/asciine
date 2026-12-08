@@ -15,8 +15,10 @@ final class SettingsControlsView: NSView {
     private let cellScalePopup = NSPopUpButton()
     private let frameLimitPopup = NSPopUpButton()
     private let rainPopup = NSPopUpButton()
-    private let oceanPopup = NSPopUpButton()
-    private let oceanRow = NSStackView()
+    private let timePopup = NSPopUpButton()
+    private let fixedTimePicker = NSDatePicker()
+    private let timeRow = NSStackView()
+    private let rainRow = NSStackView()
     private let scenePopup = NSPopUpButton()
     private let backendPopup = NSPopUpButton()
     private let techniquePopup = NSPopUpButton()
@@ -67,18 +69,29 @@ final class SettingsControlsView: NSView {
         scenePopup.action = #selector(sceneChanged)
         let sceneRow = NSStackView(views: [sceneLabel, scenePopup])
 
-        let oceanLabel = NSTextField(labelWithString: "Boulevard time")
-        oceanRow.orientation = .vertical
-        oceanRow.alignment = .leading
-        oceanRow.addArrangedSubview(NSStackView(views: [oceanLabel, oceanPopup]))
+        let timeLabel = NSTextField(labelWithString: "Time of Day")
+        timePopup.addItems(withTitles: ["System time", "Day/night cycle", "Fixed time"])
+        timePopup.setAccessibilityLabel(timeLabel.stringValue)
+        timePopup.target = self
+        timePopup.action = #selector(timeOfDayChanged)
+        fixedTimePicker.datePickerStyle = .textFieldAndStepper
+        fixedTimePicker.datePickerElements = .hourMinute
+        fixedTimePicker.timeZone = TimeZone(secondsFromGMT: 0)
+        fixedTimePicker.dateValue = Date(timeIntervalSinceReferenceDate: 43_200)
+        fixedTimePicker.setAccessibilityLabel("Fixed time")
+        fixedTimePicker.target = self
+        fixedTimePicker.action = #selector(timeOfDayChanged)
+        timeRow.orientation = .vertical
+        timeRow.alignment = .leading
+        timeRow.addArrangedSubview(NSStackView(views: [timeLabel, timePopup]))
+        timeRow.addArrangedSubview(fixedTimePicker)
+
         rainPopup.addItems(withTitles: RainMode.allCases.map { $0.rawValue.capitalized })
         rainPopup.setAccessibilityLabel("Rain mode")
-        oceanRow.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "Rain"), rainPopup]))
+        rainRow.addArrangedSubview(NSTextField(labelWithString: "Rain"))
+        rainRow.addArrangedSubview(rainPopup)
         rainPopup.target = self
         rainPopup.action = #selector(oceanRainChanged)
-        oceanPopup.setAccessibilityLabel(oceanLabel.stringValue)
-        oceanPopup.target = self
-        oceanPopup.action = #selector(oceanTimeChanged)
 
         backendPopup.setAccessibilityLabel(backendLabel.stringValue)
         backendPopup.target = self
@@ -112,9 +125,10 @@ final class SettingsControlsView: NSView {
 
         for view in [
             title, sceneRow, spanBox, hudBox, performanceBox, cellScaleRow, frameLimitRow,
+            timeRow,
             backendRow, techniqueRow, techniqueNote,
             NSStackView(views: [glyphStyleLabel, glyphStylePopup]),
-            oceanRow,
+            rainRow,
             saveErrorLabel,
         ] {
             stack.addArrangedSubview(view)
@@ -141,13 +155,17 @@ final class SettingsControlsView: NSView {
 
     func load() {
         let values = Settings.values
-        oceanRow.isHidden = values.scene != .oceanDrive
+        rainRow.isHidden = values.scene != .oceanDrive
         rainPopup.selectItem(at: RainMode.allCases.firstIndex(of: values.oceanRain)!)
-        let time = values.oceanTime
-        oceanPopup.removeAllItems()
-        let times = ["local", "cycle"] + (0..<24).map { String(format: "%02d:00", $0) }
-        oceanPopup.addItems(withTitles: times.contains(time) ? times : times + [time])
-        oceanPopup.selectItem(withTitle: time)
+        timeRow.isHidden = !values.scene.supportsTimeOfDay
+        switch values.timeOfDay {
+        case .local: timePopup.selectItem(at: 0)
+        case .cycle: timePopup.selectItem(at: 1)
+        case .fixed(let seconds):
+            timePopup.selectItem(at: 2)
+            fixedTimePicker.dateValue = Date(timeIntervalSinceReferenceDate: Double(seconds))
+        }
+        fixedTimePicker.isHidden = timePopup.indexOfSelectedItem != 2
         spanBox.isEnabled = values.scene.supportsSpanning
         spanBox.state = values.spanning ? .on : .off
         hudBox.state = values.hud ? .on : .off
@@ -204,9 +222,20 @@ final class SettingsControlsView: NSView {
         applyChanges(["scene": SceneChoice.allCases[scenePopup.indexOfSelectedItem].rawValue])
     }
 
-    @objc private func oceanTimeChanged() {
-        guard let time = oceanPopup.titleOfSelectedItem else { return }
-        applyChanges(["oceanTime": time])
+    @objc private func timeOfDayChanged() {
+        let clock: SceneClock
+        switch timePopup.indexOfSelectedItem {
+        case 0: clock = .local
+        case 1: clock = .cycle
+        case 2:
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = fixedTimePicker.timeZone ?? TimeZone(secondsFromGMT: 0)!
+            let time = calendar.dateComponents([.hour, .minute], from: fixedTimePicker.dateValue)
+            guard let hour = time.hour, let minute = time.minute else { return }
+            clock = .fixed(hour * 3600 + minute * 60)
+        default: return
+        }
+        applyChanges(["timeOfDay": clock.argument])
     }
 
     @objc private func oceanRainChanged() {

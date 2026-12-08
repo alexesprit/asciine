@@ -16,18 +16,18 @@ struct OceanDriveClockTests {
     }
 
     @Test func civilTimeAndEnvironmentTrackTheClock() throws {
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7)
+        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
         let instant = Date(timeIntervalSince1970: 0)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: -60)!
-        guard OceanDriveClock.local.seconds(at: 123, now: { instant }, calendar: calendar) == 86340,
-            OceanDriveClock(argument: "23:59") == .fixed(86340), OceanDriveClock(argument: "24:00") == nil,
-            OceanDriveClock.cycle.seconds(at: 120) == 0
+        guard SceneClock.local.seconds(at: 123, now: { instant }, calendar: calendar) == 86340,
+            SceneClock(argument: "23:59") == .fixed(86340), SceneClock(argument: "24:00") == nil,
+            SceneClock.cycle.seconds(at: 120) == 0
         else { throw VerificationFailure("Civil time source or midnight wrap failed.") }
 
         var date = instant
         var reads = 0
-        let live = OceanDriveScene(cols: 48, rows: 32, cellAspect: 1, seed: 7) {
+        let live = OceanDriveScene(cols: 48, rows: 32, cellAspect: 1, seed: 7, clock: .fixed(0)) {
             reads += 1
             return date
         }

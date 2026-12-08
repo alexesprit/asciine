@@ -18,6 +18,7 @@ struct SnapshotFrame: Codable {
         let tick, ticksPerSecond, width, height, cols, rows, cellWidth, cellHeight: Int
         let scale, lowest: Float  // Format 1 records the historical minimum swim height.
         let denser: Bool
+        let timeOfDay: String?
 
         var name: String { "\(backend)-\(preset)-\(tick)" }
     }
@@ -74,10 +75,32 @@ func runSnapshots(_ args: [String], options: SceneOptions) throws -> Int32 {
         try inspectSnapshot(Array(args.dropFirst()))
         return 0
     }
-    if [3, 5].contains(args.count), args[0] == "capture" {
-        guard args.count == 3 || args[3] == "--scene",
-            let choice = SceneChoice(rawValue: args.count == 5 ? args[4] : "aquarium")
-        else { throw snapshotError("Expected --scene aquarium|spheres|ocean-drive.") }
+    if args.first == "capture", args.count >= 3 {
+        var choice = SceneChoice.aquarium
+        var clock: SceneClock?
+        var flags = args.dropFirst(3)
+        while let key = flags.popFirst() {
+            guard let value = flags.popFirst() else { throw snapshotError("Missing value for \(key).") }
+            switch key {
+            case "--scene":
+                guard let scene = SceneChoice(rawValue: value) else {
+                    throw snapshotError("Expected --scene aquarium|spheres|ocean-drive.")
+                }
+                choice = scene
+            case "--time-of-day":
+                guard let selected = SceneClock(argument: value), selected != .local else {
+                    throw snapshotError("Expected --time-of-day HH:MM or cycle for deterministic snapshots.")
+                }
+                clock = selected
+            default:
+                throw snapshotError("Unknown snapshot option \(key).")
+            }
+        }
+        guard clock == nil || choice.supportsTimeOfDay else {
+            throw snapshotError("--time-of-day requires an Aquarium or Ocean Drive snapshot.")
+        }
+        var options = options
+        options.clock = clock ?? .fixed(choice == .aquarium ? 43_200 : 0)
         let directory = try newSnapshotDirectory(args[1])
         try captureSnapshots(in: directory, revision: args[2], choice: choice, options: options)
         return 0
@@ -102,7 +125,7 @@ func runSnapshots(_ args: [String], options: SceneOptions) throws -> Int32 {
     throw snapshotError(
         """
         Usage
-          asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres|ocean-drive]
+          asciine-render snapshot capture NEW_DIRECTORY REVISION [--scene aquarium|spheres|ocean-drive] [--time-of-day HH:MM|cycle]
           asciine-render snapshot compare REFERENCE CANDIDATE NEW_REPORT_DIRECTORY
           \(snapshotInspectUsage)
         """)
@@ -115,6 +138,9 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
     let width = 960, height = 600, cols = 192, rows = 60
     let scale: Float = 1
     let ticksPerSecond = 60
+    // Existing Ocean Drive fixtures without a clock use midnight.
+    let timeOfDay =
+        choice == .aquarium || (choice == .oceanDrive && options.clock != .fixed(0)) ? options.clock.argument : nil
     var frames: [SnapshotFrame] = []
 
     for backend in choice.supportedBackends {
@@ -143,7 +169,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
                 seed: seed, tick: tick, ticksPerSecond: ticksPerSecond,
                 width: width, height: height, cols: cols, rows: rows,
                 cellWidth: renderer.cellW, cellHeight: renderer.cellH,
-                scale: scale, lowest: 0, denser: false)
+                scale: scale, lowest: 0, denser: false, timeOfDay: timeOfDay)
             let camera = scene.cam, time = scene.time
             let command = try drawOffscreen(renderer, scene, into: target)
             command.waitUntilCompleted()

@@ -41,9 +41,9 @@ let renderToolSupportTarget: Target = .target(
 
 let devHostUITarget: Target = .target(
     name: "AsciineHostUI",
+    dependencies: ["AsciineEngine"],
     path: "Tools/host",
-    exclude: ["main.swift", "FPSTrial.swift"],
-    sources: ["DevelopmentWindow.swift", "OceanDiagnosticsSection.swift"])
+    exclude: ["main.swift", "FPSTrial.swift"])
 
 let benchmarkTarget: Target = .executableTarget(
     name: "AsciineBenchmark",
