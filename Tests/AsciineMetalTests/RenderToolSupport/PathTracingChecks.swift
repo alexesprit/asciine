@@ -2,7 +2,7 @@ import Metal
 import simd
 @testable import AsciineEngine
 
-func checkPathTrace() throws {
+package func checkPathTrace() throws {
     guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
         throw offscreenFailure("The ray tracing check requires a real Metal device.")
     }
@@ -966,7 +966,7 @@ private func traceFixtureRenderer(_ device: MTLDevice, grid: GridMetrics) throws
     return renderer
 }
 
-func readTraceDiagnostics(_ tracer: PathTracer, device: MTLDevice) throws -> [[UInt8]] {
+package func readTraceDiagnostics(_ tracer: PathTracer, device: MTLDevice) throws -> [[UInt8]] {
     guard let queue = device.makeCommandQueue()
     else { throw offscreenFailure("Could not create a diagnostic readback queue.") }
     return try readOffscreen(tracer.diagnosticTextures, queue: queue)

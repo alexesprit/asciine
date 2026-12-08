@@ -1,11 +1,16 @@
-// Runs the built .saver the way the system does, but in a window:
+// Runs the built .saver in a standalone host process:
 //
-//   asciine-host build/Asciine.saver              a window to look at
-//   asciine-host build/Asciine.saver --frames 60  no window: draw 60 frames, report, exit
-//   asciine-host ... --preview                      as the small preview in System Settings
-//   asciine-host ... --options                      the Options sheet on its own, as System Settings shows it
+//   asciine-host build/Asciine.saver                   interactive development app (default: --env development)
+//   asciine-host build/Asciine.saver --frames 60       hidden smoke test (default: isolated ephemeral settings)
+//   asciine-host ... --preview                         thumbnail preview diagnostic (default: isolated ephemeral settings)
+//   asciine-host ... --layout LAYOUT.json              virtual multi-display diagnostic (default: isolated ephemeral settings)
+//   asciine-host ... --options                         Options sheet diagnostic (default: isolated ephemeral settings)
+//   asciine-host ... --env production|development      explicitly select persisted settings environment
+//   asciine-host ... --settings PATH                   use an explicit settings plist file
+//   asciine-host ... --fps-trial cpu|gpu               isolated FPS benchmark trial (requires CFFIXED_USER_HOME)
 
 import AppKit
+import ObjectiveC.runtime
 import ScreenSaver
 
 if CommandLine.arguments.dropFirst().first == "raytrace" {
@@ -29,50 +34,232 @@ var fpsBackend: String?
 var requiredBackend: String?
 var requiredTechnique: String?
 var layoutPath: String?
+var settingsEnv: String?
+var settingsFile: String?
 var preview = false
 var options = false
 var size = NSSize(width: 1080, height: 680)
 
+var ephemeralSettingsDirectory: URL?
+
+func cleanupEphemeralSettings() {
+    guard let directory = ephemeralSettingsDirectory else { return }
+    ephemeralSettingsDirectory = nil
+    try? FileManager.default.removeItem(at: directory)
+}
+
+func hostExit(_ code: Int32) -> Never {
+    cleanupEphemeralSettings()
+    exit(code)
+}
+
+func hostFail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    hostExit(1)
+}
+
+func hostUsage() -> String {
+    """
+    Usage:
+      asciine-host [SAVER_BUNDLE] [--env production|development | --settings PATH]
+      asciine-host [SAVER_BUNDLE] [--frames N] [--require-backend cpu|gpu] [--require-technique rasterization|path-tracing]
+      asciine-host [SAVER_BUNDLE] [--preview | --options | --layout LAYOUT.json | --fps-trial cpu|gpu]
+      asciine-host raytrace [RAYTRACE_OPTIONS...]
+
+    Settings defaults:
+      Interactive development app:  development settings (override with --env or --settings)
+      Automated & diagnostic modes: isolated ephemeral settings (--frames, --preview, --layout, --options)
+      --fps-trial:                  isolated home via CFFIXED_USER_HOME (rejects --env and --settings)
+    """
+}
+
 var args = Array(CommandLine.arguments.dropFirst())
+if args.contains("--help") || args.contains("-h") {
+    print(hostUsage())
+    exit(0)
+}
 while !args.isEmpty {
     let a = args.removeFirst()
+    func requireValue(_ option: String) -> String {
+        guard !args.isEmpty else { hostFail("Missing value for \(option)") }
+        return args.removeFirst()
+    }
     switch a {
     case "--fps-trial":
-        fpsBackend = args.isEmpty ? "" : args.removeFirst()
+        fpsBackend = requireValue(a)
     case "--require-backend":
-        requiredBackend = args.isEmpty ? "" : args.removeFirst()
+        requiredBackend = requireValue(a)
     case "--require-technique":
-        requiredTechnique = args.isEmpty ? "" : args.removeFirst()
-    case "--frames": frames = Int(args.isEmpty ? "" : args.removeFirst()) ?? 0
+        requiredTechnique = requireValue(a)
+    case "--frames":
+        guard let count = Int(requireValue(a)), count > 0 else {
+            hostFail("Expected a positive integer for --frames")
+        }
+        frames = count
     case "--preview":
         preview = true
         size = NSSize(width: 320, height: 200)
-    case "--layout": layoutPath = args.isEmpty ? "" : args.removeFirst()
+    case "--layout":
+        layoutPath = requireValue(a)
+    case "--env":
+        guard settingsEnv == nil else { hostFail("Repeated option --env") }
+        let value = requireValue(a)
+        guard value == "production" || value == "development" else {
+            hostFail("Expected --env production|development")
+        }
+        settingsEnv = value
+    case "--settings":
+        guard settingsFile == nil else { hostFail("Repeated option --settings") }
+        let value = requireValue(a)
+        guard !value.isEmpty else { hostFail("Expected a non-empty path for --settings") }
+        settingsFile = value
     case "--options": options = true
-    default: path = a
+    default:
+        guard !a.hasPrefix("-") else { hostFail("Unknown option \(a)") }
+        path = a
     }
 }
+
+if settingsEnv != nil && settingsFile != nil {
+    hostFail("Use either --env or --settings, not both")
+}
+if fpsBackend != nil && (settingsEnv != nil || settingsFile != nil) {
+    hostFail("--fps-trial manages its own isolated settings file")
+}
+
+let hidden = frames > 0 || fpsBackend != nil
+let virtualLayout: DisplayLayout?
+if let layoutPath {
+    do {
+        virtualLayout = try DisplayLayout(file: URL(fileURLWithPath: layoutPath))
+    } catch {
+        hostFail("Could not load layout \(layoutPath): \(error.localizedDescription)")
+    }
+} else {
+    virtualLayout = nil
+}
+let interactiveDevelopmentMode = !hidden && !preview && !options && virtualLayout == nil
+
+let fpsTrialHome: String?
+if let fpsBackend {
+    guard ["cpu", "gpu"].contains(fpsBackend),
+        let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], !home.isEmpty,
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        support.standardizedFileURL
+            == URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("Library/Application Support", isDirectory: true).standardizedFileURL
+    else {
+        hostFail("FPS trial requires an isolated CFFIXED_USER_HOME and CPU or GPU backend")
+    }
+    fpsTrialHome = home
+} else {
+    fpsTrialHome = nil
+}
+
+atexit { cleanupEphemeralSettings() }
 
 guard let bundle = Bundle(path: path), bundle.load(),
     let cls = bundle.principalClass as? ScreenSaverView.Type
 else {
-    FileHandle.standardError.write("cannot load \(path)\n".data(using: .utf8)!)
-    exit(1)
+    hostFail("cannot load \(path)")
 }
 
-let hidden = frames > 0 || fpsBackend != nil
+typealias ConfigureSettingsContextIMP = @convention(c) (AnyClass, Selector, NSString, NSString?) -> ObjCBool
+typealias ConfigureHostLifecycleIMP = @convention(c) (AnyClass, Selector, NSString) -> ObjCBool
+
+func configureBundleSettingsContext(_ saverClass: AnyClass, mode: String, path: String?, required: Bool) {
+    let selector = NSSelectorFromString("configureSettingsContext:path:")
+    guard let method = class_getClassMethod(saverClass, selector) else {
+        if required {
+            hostFail("Bundle does not support explicit settings context configuration")
+        }
+        return
+    }
+    let imp = unsafeBitCast(method_getImplementation(method), to: ConfigureSettingsContextIMP.self)
+    guard imp(saverClass, selector, mode as NSString, path as NSString?).boolValue else {
+        hostFail("Could not configure settings context \(mode)\(path.map { " (\($0))" } ?? "")")
+    }
+}
+
+func configureBundleHostLifecycle(_ saverClass: AnyClass, mode: String, required: Bool) {
+    let selector = NSSelectorFromString("configureHostLifecycle:")
+    guard let method = class_getClassMethod(saverClass, selector) else {
+        if required {
+            hostFail("Bundle does not support explicit host lifecycle configuration")
+        }
+        return
+    }
+    let imp = unsafeBitCast(method_getImplementation(method), to: ConfigureHostLifecycleIMP.self)
+    guard imp(saverClass, selector, mode as NSString).boolValue else {
+        hostFail("Could not configure host lifecycle \(mode)")
+    }
+}
+
+configureBundleHostLifecycle(cls, mode: "standalone", required: fpsBackend == nil)
+
+let effectiveEnvironmentLabel: String
+if let fpsTrialHome {
+    effectiveEnvironmentLabel = "FPS Trial"
+    let trialSettings = URL(fileURLWithPath: fpsTrialHome, isDirectory: true)
+        .appendingPathComponent("Library/Application Support/io.github.alexesprit.asciine/settings.plist").path
+    // Allow pre-Stage-5 reference bundles that lack configureSettingsContext:path: to isolate via CFFIXED_USER_HOME.
+    configureBundleSettingsContext(cls, mode: "custom", path: trialSettings, required: false)
+} else if let settingsFile {
+    effectiveEnvironmentLabel = "Custom"
+    configureBundleSettingsContext(cls, mode: "custom", path: settingsFile, required: true)
+} else if let settingsEnv {
+    effectiveEnvironmentLabel = settingsEnv.capitalized
+    configureBundleSettingsContext(cls, mode: settingsEnv, path: nil, required: true)
+} else if interactiveDevelopmentMode {
+    effectiveEnvironmentLabel = "Development"
+    configureBundleSettingsContext(cls, mode: "development", path: nil, required: true)
+} else {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("asciine-host-\(UUID().uuidString)", isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    } catch {
+        hostFail("Could not create isolated settings directory: \(error.localizedDescription)")
+    }
+    ephemeralSettingsDirectory = tempDir
+    effectiveEnvironmentLabel = "Ephemeral"
+    let tempSettings = tempDir.appendingPathComponent("settings.plist").path
+    configureBundleSettingsContext(cls, mode: "custom", path: tempSettings, required: true)
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(hidden ? .prohibited : .regular)
 
-let virtualLayout = try layoutPath.map { try DisplayLayout(file: URL(fileURLWithPath: $0)) }
+if interactiveDevelopmentMode {
+    let initialRect = NSRect(origin: .zero, size: NSSize(width: 960, height: 640))
+    guard let view = cls.init(frame: initialRect, isPreview: false) else {
+        hostFail("the view refused to start")
+    }
+    typealias MakeDevelopmentSettingsViewIMP = @convention(c) (AnyObject, Selector) -> NSView
+    let settingsSelector = NSSelectorFromString("makeDevelopmentSettingsView")
+    let settingsView: NSView?
+    if let method = class_getInstanceMethod(cls, settingsSelector) {
+        let imp = unsafeBitCast(method_getImplementation(method), to: MakeDevelopmentSettingsViewIMP.self)
+        settingsView = imp(view, settingsSelector)
+    } else {
+        settingsView = nil
+    }
+    let controller = DevelopmentWindowController(
+        saverView: view,
+        settingsView: settingsView,
+        environmentLabel: effectiveEnvironmentLabel)
+    app.delegate = controller
+    controller.showAndStart()
+    withExtendedLifetime(controller) { app.run() }
+    hostExit(0)
+}
 if let layout = virtualLayout {
     let ratio = min(1000 / layout.bounds.width, 680 / layout.bounds.height, 1)
     size = CGSize(width: layout.bounds.width * ratio, height: layout.bounds.height * ratio)
 }
 let rect = NSRect(origin: .zero, size: size)
 guard let view = cls.init(frame: rect, isPreview: preview) else {
-    FileHandle.standardError.write("the view refused to start\n".data(using: .utf8)!)
-    exit(1)
+    hostFail("the view refused to start")
 }
 
 let window = NSWindow(
@@ -103,7 +290,7 @@ if let layout = virtualLayout, let path = layoutPath {
     window.contentView = view
 }
 window.isReleasedWhenClosed = false
-if !hidden {
+if !hidden && !options {
     let selector = NSSelectorFromString("cyclePreviewGlyphStyle")
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
         guard event.window === window, !event.isARepeat, event.charactersIgnoringModifiers == "g",
@@ -114,17 +301,18 @@ if !hidden {
     }
 }
 
-final class Closer: NSObject, NSWindowDelegate {
+final class Closer: NSObject, NSWindowDelegate, NSApplicationDelegate {
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    func applicationWillTerminate(_ notification: Notification) { cleanupEphemeralSettings() }
 }
 let closer = Closer()
 window.delegate = closer
+app.delegate = closer
 
 if options {
     // the saver's window stays out of sight; the sheet hangs off a plain one
     guard view.hasConfigureSheet, let sheet = view.configureSheet else {
-        FileHandle.standardError.write("no configure sheet\n".data(using: .utf8)!)
-        exit(1)
+        hostFail("no configure sheet")
     }
     window.contentView = NSView(frame: rect)
     window.setContentSize(NSSize(width: 480, height: 300))
@@ -174,7 +362,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             String(
                 format: "%d frames reached the layer in %.1f s; configure sheet: %@", shown, waited,
                 sheet ? "yes" : "no"))
-        exit(shown >= frames && agrees ? 0 : 1)
+        hostExit(shown >= frames && agrees ? 0 : 1)
     }
 }
 RunLoop.main.add(timer, forMode: .common)

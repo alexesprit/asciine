@@ -1,9 +1,9 @@
 import Foundation
 
-enum OceanDriveClock: Equatable {
+package enum OceanDriveClock: Equatable {
     case local, fixed(Int), cycle
 
-    init?(argument: String) {
+    package init?(argument: String) {
         switch argument {
         case "local": self = .local
         case "cycle": self = .cycle

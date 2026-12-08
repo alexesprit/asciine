@@ -1,4 +1,4 @@
 pre-push:
   commands:
     ci:
-      run: make lint format test
+      run: make lint format typecheck test

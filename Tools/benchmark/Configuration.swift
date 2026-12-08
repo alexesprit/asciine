@@ -1,6 +1,5 @@
-#if SWIFT_PACKAGE
+import AsciineCLI
 import AsciineEngine
-#endif
 import Foundation
 
 func scenarioSettings(_ path: URL, cellScale: CellScale, fps: Int, reefs: [BenchmarkReef], backend: String) throws

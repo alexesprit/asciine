@@ -10,5 +10,5 @@ package enum GlyphStyle: String, CaseIterable {
     var title: String { rawValue.capitalized }
     var isScalar: Bool { self != .classic }
 
-    static let arguments = allCases.map(\.rawValue).joined(separator: "|")
+    package static let arguments = allCases.map(\.rawValue).joined(separator: "|")
 }

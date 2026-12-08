@@ -7,10 +7,20 @@ import os
 
 private let log = Logger(subsystem: "io.github.alexesprit.asciine", category: "saver")
 
+/// Explicit lifecycle contract separating the macOS system screensaver from standalone hosts.
+/// Strictly orthogonal to `SettingsEnvironment`.
+package enum HostLifecycle: String, Equatable {
+    case systemScreenSaver
+    case standalone
+}
+
 @objc(AsciineView)
 public final class AsciineView: ScreenSaverView {
     private static let registeredViews = NSHashTable<AsciineView>.weakObjects()
     private static var processPerformance = ProcessPerformance()
+    private static var activeHostLifecycle: HostLifecycle = .systemScreenSaver
+    private static var contextLocked = false
+    package static var hostLifecycle: HostLifecycle { activeHostLifecycle }
     private static let displayNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
     private static let isLegacyHost = ProcessInfo.processInfo.processName == "legacyScreenSaver"
     private let profileID = AsciineView.processPerformance.nextViewID()
@@ -35,6 +45,49 @@ public final class AsciineView: ScreenSaverView {
     private var virtualID: String?
     private var spanning = false
     private var nativeActivation = false
+    private var activeSettings = SettingsValues()
+
+    /// Configures the process-scoped host lifecycle before any view initializes.
+    @objc public static func configureHostLifecycle(_ mode: String) -> Bool {
+        guard let lifecycle = HostLifecycle(rawValue: mode) else { return false }
+        return configureHostLifecycle(lifecycle)
+    }
+
+    @discardableResult
+    package static func configureHostLifecycle(_ lifecycle: HostLifecycle) -> Bool {
+        if contextLocked {
+            return lifecycle == activeHostLifecycle
+        }
+        activeHostLifecycle = lifecycle
+        return true
+    }
+
+    /// Configures the process-scoped settings environment before any view initializes.
+    @objc public static func configureSettingsContext(_ mode: String, path: String?) -> Bool {
+        guard let environment = SettingsEnvironment(mode: mode, path: path) else { return false }
+        if contextLocked {
+            return environment == Settings.environment
+        }
+        return (try? Settings.configure(environment)) != nil
+    }
+
+    /// Returns reusable production settings controls bound to this view for the standalone development host.
+    @objc public func makeDevelopmentSettingsView() -> NSView {
+        let controls = SettingsControlsView(
+            titleText: "Scene & Rendering",
+            insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
+        controls.deviceProvider = { [weak self] in self?.renderer?.device }
+        controls.onChange = { [weak self] in self?.reloadOptions() }
+        controls.load()
+        return controls
+    }
+
+    /// Restarts the active simulation from a fresh seed without restarting the host application.
+    @objc public func restartSimulation() {
+        lastFrame = 0
+        performance = PerformanceSample()
+        reloadOptions()
+    }
 
     /// The standalone host loads this bundle dynamically.
     @objc public func configureVirtualLayout(_ path: String, displayID: String) {
@@ -63,7 +116,7 @@ public final class AsciineView: ScreenSaverView {
 
     @objc public func cyclePreviewGlyphStyle() {
         let styles = GlyphStyle.allCases
-        let index = styles.firstIndex(of: glyphStyleOverride ?? Settings.glyphStyle) ?? 0
+        let index = styles.firstIndex(of: glyphStyleOverride ?? activeSettings.glyphStyle) ?? 0
         glyphStyleOverride = styles[(index + 1) % styles.count]
         log.info("preview glyph style: \(self.glyphStyleOverride?.rawValue ?? "classic", privacy: .public)")
     }
@@ -231,10 +284,8 @@ public final class AsciineView: ScreenSaverView {
     private func loadBenchmarkReefs() {
         benchmarkReef = nil
         benchmarkReefs = nil
-        guard let data = try? Data(contentsOf: Settings.file),
-            let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-            let bindings = settings["benchmarkReefs"] as? [[String: Any]]
-        else { return }
+        let settings = Settings.readRaw()
+        guard let bindings = settings["benchmarkReefs"] as? [[String: Any]] else { return }
         benchmarkReefs = bindings.compactMap(BenchmarkReef.init)
     }
     #endif
@@ -361,6 +412,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     private func setUp() {
+        Self.contextLocked = true
         Self.registeredViews.add(self)
         animationTimeInterval = frameLimit.timerInterval
         wantsLayer = true
@@ -382,14 +434,18 @@ public final class AsciineView: ScreenSaverView {
         self.device = device
         renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
         renderer?.hud.showStatus = false
-        renderer?.selectBackend(Settings.backend)
 
-        // Since macOS 14 the host process is kept around after the saver is
-        // dismissed and stopAnimation is not always called, so listen for
-        // the system-wide notice as well.
-        DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(saverWillStop),
-            name: Notification.Name("com.apple.screensaver.willstop"), object: nil)
+        switch Self.activeHostLifecycle {
+        case .systemScreenSaver:
+            // Since macOS 14 the host process is kept around after the saver is
+            // dismissed and stopAnimation is not always called, so listen for
+            // the system-wide notice as well.
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(saverWillStop),
+                name: Notification.Name("com.apple.screensaver.willstop"), object: nil)
+        case .standalone:
+            break
+        }
     }
 
     /// The little picture in System Settings, as opposed to the real thing.
@@ -399,37 +455,44 @@ public final class AsciineView: ScreenSaverView {
     }
 
     public override func startAnimation() {
+        activeSettings = Settings.values
+        let values = activeSettings
         stopped = false
-        frameLimit = Settings.frameLimit
+        frameLimit = values.frameLimit
         animationTimeInterval = frameLimit.timerInterval
         lastFrame = 0
         startedAt = CACurrentMediaTime()
         dismissedAt = nil
         dormant = false
         log.info("start \(Int(self.bounds.width))x\(Int(self.bounds.height))")
-        showHUD = Settings.hud
-        showPerformance = Settings.showPerformance
+        showHUD = values.hud
+        showPerformance = values.showPerformance
         performance = PerformanceSample()
         #if ASCIINE_ENERGY_BENCHMARK
         energy = EnergySample()
         loadBenchmarkReefs()
         #endif
-        cellScale = Settings.cellScale
-        nativeActivation = !isOptionsPreview && isRealScreenSaver
-        applySceneSettings()
+        cellScale = values.cellScale
+        switch Self.activeHostLifecycle {
+        case .systemScreenSaver:
+            nativeActivation = !isOptionsPreview && isRealScreenSaver
+        case .standalone:
+            nativeActivation = false
+        }
+        applySceneSettings(values)
         super.startAnimation()
     }
 
-    private func applySceneSettings() {
+    private func applySceneSettings(_ values: SettingsValues) {
         let choice =
-            virtualLayout.flatMap { _ in SceneChoice.allCases.first(where: \.supportsSpanning) } ?? Settings.scene
-        spanning = virtualLayout != nil || Settings.spanning
+            virtualLayout.flatMap { _ in SceneChoice.allCases.first(where: \.supportsSpanning) } ?? values.scene
+        spanning = virtualLayout != nil || values.spanning
         if sceneChoice != choice {
             sceneChoice = choice
             discardScene()
         }
-        (scene as? IndependentScene)?.configure(Settings.sceneOptions)
-        renderConfiguration = Settings.renderConfiguration
+        (scene as? IndependentScene)?.configure(values.sceneOptions())
+        renderConfiguration = values.renderConfiguration
         renderer?.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
     }
 
@@ -473,7 +536,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     @objc private func saverWillStop(_: Notification) {
-        guard !isOptionsPreview, !isThumbnail else { return }
+        guard Self.activeHostLifecycle == .systemScreenSaver, !isOptionsPreview, !isThumbnail else { return }
         discardScene()
         log.info("willstop: leaving")
         stopped = true
@@ -527,7 +590,8 @@ public final class AsciineView: ScreenSaverView {
     /// The host can outlive the saver and keep asking for frames (seen: 20 hours).
     private func watchForDismissal() {
         let now = CACurrentMediaTime()
-        guard !isOptionsPreview, !isThumbnail, now - lastWatch >= 1 else { return }
+        guard Self.activeHostLifecycle == .systemScreenSaver, !isOptionsPreview, !isThumbnail, now - lastWatch >= 1
+        else { return }
         lastWatch = now
         if spanning && Self.isLegacyHost { nativeActivation = isRealScreenSaver }
         if mayBeSeen {
@@ -772,7 +836,7 @@ public final class AsciineView: ScreenSaverView {
                 #endif
                 scene = sceneChoice.make(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed, options: Settings.sceneOptions)
+                    seed: seed, options: activeSettings.sceneOptions())
             }
         }
         guard let scene = scene else { return false }
@@ -780,7 +844,7 @@ public final class AsciineView: ScreenSaverView {
             renderer.selectConfiguration(renderConfiguration, sceneSupportsPathTracing: scene.pathTracing != nil)
         }
 
-        let requestedGlyph = glyphStyleOverride ?? Settings.glyphStyle
+        let requestedGlyph = glyphStyleOverride ?? activeSettings.glyphStyle
         let fallback = renderer.selectGlyphStyle(requestedGlyph)
         if glyphFallback != fallback {
             glyphFallback = fallback
@@ -881,16 +945,21 @@ public final class AsciineView: ScreenSaverView {
     }
 
     func reloadOptions() {
-        showHUD = Settings.hud
-        if showPerformance != Settings.showPerformance || cellScale != Settings.cellScale
-            || renderConfiguration != Settings.renderConfiguration
+        guard !nativeActivation || stopped else { return }
+        activeSettings = Settings.values
+        let values = activeSettings
+        if Self.activeHostLifecycle == .standalone { discardScene() }
+        glyphStyleOverride = nil
+        showHUD = values.hud
+        if showPerformance != values.showPerformance || cellScale != values.cellScale
+            || renderConfiguration != values.renderConfiguration
         {
-            showPerformance = Settings.showPerformance
+            showPerformance = values.showPerformance
             performance = PerformanceSample()
         }
-        applySceneSettings()
-        cellScale = Settings.cellScale
-        updateFrameLimit(Settings.frameLimit)
+        applySceneSettings(values)
+        cellScale = values.cellScale
+        updateFrameLimit(values.frameLimit)
     }
 
     private func updateFrameLimit(_ limit: FrameLimit) {

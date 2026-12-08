@@ -1,0 +1,622 @@
+import Compression
+import Foundation
+import Testing
+
+@testable import AsciineDiagnostics
+
+private enum RenderCLIHelper {
+    static var renderBinary: URL? {
+        guard let path = ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"], !path.isEmpty else {
+            return nil
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+    static var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    struct Result {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+    }
+
+    static func run(
+        _ arguments: [String],
+        cwd: URL = repoRoot,
+        environmentOverrides: [String: String?] = [:]
+    ) throws -> Result {
+        let binary = try #require(renderBinary, "Set ASCIINE_RENDER_BIN to run render CLI tests.")
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = arguments
+        process.currentDirectoryURL = cwd
+        var env = ProcessInfo.processInfo.environment
+        for (key, value) in environmentOverrides {
+            if let value {
+                env[key] = value
+            } else {
+                env.removeValue(forKey: key)
+            }
+        }
+        process.environment = env
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        try process.run()
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Result(
+            status: process.terminationStatus,
+            stdout: String(decoding: outData, as: UTF8.self),
+            stderr: String(decoding: errData, as: UTF8.self))
+    }
+
+    static func readU32Words(_ url: URL) throws -> [UInt32] {
+        let data = try Data(contentsOf: url)
+        return TemporalCapture.unpackU32(data, count: data.count / 4)
+    }
+
+    static func readFloats(_ url: URL) throws -> [Float] {
+        let data = try Data(contentsOf: url)
+        let count = data.count / 4
+        var result = [Float](repeating: 0, count: count)
+        data.withUnsafeBytes { bytes in
+            for i in 0..<count {
+                let offset = i * 4
+                let bits =
+                    UInt32(bytes[offset])
+                    | (UInt32(bytes[offset + 1]) << 8)
+                    | (UInt32(bytes[offset + 2]) << 16)
+                    | (UInt32(bytes[offset + 3]) << 24)
+                result[i] = Float(bitPattern: bits)
+            }
+        }
+        return result
+    }
+
+    static func isClose(_ a: Float, _ b: Float, relTol: Double = 1e-6, absTol: Double = 1e-7) -> Bool {
+        abs(Double(a) - Double(b)) <= max(relTol * max(abs(Double(a)), abs(Double(b))), absTol)
+    }
+}
+
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
+        "Run make check-snapshot-inspect to enable render CLI tests"))
+struct SnapshotInspectCLITests {
+    @Test func decodesFormatOneOwnerOffline() throws {
+        let files = FileManager.default
+        let capture = files.temporaryDirectory.appendingPathComponent("asciine-inspect-\(UUID().uuidString)")
+        try files.createDirectory(at: capture, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: capture) }
+
+        let fixture: [String: Any] = [
+            "backend": "gpu", "preset": "test", "seed": 7, "tick": 90, "ticksPerSecond": 60,
+            "width": 3, "height": 2, "cols": 2, "rows": 1, "cellWidth": 2, "cellHeight": 2,
+            "scale": 1, "lowest": 0, "denser": false,
+        ]
+        let frame: [String: Any] = ["input": fixture, "camera": Array(repeating: 0, count: 16)]
+        let manifest: [String: Any] = [
+            "format": 1, "revision": "fixture", "system": "test", "device": "test", "frames": [frame],
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest)
+        try manifestData.write(to: capture.appendingPathComponent("manifest.json"))
+
+        // Background followed by a shaded cell owned by 0x1234.
+        var raw = Data([0, 1, 0, 0, 0, 2, 0x34, 0x12])
+        for value: Float in [0, 1, 0, 0.75] {
+            var bits = value.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { raw.append(contentsOf: $0) }
+        }
+        raw.append(Data(repeating: 0, count: 24))
+        raw.append(Data([0, UInt8(ascii: "#") - 32, 0, 0, 0, 12, 34, 56]))
+        raw.append(Data(repeating: 0, count: 8 + 24))
+
+        let compressed = try (raw as NSData).compressed(using: .zlib) as Data
+        try compressed.write(to: capture.appendingPathComponent("gpu-test-90.stages.zlib"))
+
+        let baseArgs = ["snapshot", "inspect", capture.path, "--backend", "gpu", "--tick", "90", "--owner"]
+        let result = try RenderCLIHelper.run(baseArgs + ["4660"], cwd: capture)
+        try #require(result.status == 0, "\(result.stderr)")
+        for expected in ["Visible cells: 1 of 2", "#0C2238 (1)", "Glyph counts: # 1", "0.750 / 0.750 / 0.750"] {
+            #expect(result.stdout.contains(expected), "Missing \(expected) in \(result.stdout)")
+        }
+
+        let png = try Data(contentsOf: capture.appendingPathComponent("gpu-test-90-owner-4660/inspection.png"))
+        let pngWidth =
+            (UInt32(png[16]) << 24) | (UInt32(png[17]) << 16) | (UInt32(png[18]) << 8) | UInt32(png[19])
+        let pngHeight =
+            (UInt32(png[20]) << 24) | (UInt32(png[21]) << 16) | (UInt32(png[22]) << 8) | UInt32(png[23])
+        #expect(pngWidth == 6 && pngHeight == 2)
+
+        let zeroResult = try RenderCLIHelper.run(baseArgs + ["0"], cwd: capture)
+        try #require(zeroResult.status == 0, "\(zeroResult.stderr)")
+        #expect(zeroResult.stdout.contains("Visible cells: 0 of 2"))
+
+        let duplicate = try RenderCLIHelper.run(baseArgs + ["4660"], cwd: capture)
+        #expect(duplicate.status != 0)
+    }
+}
+
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
+        "Run make check-ocean-drive to enable render CLI tests"))
+struct OceanCaptureCLITests {
+    @Test func deterministicCaptureDefaultsAndOptions() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent("asciine-ocean-cap-\(UUID().uuidString)")
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+
+        let frame = dir.appendingPathComponent("frame.png")
+        let baseArgs = [
+            "--scene", "ocean-drive", "--seed", "7", "--scale", "1",
+            "--size", "320x200", "--no-hud", "--times", "0", "--out", frame.path,
+        ]
+
+        func capture(_ extra: [String] = [], traffic: Bool = true) throws -> Data {
+            let result = try RenderCLIHelper.run(
+                baseArgs + extra,
+                environmentOverrides: ["ASCIINE_OCEAN_NO_TRAFFIC": traffic ? "0" : "1"])
+            try #require(result.status == 0, "\(result.stderr)")
+            return try Data(contentsOf: frame)
+        }
+
+        let midnight = try capture()
+        #expect(midnight == (try capture(["--ocean-time", "00:00", "--rain-mode", "off"])))
+        #expect(midnight != (try capture(["--ocean-time", "12:00"])))
+        #expect(midnight != (try capture(["--rain-mode", "on"])))
+        #expect(midnight != (try capture(traffic: false)))
+
+        let undersized = try RenderCLIHelper.run(baseArgs + ["--size", "15x16"])
+        #expect(undersized.status == 2)
+    }
+}
+
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
+        "Run make check-ocean-assets to enable render CLI tests"))
+struct OceanAssetCLITests {
+    @Test func strictAssetLoadingAndRealRenderers() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-ocean-asset-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        let runtimeDir = RenderCLIHelper.repoRoot.appendingPathComponent("Sources/Asciine/OceanDrive/Assets/Runtime")
+
+        func render(_ path: URL, mode: String, output: URL, extra: [String] = []) throws -> RenderCLIHelper.Result {
+            try RenderCLIHelper.run(
+                [
+                    "raytrace", "--scene", "ocean-drive", "--mode", mode,
+                    "--asset", path.path, "--freeze", "--time", "0", "--size", "320x200",
+                    "--out", output.appendingPathExtension("png").path,
+                    "--diagnostics", output.path,
+                ] + extra)
+        }
+
+        let asset = root.appendingPathComponent("Triangle.json")
+        var document: [String: Any] = [
+            "version": 1,
+            "kind": "street",
+            "vertices": [
+                ["position": [0, 0, 0], "normal": [0, 0, 1]],
+                ["position": [1, 0, 0], "normal": [0, 0, 1]],
+                ["position": [0, 1, 0], "normal": [0, 0, 1]],
+            ],
+            "triangles": [["indices": [0, 1, 2], "material": 0]],
+            "materials": [["finish": 3, "pigment": [1, 0.5, 0.25]]],
+            "surfaces": [] as [Any],
+        ]
+        try JSONSerialization.data(withJSONObject: document).write(to: asset)
+
+        for mode in ["cpu", "raster", "rt4"] {
+            let output = root.appendingPathComponent(mode)
+            let result = try render(asset, mode: mode, output: output)
+            try #require(result.status == 0, "\(result.stderr)")
+            #expect(result.stdout.contains("Loaded \(asset.path)"), "\(result.stdout)")
+            let tags = Set(try RenderCLIHelper.readU32Words(output.appendingPathComponent("tags.u32")))
+            #expect(tags == [0, 0x103], "Unexpected tags for \(mode): \(tags)")
+        }
+
+        document["triangles"] = [["indices": [0, 1, 100], "material": 0]]
+        try JSONSerialization.data(withJSONObject: document).write(to: asset)
+        let invalid = try render(asset, mode: "raster", output: root.appendingPathComponent("invalid"))
+        #expect(invalid.status != 0 && invalid.stderr.contains("\(asset.path): triangle 0"), "\(invalid.stderr)")
+
+        try files.removeItem(at: asset)
+        let missing = try render(asset, mode: "raster", output: root.appendingPathComponent("missing"))
+        #expect(missing.status != 0 && missing.stderr.contains(asset.path), "\(missing.stderr)")
+
+        let coupeURL = runtimeDir.appendingPathComponent("Vehicles/Coupe.json")
+        var coupe =
+            try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: coupeURL)) as? [String: Any])
+        var vehicle = try #require(coupe["vehicle"] as? [String: Any])
+        vehicle["front"] = (vehicle["front"] as? Double ?? 0) + 0.01
+        coupe["vehicle"] = vehicle
+        try JSONSerialization.data(withJSONObject: coupe).write(to: asset)
+
+        let validStandalone = try RenderCLIHelper.run(["validate-ocean-asset", asset.path])
+        #expect(validStandalone.status == 0, "\(validStandalone.stderr)")
+
+        let mismatchedBundled = try RenderCLIHelper.run([
+            "validate-ocean-asset", asset.path, "--bundled", "Vehicles/Coupe",
+        ])
+        #expect(
+            mismatchedBundled.status != 0
+                && mismatchedBundled.stderr.contains("dimensions differ from traffic settings"),
+            "\(mismatchedBundled.stderr)")
+
+        for (assetID, expectedMessage) in [("Coupe", "relative to Assets/Runtime"), ("vehicles/Coupe", "exact case")] {
+            let result = try RenderCLIHelper.run(["validate-ocean-asset", asset.path, "--bundled", assetID])
+            #expect(result.status != 0 && result.stderr.contains(expectedMessage), "\(result.stderr)")
+        }
+
+        let palmURL = runtimeDir.appendingPathComponent("Vegetation/Palm.json")
+        var palm =
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: palmURL)) as? [String: Any])
+        var palmData = try #require(palm["palm"] as? [String: Any])
+        var hinge = try #require(palmData["hinge"] as? [Double])
+        hinge[1] += 0.05
+        palmData["hinge"] = hinge
+        palm["palm"] = palmData
+        try JSONSerialization.data(withJSONObject: palm).write(to: asset)
+        let badPalm = try RenderCLIHelper.run(["validate-ocean-asset", asset.path])
+        #expect(badPalm.status != 0 && badPalm.stderr.contains("must meet at the hinge"), "\(badPalm.stderr)")
+
+        for mode in ["cpu", "raster", "rt4"] {
+            let output = root.appendingPathComponent("wet-coupe-\(mode)")
+            let result = try render(coupeURL, mode: mode, output: output, extra: ["--rain-mode", "on"])
+            try #require(result.status == 0, "\(result.stderr)")
+            let tags = Set(try RenderCLIHelper.readU32Words(output.appendingPathComponent("tags.u32")))
+            #expect(tags.contains(0x102) && tags.contains(where: { ($0 >> 8) >= 96 }), "\(mode): \(tags)")
+        }
+    }
+}
+
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
+        "Run make check-raytrace to enable render CLI tests"))
+struct RaytraceCaptureCLITests {
+    @Test func deterministicSpheresAndOceanDriveCaptures() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-rt-cap-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        let s1 = try capture(root, "spheres-1", ["--mode", "rt4", "--samples", "4"])
+        let s2 = try capture(root, "spheres-2", ["--mode", "rt4", "--samples", "4"])
+        let s3 = try capture(root, "spheres-3", ["--mode", "rt4", "--samples", "4", "--seed", "8"])
+        for file in ["tags.u32", "raw-attributes.f32", "cells.rgba8"] {
+            #expect(
+                try Data(contentsOf: s1.appendingPathComponent(file))
+                    == Data(contentsOf: s2.appendingPathComponent(file)))
+        }
+        #expect(
+            try Data(contentsOf: s1.appendingPathComponent("raw-attributes.f32"))
+                != Data(contentsOf: s3.appendingPathComponent("raw-attributes.f32")))
+        #expect(
+            try Data(contentsOf: s1.appendingPathComponent("attributes.f32"))
+                != Data(contentsOf: s1.appendingPathComponent("raw-attributes.f32")))
+        #expect(
+            try Data(contentsOf: s1.appendingPathComponent("tags.u32"))
+                == Data(contentsOf: s3.appendingPathComponent("tags.u32")))
+
+        let referenceOptions = ["--mode", "rt4", "--denoise", "off", "--trace-seed", "271828"]
+        let single = try capture(root, "reference-single", referenceOptions + ["--samples", "16"])
+        let sequence = try capture(
+            root,
+            "reference-sequence", referenceOptions + ["--samples", "4", "--reference-spp", "16", "--sequence", "2"])
+        let first = URL(fileURLWithPath: sequence.path + "-0000")
+        let second = URL(fileURLWithPath: sequence.path + "-0001")
+        let raw = "raw-attributes.f32"
+        #expect(
+            try Data(contentsOf: first.appendingPathComponent("tags.u32"))
+                == Data(contentsOf: s1.appendingPathComponent("tags.u32")))
+        let batched = try Data(contentsOf: first.appendingPathComponent(raw))
+        let unbatched = try Data(contentsOf: single.appendingPathComponent(raw))
+        #expect(batched == (try Data(contentsOf: second.appendingPathComponent(raw))))
+        #expect(batched.count == unbatched.count)
+        let batchedFloats = try RenderCLIHelper.readFloats(first.appendingPathComponent(raw))
+        let unbatchedFloats = try RenderCLIHelper.readFloats(single.appendingPathComponent(raw))
+        #expect(zip(batchedFloats, unbatchedFloats).allSatisfy { RenderCLIHelper.isClose($0, $1) })
+
+        let temporal = try capture(
+            root,
+            "temporal", referenceOptions + ["--samples", "4", "--temporal", "bounded", "--sequence", "4"])
+        let temporalFirst = URL(fileURLWithPath: temporal.path + "-0000")
+        let temporalLast = URL(fileURLWithPath: temporal.path + "-0003")
+        let temporalLastFloats = try RenderCLIHelper.readFloats(temporalLast.appendingPathComponent(raw))
+        #expect(zip(temporalLastFloats, unbatchedFloats).allSatisfy { RenderCLIHelper.isClose($0, $1) })
+        #expect(
+            try Data(contentsOf: temporalFirst.appendingPathComponent("fresh-radiance.f32"))
+                != Data(contentsOf: temporalLast.appendingPathComponent("fresh-radiance.f32")))
+        let stats = try TemporalCapture(folder: temporalLast).temporalLayers().stats
+        let active = stats.filter { $0.effectivePaths > 0 }
+        #expect(
+            !active.isEmpty
+                && active.allSatisfy {
+                    $0.age == 4 && abs($0.effectivePaths - 16) <= 1e-6 * 16 && $0.priorWeight == 0.75
+                })
+
+        for spp in [1, 2, 4] {
+            let fixedOptions = referenceOptions + ["--samples", String(spp), "--sequence", "4"]
+            let fixed = try capture(root, "fixed-\(spp)", fixedOptions)
+            let combined = try capture(root, "combined-\(spp)", fixedOptions + ["--temporal", "bounded"])
+            let control = try capture(root, "fresh-\(spp)", fixedOptions + ["--temporal", "bounded", "--fresh-only"])
+            for frame in 0..<4 {
+                let suffix = String(format: "-%04d", frame)
+                let fixedFrame = URL(fileURLWithPath: fixed.path + suffix)
+                let mixedFrame = URL(fileURLWithPath: combined.path + suffix)
+                let controlFrame = URL(fileURLWithPath: control.path + suffix)
+                #expect(
+                    try Data(contentsOf: mixedFrame.appendingPathComponent("fresh-radiance.f32"))
+                        == Data(contentsOf: controlFrame.appendingPathComponent("fresh-radiance.f32")))
+                #expect(
+                    try Data(contentsOf: controlFrame.appendingPathComponent("temporal-radiance.f32"))
+                        == Data(contentsOf: controlFrame.appendingPathComponent("fresh-radiance.f32")))
+                #expect(
+                    try Data(contentsOf: fixedFrame.appendingPathComponent(raw))
+                        == Data(contentsOf: controlFrame.appendingPathComponent(raw)))
+            }
+        }
+
+        for incompatible in [
+            ["--samples", "8"], ["--accumulate", "8"], ["--reference-spp", "16", "--trace-seed", "7"],
+        ] {
+            let result = try RenderCLIHelper.run(
+                ["raytrace", "--mode", "rt4", "--denoise", "off", "--temporal", "bounded"] + incompatible)
+            #expect(result.status != 0 && result.stderr.contains("Bounded temporal accumulation requires"))
+        }
+
+        let cutArgs = ["--mode", "rt4", "--samples", "2", "--motion-stress", "cut", "--sequence", "13"]
+        let cutControl = try capture(root, "cut-off", cutArgs, freeze: false)
+        let cutFresh = try capture(
+            root, "cut-fresh", cutArgs + ["--temporal", "bounded", "--fresh-only"], freeze: false)
+        let cutFrame = URL(fileURLWithPath: cutFresh.path + "-0012")
+        let controlFrame = URL(fileURLWithPath: cutControl.path + "-0012")
+        #expect(
+            try Data(contentsOf: cutFrame.appendingPathComponent(raw))
+                == Data(contentsOf: controlFrame.appendingPathComponent(raw)))
+        let cut = try TemporalCapture(folder: cutFrame)
+        #expect(
+            Set(try cut.events()) == [
+                TemporalEvent(reason: 11, outcome: nil),
+                TemporalEvent(reason: 2, outcome: .rejected),
+            ])
+        #expect(cut.meta.frame == 12 && cut.meta.samples == 2 && cut.meta.freshOnly)
+
+        let montage = root.appendingPathComponent("montage")
+        let montageRun = try RenderCLIHelper.run(["temporal", "montage", cutFrame.path, montage.path])
+        try #require(montageRun.status == 0, "\(montageRun.stderr)")
+        #expect(files.fileExists(atPath: montage.appendingPathComponent("index.html").path))
+        let montagePNGs = try files.contentsOfDirectory(at: montage, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "png" }
+        #expect(montagePNGs.count == 9)
+
+        let deform = try capture(
+            root,
+            "deform",
+            [
+                "--scene", "ocean-drive", "--require-assets", "--mode", "rt4",
+                "--samples", "2", "--sequence", "2", "--temporal", "bounded",
+                "--rain-mode", "on", "--visible-rain",
+            ], freeze: false)
+        let deformFrame = URL(fileURLWithPath: deform.path + "-0001")
+        let deformCapture = try TemporalCapture(folder: deformFrame)
+        let palmEvents = zip(try deformCapture.events(), try deformCapture.u32Plane("tags.u32"))
+            .compactMap { event, tag in
+                tag & 255 == 9 ? event : nil
+            }
+        #expect(palmEvents.contains(TemporalEvent(reason: 0, outcome: .accepted)))
+
+        let commonOcean = ["--scene", "ocean-drive", "--require-assets", "--ocean-time", "12:00", "--time", "7.25"]
+        let raster = try capture(root, "raster", commonOcean + ["--mode", "raster"])
+        let traced = try capture(root, "traced", commonOcean + ["--mode", "rt1"])
+        let palms = try capture(root, "cpu-palms", commonOcean + ["--mode", "rt1", "--cpu-palms"])
+        let rTags = try RenderCLIHelper.readU32Words(raster.appendingPathComponent("tags.u32"))
+        let tTags = try RenderCLIHelper.readU32Words(traced.appendingPathComponent("tags.u32"))
+        let pTags = try RenderCLIHelper.readU32Words(palms.appendingPathComponent("tags.u32"))
+        #expect(rTags.count == 192 * 60 && tTags.count == 192 * 60 && pTags.count == 192 * 60)
+        #expect(zip(rTags, tTags).filter { $0 != $1 }.count <= 10)
+        #expect(zip(pTags, tTags).filter { $0 != $1 }.count <= 2)
+
+        let step = try capture(
+            root,
+            "lighting-step",
+            [
+                "--scene", "ocean-drive", "--mode", "rt4", "--samples", "4",
+                "--ocean-time", "00:00", "--day-at", "2", "--temporal", "bounded", "--sequence", "3",
+            ])
+        let beforeStep = try TemporalCapture(folder: URL(fileURLWithPath: step.path + "-0001")).events()
+        let afterStep = try TemporalCapture(folder: URL(fileURLWithPath: step.path + "-0002")).events()
+        #expect(beforeStep.contains(TemporalEvent(reason: 0, outcome: .accepted)))
+        let allowedAfter: Set<TemporalEvent> = [
+            TemporalEvent(reason: 11, outcome: nil),
+            TemporalEvent(reason: 1, outcome: .rejected),
+        ]
+        #expect(afterStep.allSatisfy { allowedAfter.contains($0) })
+
+        let rainCommon = [
+            "--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
+            "--time", "1.17", "--samples", "4",
+        ]
+        let dryOverlay = try capture(root, "hidden-rain", rainCommon)
+        let wetOverlay = try capture(root, "visible-rain", rainCommon + ["--visible-rain"])
+        let styledOverlay = try capture(
+            root, "styled-rain", rainCommon + ["--visible-rain", "--glyph-style", "blocks"])
+        for file in ["tags.u32", "effects.f32", "attributes.f32", "raw-attributes.f32"] {
+            let dryData = try Data(contentsOf: dryOverlay.appendingPathComponent(file))
+            let wetData = try Data(contentsOf: wetOverlay.appendingPathComponent(file))
+            let styledData = try Data(contentsOf: styledOverlay.appendingPathComponent(file))
+            #expect(dryData == wetData)
+            #expect(styledData == wetData)
+        }
+        let dryCells = try Data(contentsOf: dryOverlay.appendingPathComponent("cells.rgba8"))
+        let wetCells = try Data(contentsOf: wetOverlay.appendingPathComponent("cells.rgba8"))
+        let rainTags = try RenderCLIHelper.readU32Words(wetOverlay.appendingPathComponent("tags.u32"))
+        var changed: [Int] = []
+        for i in 0..<rainTags.count {
+            let start = i * 4
+            if dryCells[start..<(start + 4)] != wetCells[start..<(start + 4)] {
+                changed.append(i)
+            }
+        }
+        #expect(
+            changed.allSatisfy {
+                let mat = rainTags[$0] & 255; return mat != 5 && mat != 6
+            })
+        let rainGlyphs: Set<UInt8> = [UInt8(ascii: "|") - 32, UInt8(ascii: "/") - 32, UInt8(ascii: "\\") - 32]
+        #expect(
+            changed.contains { i in
+                let mat = rainTags[i] & 255
+                return mat != 0 && mat != 2 && rainGlyphs.contains(wetCells[i * 4 + 3])
+            })
+        let splashGlyph = UInt8(ascii: "'") - 32
+        let splashes = changed.filter { wetCells[$0 * 4 + 3] == splashGlyph }
+        #expect(!splashes.isEmpty && splashes.allSatisfy { (rainTags[$0] & 255) == 2 })
+
+        var expectedStyled = wetCells
+        for i in changed {
+            expectedStyled[i * 4 + 3] |= 128
+        }
+        #expect(try Data(contentsOf: styledOverlay.appendingPathComponent("cells.rgba8")) == expectedStyled)
+        let wetRaw = try RenderCLIHelper.readFloats(wetOverlay.appendingPathComponent("raw-attributes.f32"))
+        #expect(wetRaw.allSatisfy { $0.isFinite && $0 >= 0 })
+
+        try checkStreetLamp(in: root)
+        try checkProductionLighting(in: root)
+        try checkProgressiveSequence(in: root)
+
+        let soak = try RenderCLIHelper.run(
+            [
+                "raytrace", "--scene", "ocean-drive", "--require-assets", "--mode", "rt2",
+                "--size", "320x200", "--time", "28", "--rain-mode", "on", "--soak", "16",
+            ], environmentOverrides: ["ASCIINE_OCEAN_NO_TRAFFIC": "1"])
+        try #require(soak.status == 0, "\(soak.stderr)")
+        #expect(soak.stdout.contains("frame=16 instances=11 refits=16 rebuilds=0 mesh_refits=16"), "\(soak.stdout)")
+    }
+
+    private func checkStreetLamp(in root: URL) throws {
+        let common = [
+            "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-close",
+            "--ocean-time", "00:00", "--time", "8.6", "--wetness", "0",
+            "--denoise", "off", "--samples", "64", "--accumulate", "256",
+        ]
+        let off = try capture(root, "lamp-off", common)
+        let explicitOff = try capture(root, "lamp-explicit-off", common + ["--street-lamp", "off"])
+        for file in ["tags.u32", "raw-attributes.f32", "cells.rgba8"] {
+            #expect(
+                try Data(contentsOf: off.appendingPathComponent(file))
+                    == Data(contentsOf: explicitOff.appendingPathComponent(file)))
+        }
+        let zero = try capture(root, "lamp-zero", common + ["--street-lamp", "area", "--street-lamp-intensity", "0"])
+        let lit = try capture(root, "lamp-lit", common + ["--street-lamp", "area"])
+        let tags = try RenderCLIHelper.readU32Words(zero.appendingPathComponent("tags.u32"))
+        #expect(try tags == RenderCLIHelper.readU32Words(lit.appendingPathComponent("tags.u32")))
+        let offTags = try RenderCLIHelper.readU32Words(off.appendingPathComponent("tags.u32"))
+        #expect(!offTags.contains { ($0 >> 8) == 60 })
+        let darkPixels = try RenderCLIHelper.readFloats(zero.appendingPathComponent("raw-attributes.f32"))
+        let litPixels = try RenderCLIHelper.readFloats(lit.appendingPathComponent("raw-attributes.f32"))
+        try #require(darkPixels.count == tags.count * 4 && litPixels.count == darkPixels.count)
+        let surfaces: [(UInt32, Float)] = [(0x102, 0.02), (0x3c0b, 10)]
+        for (surface, threshold) in surfaces {
+            #expect(
+                tags.indices.contains { index in
+                    let start = index * 4
+                    let before = darkPixels[start] * darkPixels[start + 3]
+                    let after = litPixels[start] * litPixels[start + 3]
+                    return tags[index] == surface && after - before > threshold
+                }, "Missing lamp radiance on surface \(String(surface, radix: 16))")
+        }
+        let invalid = try RenderCLIHelper.run([
+            "raytrace", "--scene", "ocean-drive", "--mode", "raster", "--street-lamp", "area",
+        ])
+        #expect(invalid.status != 0 && invalid.stderr.contains("full Ocean Drive scene in RT4"))
+    }
+
+    private func checkProductionLighting(in root: URL) throws {
+        let common = [
+            "--scene", "ocean-drive", "--mode", "rt4", "--production-lighting",
+            "--ocean-time", "00:00", "--seed", "7", "--samples", "4",
+        ]
+        let fixed = common + ["--time", "7.25"]
+        let baseline = try capture(root, "production-lighting", fixed)
+        let alternate = try capture(root, "production-lighting-seed", fixed + ["--sample-seed", "17"])
+        let tags = try RenderCLIHelper.readU32Words(baseline.appendingPathComponent("tags.u32"))
+        let parkLamps: Set<UInt32> = [72, 74, 76, 78, 80]
+        let hotelLamps: Set<UInt32> = [73, 75, 77, 79]
+        let owners = Set(tags.map { $0 >> 8 })
+        #expect(!parkLamps.isDisjoint(with: owners) && !hotelLamps.isDisjoint(with: owners))
+        #expect(try tags == RenderCLIHelper.readU32Words(alternate.appendingPathComponent("tags.u32")))
+        #expect(
+            try Data(contentsOf: baseline.appendingPathComponent("raw-attributes.f32"))
+                != Data(contentsOf: alternate.appendingPathComponent("raw-attributes.f32")))
+
+        let series = try capture(
+            root, "production-lighting-rain",
+            common + ["--time", "1.17", "--rain-mode", "on", "--temporal", "bounded", "--sequence", "2"])
+        let rain = URL(fileURLWithPath: series.path + "-0001")
+        let events = try TemporalCapture(folder: rain).events()
+        #expect(events.contains(TemporalEvent(reason: 0, outcome: .accepted)))
+        let rainTags = try RenderCLIHelper.readU32Words(rain.appendingPathComponent("tags.u32"))
+        let rainOwners = Set(rainTags.map { $0 >> 8 })
+        #expect(!parkLamps.isDisjoint(with: rainOwners) && !hotelLamps.isDisjoint(with: rainOwners))
+        #expect(rainOwners.contains { $0 >= 96 })
+        let cells = try Data(contentsOf: rain.appendingPathComponent("cells.rgba8"))
+        try #require(cells.count == rainTags.count * 4)
+        #expect(
+            rainTags.indices.contains { index in
+                rainTags[index] & 255 == 2 && cells[index * 4 + 3] == UInt8(ascii: "'") - 32
+            }, "Headlight splashes must remain visible with production area sampling")
+    }
+
+    private func checkProgressiveSequence(in root: URL) throws {
+        let common = ["--mode", "rt4", "--samples", "4", "--sequence", "3", "--denoise", "off"]
+        let fixed = try capture(root, "static", common)
+        let fixedHistory = try capture(root, "static-history", common + ["--progressive"])
+        let camera = try capture(root, "camera", common + ["--motion-stress", "camera"], freeze: false)
+        let cameraHistory = try capture(
+            root, "camera-history", common + ["--motion-stress", "camera", "--progressive"], freeze: false)
+
+        func raw(_ folder: URL, _ frame: Int) throws -> Data {
+            try Data(contentsOf: URL(fileURLWithPath: folder.path + String(format: "-%04d/raw-attributes.f32", frame)))
+        }
+
+        #expect(try raw(fixed, 0) == raw(fixedHistory, 0))
+        #expect(try raw(fixed, 1) != raw(fixedHistory, 1), "A fixed scene should retain its history")
+        for index in 0..<3 {
+            #expect(
+                try raw(camera, index) == raw(cameraHistory, index), "Camera motion must invalidate radiance history")
+        }
+    }
+
+    private func capture(_ root: URL, _ name: String, _ options: [String], freeze: Bool = true) throws -> URL {
+        let diagnostics = root.appendingPathComponent(name)
+        var args = ["raytrace", "--size", "960x600"]
+        if freeze { args.append("--freeze") }
+        args +=
+            [
+                "--out", root.appendingPathComponent(name + ".png").path,
+                "--diagnostics", diagnostics.path,
+            ] + options
+        let result = try RenderCLIHelper.run(args)
+        try #require(result.status == 0, "\(result.stderr)")
+        return diagnostics
+    }
+}

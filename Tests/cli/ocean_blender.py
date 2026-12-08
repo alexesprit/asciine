@@ -8,12 +8,36 @@ import subprocess
 import sys
 import tempfile
 
-from ocean_asset import render
-
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from Tools.blender.assets import blender_command
 from Tools.blender.scenes import SCENES
+
+
+def render(path, mode, output, *options):
+    return subprocess.run(
+        [
+            "build/asciine-render",
+            "raytrace",
+            "--scene",
+            "ocean-drive",
+            "--mode",
+            mode,
+            "--asset",
+            str(path),
+            "--freeze",
+            "--time",
+            "0",
+            "--size",
+            "320x200",
+            "--out",
+            str(output.with_suffix(".png")),
+            "--diagnostics",
+            str(output),
+            *options,
+        ],
+        text=True,
+        capture_output=True,
+    )
 
 
 def assert_rendered(path, root):
@@ -43,18 +67,33 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         subprocess.run(
-            [*blender_command(args.blender), "--python", "Tests/cli/blender_mesh.py",
-             "--python", "Tests/cli/blender_mesh_audit.py",
-             "--python", "Tests/cli/make_ocean_fixtures.py", "--", str(root)],
+            [
+                *blender_command(args.blender),
+                "--python",
+                "Tests/cli/blender_mesh.py",
+                "--python",
+                "Tests/cli/blender_mesh_audit.py",
+                "--python",
+                "Tests/cli/make_ocean_fixtures.py",
+                "--",
+                str(root),
+            ],
             check=True,
         )
-        fixtures = (("Triangle", 1), ("ConcaveFlat", 3), ("Mixed", 6), ("Reordered", 6), ("Bevel", None),
-                    ("DecorativeVehicle", len(coupe["triangles"]) + 1),
-                    ("AddedFrondTriangle", len(palm["triangles"]) + 1))
+        fixtures = (
+            ("Triangle", 1),
+            ("ConcaveFlat", 3),
+            ("Mixed", 6),
+            ("Reordered", 6),
+            ("Bevel", None),
+            ("DecorativeVehicle", len(coupe["triangles"]) + 1),
+            ("AddedFrondTriangle", len(palm["triangles"]) + 1),
+        )
         for name, total in fixtures:
             path = root / f"{name}.json"
             mesh = json.loads(path.read_text())
-            assert len(mesh["triangles"]) == total if total else len(mesh["triangles"]) > 12
+            triangle_count = len(mesh["triangles"])
+            assert triangle_count == total if total is not None else triangle_count > 12, (name, triangle_count, total)
             if name == "Reordered":
                 for primitive in mesh["triangles"]:
                     a, b, c = [mesh["vertices"][i]["position"] for i in primitive["indices"]]

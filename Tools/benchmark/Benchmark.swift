@@ -1,7 +1,5 @@
-#if SWIFT_PACKAGE
+import AsciineCLI
 import AsciineEngine
-#endif
-
 import CryptoKit
 import Foundation
 

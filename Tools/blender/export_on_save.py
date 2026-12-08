@@ -8,7 +8,6 @@ from bpy.app.handlers import persistent
 from Tools.blender.assets import export_loaded
 from Tools.blender.scenes import SCENES
 
-
 _exporting = False
 
 
@@ -37,6 +36,8 @@ def asciine_export_after_save(_):
 
 def enable():
     handlers = bpy.app.handlers.save_post
-    handlers[:] = [handler for handler in handlers if handler.__name__ != asciine_export_after_save.__name__]
+    for index in range(len(handlers) - 1, -1, -1):
+        if handlers[index].__name__ == asciine_export_after_save.__name__:
+            del handlers[index]
     handlers.append(asciine_export_after_save)
     print("Asciine export on save is enabled for this Blender session.")

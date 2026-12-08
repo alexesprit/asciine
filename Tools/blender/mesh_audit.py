@@ -28,6 +28,7 @@ def check_triangles(mesh, materials, document, inspect):
     for triangle, row in zip(mesh.loop_triangles, document["triangles"], strict=True):
         a, b, c = [Vector(vertices[i]["position"]) for i in row["indices"]]
         normal = (b - a).cross(c - a)
+        assert isinstance(normal, Vector)
         if inspect:
             longest_sq = max((b - a).length_squared, (c - b).length_squared, (a - c).length_squared)
             if normal.length / longest_sq < 0.01:
@@ -41,9 +42,11 @@ def check_triangles(mesh, materials, document, inspect):
             worst[face.index] = max(worst[face.index], angle)
     if inspect:
         print(f"Inspect: triangles with altitude below 1% of longest edge: {thin}")
-    return [f"Face {i} ({materials[mesh.polygons[i].material_index].name}): "
-            f"exported flat normal is {angle:.1f}° from its triangle."
-            for i, angle in worst.items()]
+    return [
+        f"Face {i} ({materials[mesh.polygons[i].material_index].name}): "
+        f"exported flat normal is {angle:.1f}° from its triangle."
+        for i, angle in worst.items()
+    ]
 
 
 def components(bm):
@@ -115,10 +118,10 @@ def check_components(mesh, materials, transform, kind, inspect):
             print("Mirror exposure untested: could not identify one closed painted and glazed body.")
         elif mounts:
             tree = bodies[0]
-            directions = [Vector(d).normalized() for d in ((1, .31, .17), (-.21, 1, .43), (.37, -.13, 1))]
+            directions = [Vector(d).normalized() for d in ((1, 0.31, 0.17), (-0.21, 1, 0.43), (0.37, -0.13, 1))]
             for first, boundary in mounts:
                 samples = [points[v.index] for v in {v for e in boundary for v in e.verts}]
-                samples.extend((points[e.verts[0].index] + points[e.verts[1].index]) * .5 for e in boundary)
+                samples.extend((points[e.verts[0].index] + points[e.verts[1].index]) * 0.5 for e in boundary)
                 buried = False
                 outside = []
                 for p in samples:
@@ -131,8 +134,10 @@ def check_components(mesh, materials, transform, kind, inspect):
                     elif all(vote is False for vote in votes):
                         outside.append(distance)
                 if buried and outside:
-                    findings.append(f"Mirror component at face {first}: open attachment crosses the body; "
-                                    f"exposed boundary reaches {1000 * max(outside):.1f} mm outside.")
+                    findings.append(
+                        f"Mirror component at face {first}: open attachment crosses the body; "
+                        f"exposed boundary reaches {1000 * max(outside):.1f} mm outside."
+                    )
         return findings
     finally:
         bm.free()
@@ -141,8 +146,12 @@ def check_components(mesh, materials, transform, kind, inspect):
 def main():
     parser = argparse.ArgumentParser(prog="asciine mesh-audit", description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--inspect", action="store_true", help="List thin triangles, boundaries and component intersections.")
-    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="List thin triangles, boundaries and component intersections.",
+    )
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     source = args.source.resolve()
     if source.suffix.lower() != ".blend" or not source.is_file():
         parser.error(f"Expected an existing .blend file: {source}")
@@ -155,8 +164,10 @@ def main():
     if model is None:
         model = next(o for o in bpy.context.scene.objects if o.type == "MESH")
     with evaluated_mesh(model) as (evaluated, mesh):
-        print(f"{source.name} / {model.name}: export valid, {len(document['triangles'])} triangles, "
-              f"{len(mesh.vertices)} evaluated vertices, {len(document['vertices'])} exported vertices")
+        print(
+            f"{source.name} / {model.name}: export valid, {len(document['triangles'])} triangles, "
+            f"{len(mesh.vertices)} evaluated vertices, {len(document['vertices'])} exported vertices"
+        )
         materials = [slot.material for slot in evaluated.material_slots]
         findings = check_triangles(mesh, materials, document, args.inspect)
         findings += check_components(mesh, materials, evaluated.matrix_world, document["kind"], args.inspect)

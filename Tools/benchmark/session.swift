@@ -1,8 +1,6 @@
-#if SWIFT_PACKAGE
-import AsciineEngine
-#endif
-
 import AppKit
+import AsciineCLI
+import AsciineEngine
 import CoreGraphics
 import IOKit.ps
 

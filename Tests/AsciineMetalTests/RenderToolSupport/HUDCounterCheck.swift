@@ -67,7 +67,7 @@ private final class CounterFrame: MetalRasterAdapter, RasterGridFrame {
     func bindResolve(_: MTLComputeCommandEncoder) {}
 }
 
-func checkHUDCounters(device: MTLDevice) throws {
+package func checkHUDCounters(device: MTLDevice) throws {
     let size = CGSize(width: 960, height: 600)
     let desc = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .bgra8Unorm, width: Int(size.width), height: Int(size.height), mipmapped: false)

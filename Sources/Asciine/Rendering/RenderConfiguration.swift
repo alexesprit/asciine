@@ -1,10 +1,15 @@
 import Metal
 
-struct RenderConfiguration: Equatable {
-    var technique: RenderTechnique = .rasterization
-    var backend: RenderBackend
+package struct RenderConfiguration: Equatable {
+    package var technique: RenderTechnique = .rasterization
+    package var backend: RenderBackend
 
-    func resolve(sceneSupportsPathTracing: Bool, device: MTLDevice?) -> RenderSelection {
+    package init(technique: RenderTechnique = .rasterization, backend: RenderBackend) {
+        self.technique = technique
+        self.backend = backend
+    }
+
+    package func resolve(sceneSupportsPathTracing: Bool, device: MTLDevice?) -> RenderSelection {
         let unavailable: PathTracingUnavailable?
         if technique == .rasterization {
             unavailable = nil
@@ -19,25 +24,25 @@ struct RenderConfiguration: Equatable {
     }
 }
 
-struct RenderSelection: Equatable {
-    let requested: RenderConfiguration
-    let fallbackReason: PathTracingUnavailable?
+package struct RenderSelection: Equatable {
+    package let requested: RenderConfiguration
+    package let fallbackReason: PathTracingUnavailable?
 
-    var effective: RenderConfiguration {
+    package var effective: RenderConfiguration {
         fallbackReason == nil ? requested : RenderConfiguration(backend: requested.backend)
     }
 }
 
-enum PathTracingUnavailable: String, Error {
+package enum PathTracingUnavailable: String, Error {
     case backend, scene, platform, device
 
-    static func check(_ device: MTLDevice?) -> Self? {
+    package static func check(_ device: MTLDevice?) -> Self? {
         guard #available(macOS 14, *) else { return .platform }
         guard let device, device.supportsRaytracing, device.supportsFamily(.apple9) else { return .device }
         return nil
     }
 
-    var message: String {
+    package var message: String {
         switch self {
         case .backend: return "Path tracing requires the Metal GPU backend."
         case .scene: return "This scene does not support path tracing."

@@ -1,8 +1,10 @@
 import Foundation
 import Testing
 
+@Suite(.serialized)
 struct SelectionTests {
     @Test func selectsSaverAndPreservesWallpaper() throws {
+        let configBinary = try ConfigCLITests.ensureConfigBinary()
         let files = FileManager.default
         let cli = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Tools/asciine")
@@ -31,6 +33,7 @@ struct SelectionTests {
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = home.path
         environment["PATH"] = home.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        environment["ASCIINE_CONFIG_BIN"] = configBinary.path
         let process = Process()
         process.executableURL = cli
         process.arguments = ["use", saver.path]
@@ -60,6 +63,33 @@ struct SelectionTests {
         #expect(displays["desktopOnly"] as? NSDictionary == ["Desktop": wallpaper] as NSDictionary)
         let backup = URL(fileURLWithPath: store.path + ".asciine-backup")
         #expect(try Data(contentsOf: backup) == original)
+
+        // Verify wallpaper status reads back the updated store without Python.
+        let statusPipe = Pipe()
+        let statusProcess = Process()
+        statusProcess.executableURL = cli
+        statusProcess.arguments = ["status"]
+        statusProcess.environment = environment
+        statusProcess.standardOutput = statusPipe
+        statusProcess.standardError = FileHandle.nullDevice
+        try statusProcess.run()
+        let statusOutput = String(decoding: statusPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        statusProcess.waitUntilExit()
+        try #require(statusProcess.terminationStatus == 0)
+        #expect(statusOutput.contains("display linked"))
+        #expect(statusOutput.contains("com.apple.wallpaper.choice.screen-saver"))
+        #expect(statusOutput.contains(URL(fileURLWithPath: saver.path, isDirectory: false).absoluteString))
+
+        // Verify missing saver bundle fails cleanly without corrupting the store.
+        let missingProcess = Process()
+        missingProcess.executableURL = cli
+        missingProcess.arguments = ["use", home.appendingPathComponent("Missing.saver").path]
+        missingProcess.environment = environment
+        missingProcess.standardOutput = FileHandle.nullDevice
+        missingProcess.standardError = FileHandle.nullDevice
+        try missingProcess.run()
+        missingProcess.waitUntilExit()
+        #expect(missingProcess.terminationStatus != 0)
     }
 
     private func readPlist(_ data: Data) throws -> [String: Any] {

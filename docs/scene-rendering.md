@@ -23,9 +23,13 @@ Spheres, for example, uploads its sphere and plane meshes at setup and issues fo
 
 The host advances live state before the adapters draw it. Stateful live scenes discard elapsed time beyond six ticks per callback. A shared analytical world can evaluate its full scheduled tick directly. Offscreen capture advances the scene explicitly. Reef and independent Spheres restart their Float clocks after six hours to limit precision loss.
 
+## Settings lifetime
+
+Each saver activation snapshots its settings when animation starts and uses that snapshot for rendering and scene construction until the activation ends. The active saver does not poll the settings file; changes take effect on the next activation. The standalone development host refreshes the snapshot and recreates its scene after a settings control change or an explicit restart. Settings previews refresh live.
+
 ## Select and capture a scene
 
-Aquarium is the default. To run Spheres with the GPU backend, select it in the screensaver Options or use the configuration CLI.
+Aquarium is the default. For local interactive development, run `make run` to open the standalone development app with isolated development settings and live controls. For the installed production screensaver, select options in System Settings → Screen Saver → Options or use the configuration CLI (pass `--env development` to target the development app's settings).
 
 ```sh
 Tools/asciine config set --scene spheres --backend gpu
@@ -55,7 +59,7 @@ Tools/asciine config set --scene spheres --display-mode shared
 Tools/asciine config set --display-mode independent
 ```
 
-For a local preview, load a layout in the standalone host. Each rectangle contains a separate saver view and render target. The window scales their layers together to fit the desktop. Add `--frames 30` for a hidden smoke test that waits for every viewport.
+For a local preview, load a layout in the standalone host. Each rectangle contains a separate saver view and render target. The window scales their layers together to fit the desktop. Diagnostic modes (`--layout`, `--preview`, `--options`, `--frames`) use isolated ephemeral settings by default; pass `--env development` or `--settings PATH` to use persisted settings. Add `--frames 30` for a hidden smoke test that waits for every viewport.
 
 ```sh
 make saver build/asciine-host build/asciine-render

@@ -1,9 +1,9 @@
 import simd
 
-enum RainMode: String, CaseIterable {
+package enum RainMode: String, CaseIterable {
     case off, on, dynamic
 
-    init(saved: Any?) {
+    package init(saved: Any?) {
         if let raw = saved as? String, let mode = Self(rawValue: raw) {
             self = mode
         } else {

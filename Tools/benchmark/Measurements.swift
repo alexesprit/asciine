@@ -1,6 +1,5 @@
-#if SWIFT_PACKAGE
+import AsciineCLI
 import AsciineEngine
-#endif
 import Foundation
 
 private let frameFields = """

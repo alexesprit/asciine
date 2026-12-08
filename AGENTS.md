@@ -20,13 +20,22 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 
 | Command | What it does |
 | --- | --- |
-| `make run` | Opens the screensaver in a local preview window. |
-| `make ci` | Runs lint, formatting, unused-code analysis, smoke tests, benchmark checks, and visual regression checks. |
-| `make lint` | Runs SwiftLint on `Sources` and `Tools`. |
-| `make lint:fix` | Applies supported lint fixes and checks for remaining violations. |
-| `make format` | Checks Swift formatting in `Sources` and `Tools`. |
-| `make format:fix` | Formats Swift files in place. |
-| `make unused` | Runs Periphery and fails on unused-code findings. |
+| `make help` | Lists supported development, verification, benchmark, and distribution commands. |
+| `make doctor` | Checks required and optional development prerequisites. |
+| `make bootstrap` | Installs Homebrew dev dependencies (`Brewfile`), Python dev environment (`uv`), and Git hooks. |
+| `make run` | Opens the local working-tree saver in the interactive standalone development app with isolated development settings. |
+| `make run-screensaver` | Installs, selects, and starts the production system screensaver. |
+| `make ci` | Runs lint, formatting, Python typechecking, unused-code analysis, full test suites, parity checks, and visual regression checks. |
+| `make lint` | Runs SwiftLint on Swift sources/tools/tests and Ruff on Blender Python scripts. |
+| `make lint:fix` | Applies supported SwiftLint and Ruff fixes and checks for remaining violations. |
+| `make format` | Checks `swift-format` and Ruff formatting without modifying files. |
+| `make format:fix` | Formats Swift and Python files in place. |
+| `make typecheck` | Runs Pyright static type checking on Blender Python scripts via `uv` without requiring Blender. |
+| `make unused` | Runs Periphery across engine, SwiftPM tools, and host targets and fails on unused-code findings. |
+| `make test` | Runs optimized headless Swift tests. |
+| `make test-metal` | Runs offscreen Metal GPU integration tests. |
+| `make test-host` | Runs graphical native host and packaged saver lifecycle tests. |
+| `make test-all` | Runs `test`, `test-metal`, and `test-host`. |
 | `make check` | Runs the screensaver smoke tests. |
 | `make check-weather` | Runs the headless Ocean Drive weather and rain trajectory checks. |
 | `make check-traffic` | Runs the headless Ocean Drive traffic checks. |
@@ -34,6 +43,7 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make fps-snapshot` | Preserves an instrumented saver build for an FPS comparison. |
 | `make check-fps FPS_REFERENCE=path/to/Asciine.saver` | Compares Unlimited CPU and GPU throughput against the preserved build. |
 | `make check-visual` | Compares offscreen CPU and GPU renders with a saved reference. |
+| `make dmg` | Builds the distributable `build/Asciine.dmg`. |
 
 Periphery exceptions live next to the declarations they cover, including buffers read by Metal shaders. Check macOS and Metal runtime usage before removing a flagged declaration.
 

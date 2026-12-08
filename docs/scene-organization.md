@@ -18,7 +18,7 @@ Create directories as components acquire those responsibilities. A small scene c
 
 Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
 
-SwiftPM discovers engine sources recursively for the saver, render tool and tests. Periphery indexes the SwiftPM render build. Make still lists sources for the standalone lifecycle check. Check the narrower Make inputs when moving a dependency of the configuration or benchmark CLI. See the [testing guide](testing.md) for scene filters and fixture placement. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands.
+SwiftPM discovers engine, tool, and test sources recursively across `Sources/`, `Tools/`, and `Tests/`. Make organizes native build, shader, quality, verification, benchmark, Blender, and distribution rules under `Tools/make/` and links the `.saver` bundle and `build/asciine-host`. Periphery indexes the SwiftPM tool and host builds. See the [testing guide](testing.md) for scene filters and fixture placement. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands.
 
 ## Blender asset directories
 
@@ -28,7 +28,7 @@ Register a Blender asset scene in [scenes.py](../Tools/blender/scenes.py) with i
 
 ## Developing Metal shaders
 
-Place a scene's `.metal` files directly in its `Rendering/Shaders/` directory. Register the scene directory name in `SHADER_SCENES` in the Makefile and use the same name in its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared cell writers and raster varyings. Keep scene-specific declarations in local headers. Maintain the Swift buffer stride, offset and numeric constant checks when editing a shader interface. The headless shader constant suite imports the original camera and Ocean Drive headers to compare their values directly with Swift.
+Place a scene's `.metal` files directly in its `Rendering/Shaders/` directory. Register the scene directory name in `SHADER_SCENES` in `Tools/make/shaders.mk` and use the same name in its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared cell writers and raster varyings. Keep scene-specific declarations in local headers. Maintain the Swift buffer stride, offset and numeric constant checks when editing a shader interface. The headless shader constant suite imports the original camera and Ocean Drive headers to compare their values directly with Swift.
 
 Run `make saver` with full Xcode and its Metal toolchain installed. If xcode-select points at Command Line Tools, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command so SwiftPM and Metal use the same Xcode selection. To rebuild one scene library, run e.g. `make build/Shaders/Reef.metallib`. Each translation unit produces an AIR object and a dependency file tracking its included headers. The build links the shared grid kernels into every scene library. Grid and scene units use safe math with contraction disabled. Each scene also has a `-legacy.metallib` for macOS 13–14, where disabling fast math selected precise single-precision functions. On macOS 15 and newer the renderer used safe math with the default fast functions. ASCII presentation compiles separately with default math options.
 

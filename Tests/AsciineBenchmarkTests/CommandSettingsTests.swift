@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import AsciineBenchmark
+import AsciineCLI
 
 struct CommandSettingsTests {
     @Test func readsValuedOptionsAndSwitches() throws {

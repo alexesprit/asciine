@@ -1,5 +1,6 @@
 """Read evaluated, indexed triangle geometry from Blender meshes."""
 
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 import math
 
@@ -7,7 +8,11 @@ import bpy
 from mathutils import Vector
 
 
-def finite(vector):
+def _vector_list(vector: Vector) -> list[float]:
+    return [vector.x, vector.y, vector.z]
+
+
+def finite(vector: Iterable[float]) -> bool:
     return all(math.isfinite(value) for value in vector)
 
 
@@ -29,7 +34,15 @@ def evaluated_mesh(model):
 
 
 class MeshTriangles:
-    def __init__(self, evaluated, mesh, *, position=list, direction=list, reverse_winding=False):
+    def __init__(
+        self,
+        evaluated,
+        mesh,
+        *,
+        position: Callable[[Vector], list[float]] = _vector_list,
+        direction: Callable[[Vector], list[float]] = _vector_list,
+        reverse_winding: bool = False,
+    ):
         self.mesh = mesh
         self.position = position
         self.direction = direction

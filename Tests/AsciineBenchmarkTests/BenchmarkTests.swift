@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import AsciineBenchmark
+import AsciineCLI
 @testable import AsciineEngine
 
 struct BenchmarkTests {

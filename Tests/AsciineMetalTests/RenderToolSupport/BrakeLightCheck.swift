@@ -6,7 +6,7 @@ import Metal
 
 /// Compare resolved red rear-lamp cells on the same trip before, during and after braking.
 /// Determine each phase from observed speed changes, independently of lamp shading.
-func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue) throws {
+package func checkBrakeLights(renderer: SceneRenderer, target: MTLTexture, queue: MTLCommandQueue) throws {
     var settings = OceanDriveGeometry.trafficSettings
     settings.lanes = [TrafficLane(entry: -2, exit: 35, lateral: 7.5, arrivalTicks: nil)]
     let leader = StreetCar(

@@ -1,4 +1,6 @@
 import AppKit
+import AsciineHostUI
+@testable import AsciineEngine
 
 private func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("\(message)\n".utf8))
@@ -38,12 +40,41 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
     view.stopAnimation()
 }
 
-guard let isolatedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
-    Settings.file.path.hasPrefix(isolatedHome + "/"),
-    URL(fileURLWithPath: isolatedHome).lastPathComponent.hasPrefix("lifecycle.")
-else { fail("Run lifecycle checks through make test-host to isolate settings.") }
+var arguments = Array(CommandLine.arguments.dropFirst())
+var settingsOverride: String?
+var runPathTracing = false
+while !arguments.isEmpty {
+    let arg = arguments.removeFirst()
+    switch arg {
+    case "--settings":
+        guard !arguments.isEmpty else { fail("Missing path for --settings.") }
+        settingsOverride = arguments.removeFirst()
+    case "--path-tracing":
+        runPathTracing = true
+    default:
+        fail("Unknown lifecycle-check option \(arg).")
+    }
+}
+guard let settingsOverride, !settingsOverride.isEmpty else {
+    fail("Pass --settings PATH (or run via make test-host) to isolate lifecycle settings.")
+}
+let configuredFile: URL
+do {
+    configuredFile = try Settings.configure(.custom(URL(fileURLWithPath: settingsOverride)))
+} catch {
+    fail("Could not configure isolated settings: \(error.localizedDescription)")
+}
+guard case .custom = Settings.environment, Settings.file == configuredFile else {
+    fail("Lifecycle check requires an explicit custom settings context.")
+}
+guard AsciineView.hostLifecycle == .systemScreenSaver else {
+    fail("Expected default HostLifecycle.systemScreenSaver before configuration.")
+}
+guard AsciineView.configureHostLifecycle(.standalone), AsciineView.hostLifecycle == .standalone else {
+    fail("Could not configure standalone host lifecycle before view initialization.")
+}
 NSApplication.shared.setActivationPolicy(.prohibited)
-if CommandLine.arguments.dropFirst().first == "--path-tracing" {
+if runPathTracing {
     checkPathTracingLifetime()
     checkOptionsPreview(pathTracing: true)
     exit(0)
@@ -51,6 +82,41 @@ if CommandLine.arguments.dropFirst().first == "--path-tracing" {
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
 print("CPU stop and same-size restart passed for full-size and thumbnail views.")
+
+private func checkHostContextLockAndWillStopIsolation(settingsPath: String) {
+    // Once a view has initialized, dynamic reconfiguration to a different context must be refused.
+    guard !AsciineView.configureSettingsContext("development", path: nil),
+        !AsciineView.configureHostLifecycle("systemScreenSaver"),
+        AsciineView.configureSettingsContext("custom", path: settingsPath),
+        AsciineView.configureHostLifecycle("standalone")
+    else {
+        fail("Post-init host/settings context lock did not enforce immutability or idempotency.")
+    }
+
+    guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), isPreview: false),
+        let renderer = view.renderer
+    else { fail("Could not initialize standalone view for willstop check.") }
+
+    startCPUFrame(view, renderer: renderer)
+    let before = view.framesDrawn
+    DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name("com.apple.screensaver.willstop"),
+        object: nil,
+        userInfo: nil,
+        deliverImmediately: true)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+    guard view.isAnimating, renderer.cpuScene != nil else {
+        fail("Standalone view was stopped or discarded by com.apple.screensaver.willstop.")
+    }
+    view.animateOneFrame()
+    guard view.framesDrawn > before else {
+        fail("Standalone view stopped drawing after com.apple.screensaver.willstop.")
+    }
+    view.stopAnimation()
+}
+
+checkHostContextLockAndWillStopIsolation(settingsPath: settingsOverride)
+print("Post-init context locking and standalone willstop isolation passed.")
 
 private func checkOptionsPreview(pathTracing: Bool = false) {
     NSApp.setActivationPolicy(.accessory)
@@ -60,9 +126,9 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
     Settings.cellScale = .normal
     let sheet = SettingsSheet()
     let window = sheet.prepare()
-    guard let content = window.contentView, let preview = content.subviews.compactMap({ $0 as? AsciineView }).first,
-        let controls = content.subviews.compactMap({ $0 as? NSStackView }).first
+    guard let content = window.contentView, let preview = content.subviews.compactMap({ $0 as? AsciineView }).first
     else { fail("Options preview or controls missing") }
+    let controls = sheet.controls.stack
 
     let parent = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 830, height: 530), styleMask: [.titled], backing: .buffered, defer: false
@@ -373,6 +439,244 @@ private func checkStreetReframe() {
 }
 
 checkStreetReframe()
+
+private func checkDevelopmentWindowLifecycle() {
+    Settings.scene = .aquarium
+    Settings.backend = .cpu
+    Settings.technique = .rasterization
+    Settings.cellScale = .normal
+    Settings.glyphStyle = .classic
+
+    NSApp.setActivationPolicy(.regular)
+    defer {
+        NSApp.setActivationPolicy(.prohibited)
+        Settings.scene = .aquarium
+        Settings.backend = .cpu
+        Settings.technique = .rasterization
+        Settings.glyphStyle = .classic
+    }
+
+    guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 960, height: 640), isPreview: false),
+        let renderer = view.renderer,
+        let settingsView = view.makeDevelopmentSettingsView() as? SettingsControlsView
+    else { fail("Missing development host view or shared settings controls.") }
+
+    let controller = DevelopmentWindowController(
+        saverView: view,
+        settingsView: settingsView,
+        environmentLabel: "Development",
+        terminateOnClose: false)
+    let window = controller.window
+    NSApp.delegate = controller
+    defer { NSApp.delegate = nil }
+
+    // 1. Initial maximized placement on target screen without entering fullscreen Space, and exactly one AsciineView.
+    guard window.styleMask.contains(.resizable),
+        window.collectionBehavior.contains(.fullScreenPrimary),
+        !window.styleMask.contains(.fullScreen)
+    else { fail("Development window has incorrect initial window style or fullscreen state.") }
+    if let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first {
+        let visible = screen.visibleFrame
+        guard abs(window.frame.width - visible.width) <= 4,
+            abs(window.frame.height - visible.height) <= 4
+        else { fail("Development window did not open maximized to visibleFrame (\(window.frame) vs \(visible)).") }
+    }
+    func allAsciineViews(in root: NSView) -> [AsciineView] {
+        var found: [AsciineView] = []
+        if let saver = root as? AsciineView { found.append(saver) }
+        for child in root.subviews { found.append(contentsOf: allAsciineViews(in: child)) }
+        return found
+    }
+    guard let contentView = window.contentView else { fail("Development window has no contentView.") }
+    let saverViews = allAsciineViews(in: contentView)
+    guard saverViews.count == 1, saverViews[0] === view else {
+        fail("Expected exactly one AsciineView in development window, found \(saverViews.count).")
+    }
+    guard !view.isAnimating else { fail("Development view started animating before window was shown.") }
+
+    func pump(_ seconds: TimeInterval, until condition: () -> Bool = { false }) {
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline {
+            if condition() { return }
+            while let event = NSApp.nextEvent(
+                matching: .any, until: Date(timeIntervalSinceNow: 0.02), inMode: .default, dequeue: true)
+            {
+                NSApp.sendEvent(event)
+                NSApp.updateWindows()
+                if condition() { return }
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+    }
+
+    // 2. Show window and verify live animation starts.
+    controller.showAndStart()
+    pump(1.5) { view.isAnimating && view.framesDrawn > 0 }
+    guard view.isAnimating, view.framesDrawn > 0 else {
+        fail(
+            "Development window did not start animating when shown (isAnimating=\(view.isAnimating), framesDrawn=\(view.framesDrawn), visible=\(window.isVisible), occluded=\(!window.occlusionState.contains(.visible)), bounds=\(view.bounds), canvas=\(view.subviews.first?.bounds ?? .zero), root=\(contentView.bounds))."
+        )
+    }
+    let initialScene = renderer.cpuScene
+    guard initialScene is ReefScene else { fail("Expected initial ReefScene in development window.") }
+
+    // 3. Live scene, backend, and technique switching through shared sidebar controls.
+    let popups = settingsView.stack.arrangedSubviews
+        .compactMap { $0 as? NSStackView }
+        .flatMap(\.arrangedSubviews)
+        .compactMap { $0 as? NSPopUpButton }
+    guard let scenePopup = popups.first(where: { $0.itemTitles.contains("Spheres") }),
+        let sceneAction = scenePopup.action,
+        let backendPopup = popups.first(where: { $0.itemTitles.contains("GPU") }),
+        let backendAction = backendPopup.action,
+        let techniquePopup = popups.first(where: { $0.itemTitles == RenderTechnique.allCases.map(\.title) }),
+        let techniqueAction = techniquePopup.action,
+        let glyphPopup = popups.first(where: { $0.itemTitles == GlyphStyle.allCases.map(\.title) })
+    else { fail("Missing expected settings popups in development sidebar.") }
+
+    scenePopup.selectItem(withTitle: "Spheres")
+    NSApp.sendAction(sceneAction, to: scenePopup.target, from: scenePopup)
+    view.animateOneFrame()
+    guard Settings.scene == .spheres, let spheresScene = renderer.cpuScene as? SpheresScene,
+        spheresScene !== initialScene
+    else { fail("Sidebar scene switch did not update persisted settings or live scene.") }
+
+    // 4. Simulation restart replaces scene while preserving persisted settings.
+    controller.restartSimulation()
+    guard renderer.cpuScene == nil else { fail("restartSimulation() did not release active CPU scene.") }
+    view.animateOneFrame()
+    guard let restartedScene = renderer.cpuScene as? SpheresScene, restartedScene !== spheresScene,
+        Settings.scene == .spheres
+    else { fail("restartSimulation() did not recreate scene cleanly.") }
+
+    // 5. Switch to GPU backend and (when supported) path tracing, verifying live renderers.
+    backendPopup.selectItem(withTitle: "GPU")
+    NSApp.sendAction(backendAction, to: backendPopup.target, from: backendPopup)
+    let beforeGPU = view.framesDrawn
+    view.animateOneFrame()
+    guard Settings.backend == .gpu, renderer.backend == .gpu, view.framesDrawn > beforeGPU else {
+        fail("Sidebar backend switch did not render on GPU.")
+    }
+    if PathTracingUnavailable.check(renderer.device) == nil {
+        techniquePopup.selectItem(withTitle: RenderTechnique.pathTracing.title)
+        NSApp.sendAction(techniqueAction, to: techniquePopup.target, from: techniquePopup)
+        let beforePT = view.framesDrawn
+        view.animateOneFrame()
+        guard Settings.technique == .pathTracing, view.renderedTechnique == RenderTechnique.pathTracing.rawValue,
+            view.framesDrawn > beforePT
+        else { fail("Sidebar technique switch did not engage Metal path tracing.") }
+        techniquePopup.selectItem(withTitle: RenderTechnique.rasterization.title)
+        NSApp.sendAction(techniqueAction, to: techniquePopup.target, from: techniquePopup)
+        view.animateOneFrame()
+        guard view.renderedTechnique == RenderTechnique.rasterization.rawValue, renderer.pathTracer == nil else {
+            fail("Switching back to rasterization did not release path tracer.")
+        }
+    }
+
+    // 6. Unified glyph-style cycling updates Settings, sidebar popup, and renderer together.
+    controller.cycleGlyphStyle()
+    view.animateOneFrame()
+    guard Settings.glyphStyle == .blocks, glyphPopup.titleOfSelectedItem == GlyphStyle.blocks.title,
+        renderer.glyphStyle == .blocks
+    else { fail("Development glyph-style cycle did not keep settings, sidebar, and renderer in sync.") }
+
+    // 7. Sidebar hide/restore and narrow resize without ambiguous layout, updating drawable backing size.
+    let saverWidthWithSidebar = view.frame.width
+    controller.toggleSidebar()
+    guard !controller.isSidebarVisible, !contentView.hasAmbiguousLayout,
+        view.frame.width > saverWidthWithSidebar + 250
+    else { fail("Hiding sidebar did not expand saver view cleanly without layout ambiguity.") }
+    view.animateOneFrame()
+    let expectedBacking = view.convertToBacking(view.bounds).size
+    guard abs(renderer.targetSize.width - expectedBacking.width.rounded()) <= 1,
+        abs(renderer.targetSize.height - expectedBacking.height.rounded()) <= 1
+    else { fail("Drawable targetSize \(renderer.targetSize) did not track resized backing size \(expectedBacking).") }
+
+    // Resize to minimum window size and restore sidebar.
+    window.setFrame(
+        NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+    controller.toggleSidebar()
+    guard controller.isSidebarVisible, !contentView.hasAmbiguousLayout, view.frame.width >= 540 else {
+        fail("Restoring sidebar at narrow minSize violated layout constraints.")
+    }
+    view.animateOneFrame()
+
+    // 8. Real occlusion (orderOut) stops animation and freezes frame count; re-showing resumes.
+    window.orderOut(nil)
+    pump(0.5) { !view.isAnimating }
+    guard !view.isAnimating, renderer.cpuScene == nil, renderer.pathTracer == nil else {
+        fail("Ordering development window out did not stop animation or release resources.")
+    }
+    let frozenAfterOrderOut = view.framesDrawn
+    pump(0.15)
+    guard view.framesDrawn == frozenAfterOrderOut else { fail("Hidden development window kept drawing frames.") }
+
+    controller.showAndStart()
+    pump(1.0) { view.isAnimating && view.framesDrawn > frozenAfterOrderOut }
+    guard view.isAnimating, view.framesDrawn > frozenAfterOrderOut else {
+        fail("Development window did not resume drawing after becoming visible again.")
+    }
+
+    // 9. App hide / unhide pauses and resumes animation.
+    controller.applicationDidHide(Notification(name: NSApplication.didHideNotification))
+    guard !view.isAnimating else { fail("applicationDidHide did not stop development animation.") }
+    let frozenWhileHidden = view.framesDrawn
+    pump(0.15)
+    guard view.framesDrawn == frozenWhileHidden else { fail("Hidden app kept drawing frames.") }
+    controller.applicationDidUnhide(Notification(name: NSApplication.didUnhideNotification))
+    pump(0.8) { view.isAnimating && view.framesDrawn > frozenWhileHidden }
+    guard view.isAnimating, view.framesDrawn > frozenWhileHidden else {
+        fail("applicationDidUnhide did not resume development animation.")
+    }
+
+    // 10. Real window miniaturize / deminiaturize pauses and resumes animation.
+    window.miniaturize(nil)
+    pump(1.5) { window.isMiniaturized && !view.isAnimating }
+    guard window.isMiniaturized, !view.isAnimating else {
+        fail("Miniaturizing development window did not pause animation.")
+    }
+    let frozenWhileMinimized = view.framesDrawn
+    pump(0.15)
+    guard view.framesDrawn == frozenWhileMinimized else { fail("Minimized development window kept drawing frames.") }
+    window.deminiaturize(nil)
+    pump(1.5) { !window.isMiniaturized && view.isAnimating && view.framesDrawn > frozenWhileMinimized }
+    guard !window.isMiniaturized, view.isAnimating, view.framesDrawn > frozenWhileMinimized else {
+        fail("Deminiaturizing development window did not resume animation.")
+    }
+
+    // 11. Closing the window stops animation and releases resources cleanly.
+    window.performClose(nil)
+    pump(0.5) { !view.isAnimating }
+    guard !view.isAnimating, renderer.cpuScene == nil, renderer.pathTracer == nil else {
+        fail("Closing development window did not stop animation or release resources.")
+    }
+
+    // 12. Persistent development settings survive across a fresh window launch.
+    guard let secondView = AsciineView(frame: CGRect(x: 0, y: 0, width: 960, height: 640), isPreview: false),
+        let secondControls = secondView.makeDevelopmentSettingsView() as? SettingsControlsView
+    else { fail("Could not initialize second development launch.") }
+    let secondController = DevelopmentWindowController(
+        saverView: secondView,
+        settingsView: secondControls,
+        environmentLabel: "Development",
+        terminateOnClose: false)
+    let secondPopups = secondControls.stack.arrangedSubviews
+        .compactMap { $0 as? NSStackView }
+        .flatMap(\.arrangedSubviews)
+        .compactMap { $0 as? NSPopUpButton }
+    let secondScenePopup = secondPopups.first(where: { $0.itemTitles.contains("Spheres") })
+    let secondBackendPopup = secondPopups.first(where: { $0.itemTitles.contains("GPU") })
+    let secondGlyphPopup = secondPopups.first(where: { $0.itemTitles == GlyphStyle.allCases.map(\.title) })
+    guard secondScenePopup?.titleOfSelectedItem == "Spheres",
+        secondBackendPopup?.titleOfSelectedItem == "GPU",
+        secondGlyphPopup?.titleOfSelectedItem == GlyphStyle.blocks.title
+    else { fail("Persisted development settings were not restored on second window launch.") }
+    secondController.window.close()
+}
+
+checkDevelopmentWindowLifecycle()
+print(
+    "DevelopmentWindowController real AppKit lifecycle, sidebar, resize, hide/minimize/close, and persistence passed.")
 
 private func checkPathTracingLifetime() {
     Settings.scene = .spheres

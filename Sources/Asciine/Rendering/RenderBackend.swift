@@ -29,7 +29,7 @@ package enum SceneChoice: String, CaseIterable {
     case aquarium, spheres
     case oceanDrive = "ocean-drive"
 
-    var supportsPathTracing: Bool {
+    package var supportsPathTracing: Bool {
         switch self {
         case .aquarium: return false
         case .spheres, .oceanDrive: return true

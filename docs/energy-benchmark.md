@@ -165,23 +165,26 @@ saver. The measurement directory records the installed binary hash.
 ## Configuration CLI
 
 Use `asciine config show` and `asciine config set` for saver options.
-`asciine status` uses the same settings reader. These commands build a small
-settings helper on demand.
+`asciine status` uses the same settings reader (`build/asciine-config`). These
+commands build `build/asciine-config` via SwiftPM on demand and target the
+installed production screensaver by default (`--env production`). Pass
+`--env development` to target the standalone development app's isolated
+settings, or `--settings PATH` for an explicit plist file.
 
 ```sh
 Tools/asciine config show
 Tools/asciine config set --backend gpu --density denser --fps 60 --hud on
 ```
 
-`show` reports the effective configuration and its resolved path. On macOS
-14 and later the runner uses the `legacyScreenSaver` container's Application
+`show` reports the effective configuration, environment, and resolved path. On macOS
+14 and later, production uses the `legacyScreenSaver` container's Application
 Support directory. When the Asciine settings plist is absent, the CLI reports the saver's defaults. The CLI updates only requested keys and
 retains unknown keys, including obsolete audio preferences. It writes the new plist to a sibling
 file and atomically replaces the previous file, which the saver's metadata
 check detects on its next settings read. Backend, density, FPS limit, and HUD are loaded
 when animation starts, so restart the saver after a CLI update.
 
-`make benchmark-tool` builds the benchmark runner.
+`make benchmark-tool` builds the benchmark runner (`build/energy/asciine-benchmark`).
 `build/energy/asciine-benchmark config verify` checks recent runtime telemetry from the instrumented saver, matched
 against the requested configuration. Use `--views` for a standalone check
 with a different display count. Benchmark execution requires three displays. The

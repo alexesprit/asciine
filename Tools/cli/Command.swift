@@ -1,14 +1,16 @@
 import Foundation
 
-let files = FileManager.default
+package let files = FileManager.default
 
-struct CommandError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+package struct CommandError: LocalizedError {
+    package let message: String
+    package init(_ message: String) { self.message = message }
+    package var errorDescription: String? { message }
 }
 
-func launch(_ command: [String], directory: URL? = nil, output: Any? = nil, errors: Any? = nil) throws -> Process {
+package func launch(_ command: [String], directory: URL? = nil, output: Any? = nil, errors: Any? = nil) throws
+    -> Process
+{
     let process = Process()
     process.executableURL = URL(fileURLWithPath: command[0])
     process.arguments = Array(command.dropFirst())
@@ -19,7 +21,9 @@ func launch(_ command: [String], directory: URL? = nil, output: Any? = nil, erro
     return process
 }
 
-func commandOutput(_ command: [String], directory: URL? = nil, mergeErrors: Bool = false) throws -> (String, Int32) {
+package func commandOutput(_ command: [String], directory: URL? = nil, mergeErrors: Bool = false) throws -> (
+    String, Int32
+) {
     let pipe = Pipe()
     let process = try launch(command, directory: directory, output: pipe, errors: mergeErrors ? pipe : nil)
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -27,7 +31,7 @@ func commandOutput(_ command: [String], directory: URL? = nil, mergeErrors: Bool
     return (String(decoding: data, as: UTF8.self), process.terminationStatus)
 }
 
-func capture(_ command: [String], directory: URL? = nil) throws -> String {
+package func capture(_ command: [String], directory: URL? = nil) throws -> String {
     let (output, status) = try commandOutput(command, directory: directory)
     guard status == 0 else {
         throw CommandError("\(command.joined(separator: " ")) exited with status \(status).")
@@ -35,13 +39,14 @@ func capture(_ command: [String], directory: URL? = nil) throws -> String {
     return output
 }
 
-func json(_ value: Any, pretty: Bool = true) throws -> Data {
+package func json(_ value: Any, pretty: Bool = true) throws -> Data {
     var options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed]
     if pretty { options.insert(.prettyPrinted) }
     return try JSONSerialization.data(withJSONObject: value, options: options) + Data([10])
 }
 
-func options(_ arguments: ArraySlice<String>, values: Set<String>, switches: Set<String> = []) throws -> [String:
+package func options(_ arguments: ArraySlice<String>, values: Set<String>, switches: Set<String> = []) throws
+    -> [String:
     String]
 {
     var pending = arguments
@@ -59,7 +64,7 @@ func options(_ arguments: ArraySlice<String>, values: Set<String>, switches: Set
     return parsed
 }
 
-func matches(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [[String]] {
+package func matches(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [[String]] {
     let regex = try! NSRegularExpression(pattern: pattern, options: options)
     let source = text as NSString
     return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).map { match in

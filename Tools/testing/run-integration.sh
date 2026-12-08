@@ -17,11 +17,22 @@ run_tests() {
     xcrun swift test --scratch-path "$scratch" -c "$configuration" "$@"
 }
 
+case "$suite" in
+    *.*)
+        prefix="$suite/"
+        filter="^$(printf '%s' "$suite" | sed 's/\./\\./g')/"
+        ;;
+    *)
+        prefix="$suite."
+        filter="^$suite\\."
+        ;;
+esac
+
 if ! run_tests list >"$report/discovered" 2>&1; then
     cat "$report/discovered"
     exit 1
 fi
-selected=$(awk -v suite="$suite" 'index($0, suite ".") == 1 { count++ } END { print count+0 }' "$report/discovered")
+selected=$(awk -v prefix="$prefix" 'index($0, prefix) == 1 { count++ } END { print count+0 }' "$report/discovered")
 if [ "$selected" -eq 0 ]; then
     printf 'No required tests discovered for %s\n' "$suite" >&2
     exit 1
@@ -45,10 +56,14 @@ case "$suite" in
     AsciineHostTests)
         export ASCIINE_RUN_HOST=1
         ;;
+    AsciineCLITests.*)
+        test -x "$shaders" || { printf 'Expected an executable asciine-render binary: %s\n' "$shaders" >&2; exit 1; }
+        export ASCIINE_RENDER_BIN="$shaders"
+        ;;
 esac
 
 status=0
-run_tests --skip-build --disable-xctest --filter "^$suite\\." >"$report/executed" 2>&1 || status=$?
+run_tests --skip-build --disable-xctest --filter "$filter" >"$report/executed" 2>&1 || status=$?
 cat "$report/executed"
 executed=$(awk '/^◇ Test .* started\.$/ && !/^◇ Test (case |run started)/ { count++ } END { print count+0 }' "$report/executed")
 printf '%s selected %s, executed %s\n' "$suite" "$selected" "$executed"

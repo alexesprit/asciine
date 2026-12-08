@@ -107,8 +107,6 @@ struct OceanDriveGeometry {
     }
 
     struct StreetModule {
-        // periphery:ignore - The modular layout test checks the intended asset path.
-        let path: String
         let restX: Float
         let fallbackFloors: Int
         let fallbackWall: V3
@@ -128,25 +126,25 @@ struct OceanDriveGeometry {
 
     private static let coreModules: [StreetModule] = [
         StreetModule(
-            path: hotelPaths[0], restX: -6, fallbackFloors: 3, fallbackWall: rgb(178, 121, 159),
+            restX: -6, fallbackFloors: 3, fallbackWall: rgb(178, 121, 159),
             fallbackTube: rgb(255, 62, 152), asset: hotels[0], spill: pinkSpill),
         StreetModule(
-            path: hotelPaths[1], restX: 4, fallbackFloors: 2, fallbackWall: rgb(102, 169, 178),
+            restX: 4, fallbackFloors: 2, fallbackWall: rgb(102, 169, 178),
             fallbackTube: rgb(65, 247, 229), asset: hotels[1], spill: aquaSpill),
         StreetModule(
-            path: hotelPaths[2], restX: 14, fallbackFloors: 4, fallbackWall: rgb(189, 147, 121),
+            restX: 14, fallbackFloors: 4, fallbackWall: rgb(189, 147, 121),
             fallbackTube: rgb(255, 176, 79), asset: hotels[2], spill: pinkSpill),
         StreetModule(
-            path: hotelPaths[3], restX: 24, fallbackFloors: 3, fallbackWall: rgb(132, 138, 186),
+            restX: 24, fallbackFloors: 3, fallbackWall: rgb(132, 138, 186),
             fallbackTube: rgb(242, 107, 172), asset: hotels[3], spill: pinkSpill),
     ]
 
     private static let flankingModules: [StreetModule] = [
         StreetModule(
-            path: "Buildings/DecoTower", restX: 0, fallbackFloors: 3, fallbackWall: rgb(112, 198, 172),
+            restX: 0, fallbackFloors: 3, fallbackWall: rgb(112, 198, 172),
             fallbackTube: rgb(255, 71, 143), asset: decoTower),
         StreetModule(
-            path: "Buildings/CornerCafe", restX: 0, fallbackFloors: 2, fallbackWall: rgb(232, 199, 112),
+            restX: 0, fallbackFloors: 2, fallbackWall: rgb(232, 199, 112),
             fallbackTube: rgb(51, 242, 235), asset: cornerCafe),
     ]
 

@@ -6,7 +6,6 @@ import sys
 import bmesh
 import bpy
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from Tools.blender.assets import export_loaded
 from Tools.blender.scenes import SCENES
@@ -19,8 +18,11 @@ def material(name, finish, color):
     result = bpy.data.materials.new(name)
     result.use_nodes = True
     result["asciine_finish"] = finish
+    assert result.node_tree is not None
     shader = next(node for node in result.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
-    shader.inputs["Base Color"].default_value = (*color, 1)
+    base_color = shader.inputs["Base Color"]
+    assert isinstance(base_color, bpy.types.NodeSocketColor)
+    base_color.default_value = (*color, 1)  # pyright: ignore[reportAttributeAccessIssue]
     return result
 
 
@@ -71,16 +73,27 @@ concave = fixture("ConcaveFlat", notch, [(0, 1, 2, 3, 4)])
 concave["asciine_flat_samples"] = True
 export("ConcaveFlat")
 
-vertices = triangle + [(1, -1, 0), (0, -1, 0)] + [
-    (2, 0, 0), (3, 0, 0), (3.5, 0.8, 0), (2.5, 1.3, 0), (2, 0.8, 0),
-]
+vertices = (
+    triangle
+    + [(1, -1, 0), (0, -1, 0)]
+    + [
+        (2, 0, 0),
+        (3, 0, 0),
+        (3.5, 0.8, 0),
+        (2.5, 1.3, 0),
+        (2, 0.8, 0),
+    ]
+)
 faces = [(0, 1, 2), (0, 4, 3, 1), (5, 6, 7, 8, 9)]
 fixture("Mixed", vertices, faces, scale=(2, 0.75, 1.5), smooth=True, custom=True)
 export("Mixed")
 order = list(reversed(range(len(vertices))))
 fixture(
-    "Reordered", [vertices[i] for i in order], [tuple(order.index(i) for i in face) for face in reversed(faces)],
-    scale=(-2, 0.75, 1.5), smooth=True,
+    "Reordered",
+    [vertices[i] for i in order],
+    [tuple(order.index(i) for i in face) for face in reversed(faces)],
+    scale=(-2, 0.75, 1.5),
+    smooth=True,
 )
 export("Reordered")
 fixture("ZeroScale", triangle, [(0, 1, 2)], scale=(1, 0, 1))
@@ -89,10 +102,12 @@ export("ZeroScale", expect_failure=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.mesh.primitive_cube_add()
 obj = bpy.context.object
+assert obj is not None and isinstance(obj.data, bpy.types.Mesh)
 obj.name = "Bevel"
 obj.data.materials.append(material("Body", 3, (0.45, 0.6, 0.8)))
 obj.data.materials.append(material("Trim", 4, (0.2, 0.2, 0.25)))
 mod = obj.modifiers.new("Keep evaluated bevel", "BEVEL")
+assert isinstance(mod, bpy.types.BevelModifier)
 mod.width, mod.segments, mod.material = 0.15, 2, 1
 export("Bevel")
 
@@ -116,12 +131,15 @@ def append_face(file, name, positions, *, slot=None):
 
 
 append_face(
-    SCENE.sources / "Vehicles/Coupe.blend", "DecorativeVehicle",
+    SCENE.sources / "Vehicles/Coupe.blend",
+    "DecorativeVehicle",
     [(1.8, -0.15, 1.2), (1.8, 0.15, 1.2), (2.05, 0.15, 1.2)],
 )
 append_face(
-    SCENE.sources / "Vegetation/Palm.blend", "AddedFrondTriangle",
-    [(1.4, 0, 7.4), (1.8, 0.1, 7.3), (1.7, 0.2, 7.7)], slot=2,
+    SCENE.sources / "Vegetation/Palm.blend",
+    "AddedFrondTriangle",
+    [(1.4, 0, 7.4), (1.8, 0.1, 7.3), (1.7, 0.2, 7.7)],
+    slot=2,
 )
 
 

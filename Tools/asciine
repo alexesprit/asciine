@@ -4,8 +4,10 @@
 # System Settings.
 #
 #   Tools/asciine status              what is chosen, the timeout, the options, the host processes
-#   Tools/asciine config show         show the effective saver options
-#   Tools/asciine config set ...      update saver options (see config --help)
+#   Tools/asciine config show [--env production|development | --settings PATH]
+#                                     show the effective saver options (default: production)
+#   Tools/asciine config set [--env production|development | --settings PATH] ...
+#                                     update saver options (see config --help)
 #   Tools/asciine use [path.saver]    make Asciine the screen saver (default: the installed copy)
 #   Tools/asciine idle <sec|0>        start the saver after this many seconds idle (0: never)
 #   Tools/asciine start               start the screen saver now
@@ -13,7 +15,7 @@
 #   Tools/asciine hosts               legacyScreenSaver processes: age, CPU, what they loaded
 #   Tools/asciine reset               kill the hosts and restart WallpaperAgent: a clean slate
 #   Tools/asciine settings            open System Settings at the screen saver
-#   Tools/asciine options             the Options sheet in a window of its own (build/asciine-host)
+#   Tools/asciine options             the production Options sheet in a window of its own (build/asciine-host)
 #   Tools/asciine log [minutes]       what the saver and its hosts logged (default: follow live)
 #   Tools/asciine mesh-audit FILE.blend [--inspect]   audit an Ocean Drive asset without saving it
 set -euo pipefail
@@ -39,6 +41,15 @@ hosts() {
     [ $found = 1 ] || echo "  none"
 }
 
+CONFIG_BIN="${ASCIINE_CONFIG_BIN:-$ROOT/build/asciine-config}"
+
+ensure_config_tool() {
+    if [ -n "${ASCIINE_CONFIG_BIN:-}" ] && [ -x "$ASCIINE_CONFIG_BIN" ]; then
+        return 0
+    fi
+    make -C "$ROOT" -s build/asciine-config >&2
+}
+
 case "${1:-status}" in
 mesh-audit)
     shift
@@ -47,30 +58,8 @@ mesh-audit)
     ;;
 
 status)
-    python3 -I - "$STORE" <<'EOF'
-import plistlib, sys
-store = plistlib.load(open(sys.argv[1], "rb"))
-def show(label, entry):
-    if entry.get("Type") == "linked":
-        entry = {"Desktop": entry.get("Linked"), "Idle": entry.get("Linked")}
-    for kind in ("Desktop", "Idle"):
-        try:
-            choice = entry[kind]["Content"]["Choices"][0]
-        except (KeyError, IndexError, TypeError):
-            continue
-        what = choice.get("Provider", "?")
-        if choice.get("Configuration"):
-            try:
-                cfg = plistlib.loads(choice["Configuration"])
-                what += "  " + str(cfg.get("module", {}).get("relative", cfg))
-            except Exception:
-                pass
-        print(f"  {label:<22} {'wallpaper' if kind == 'Desktop' else 'screen saver':<13} {what}")
-show("all displays", store.get("AllSpacesAndDisplays", {}))
-for key in ("Displays", "Spaces"):
-    for k, v in (store.get(key) or {}).items():
-        show(f"{key[:-1].lower()} {k[:12]}", v)
-EOF
+    ensure_config_tool
+    "$CONFIG_BIN" wallpaper status "$STORE"
     echo "  idle time: $(defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo default) s"
     [ -d "$INSTALLED" ] && echo "  installed: $(defaults read "$INSTALLED/Contents/Info" CFBundleShortVersionString) at $INSTALLED"
     echo "options:"
@@ -80,64 +69,16 @@ EOF
 
 config)
     shift
-    make -C "$ROOT" -s build/asciine-config >&2
-    exec "$ROOT/build/asciine-config" "$@"
+    ensure_config_tool
+    exec "$CONFIG_BIN" "$@"
     ;;
 
 use)
     saver="${2:-$INSTALLED}"
     [ -d "$saver" ] || die "no screen saver at $saver"
     saver="$(cd "$saver" && pwd)"
-    python3 -I - "$STORE" "$saver" <<'EOF'
-import datetime, plistlib, shutil, sys, urllib.parse
-path, saver = sys.argv[1], sys.argv[2]
-shutil.copy2(path, path + ".asciine-backup")
-now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-store = plistlib.load(open(path, "rb"))
-url = "file://" + urllib.parse.quote(saver)
-config = plistlib.dumps({"module": {"relative": url}}, fmt=plistlib.FMT_BINARY)
-
-def bump(encoded):
-    # System Settings raises this number each time a legacy saver is chosen;
-    # the agent takes a new one as "load the bundle again"
-    try:
-        opts = plistlib.loads(encoded) if encoded else {}
-    except Exception:
-        opts = {}
-    values = opts.setdefault("values", {})
-    try:
-        n = int(values["legacyScreenSaverGenerationCount"]["picker"]["_0"]["id"])
-    except (KeyError, ValueError, TypeError):
-        n = 0
-    values["legacyScreenSaverGenerationCount"] = {"picker": {"_0": {"id": str(n + 1)}}}
-    return plistlib.dumps(opts, fmt=plistlib.FMT_BINARY)
-
-def set_idle(entry):
-    # "linked": the saver follows the wallpaper; split them
-    if entry.get("Type") == "linked" and "Linked" in entry:
-        entry["Desktop"] = entry.pop("Linked")
-        entry["Type"] = "individual"
-    idle = entry.setdefault("Idle", {})
-    content = idle.setdefault("Content", {})
-    content["Choices"] = [{"Configuration": config, "Files": [],
-                           "Provider": "com.apple.wallpaper.choice.screen-saver"}]
-    content["EncodedOptionValues"] = bump(content.get("EncodedOptionValues"))
-    content.setdefault("Shuffle", "$null")
-    # the agent throws away a store with these missing
-    for e in (entry.get("Desktop"), idle):
-        if isinstance(e, dict):
-            e.setdefault("LastSet", now)
-            e.setdefault("LastUse", now)
-
-for key in ("AllSpacesAndDisplays", "SystemDefault"):
-    if key in store:
-        set_idle(store[key])
-for key in ("Displays", "Spaces"):
-    for entry in (store.get(key) or {}).values():
-        if isinstance(entry, dict) and ("Idle" in entry or (entry.get("Type") == "linked" and "Linked" in entry)):
-            set_idle(entry)
-plistlib.dump(store, open(path, "wb"), fmt=plistlib.FMT_BINARY)
-EOF
+    ensure_config_tool
+    "$CONFIG_BIN" wallpaper use "$saver" "$STORE"
     # the agent reads the store when it starts
     killall WallpaperAgent 2>/dev/null || true
     echo "screen saver: $saver (the store before: $STORE.asciine-backup)"
@@ -183,7 +124,7 @@ settings)
 
 options)
     make -C "$ROOT" -s saver build/asciine-host >/dev/null
-    "$ROOT/build/asciine-host" "$ROOT/build/$NAME.saver" --options
+    "$ROOT/build/asciine-host" "$ROOT/build/$NAME.saver" --env production --options
     ;;
 
 log)

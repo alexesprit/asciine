@@ -1,4 +1,6 @@
 import AppKit
+import AsciineDiagnostics
+import AsciineRenderToolSupport
 import Metal
 import simd
 @testable import AsciineEngine
@@ -634,6 +636,10 @@ final class RaytraceExperiment {
 }
 
 func runRaytrace(_ arguments: [String]) throws {
+    if arguments.first == "denoise-metrics" {
+        try DenoiseMetrics.run(Array(arguments.dropFirst()))
+        return
+    }
     if arguments == ["--check"] {
         try checkPathTrace()
         return
@@ -660,6 +666,7 @@ func runRaytrace(_ arguments: [String]) throws {
               [--street-lamp off|dark|bsdf|area] [--street-lamp-close]
               [--street-lamp-base X,Y,Z] [--street-lamp-height METRES] [--street-lamp-intensity N]
               [--street-lamp-color R,G,B] [--street-lamp-size WIDTH,LENGTH] [--street-lamp-orientation TILT,YAW]
+              Denoise summary: asciine-render raytrace denoise-metrics DIRECTORY [--extra DIRECTORY]
             """)
         return
     }

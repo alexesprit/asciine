@@ -56,16 +56,16 @@ primary surface or its direct lighting.
 
 ## Capture and compare
 
-Swift and Metal render, measure GPU time, and export diagnostics. Python
-3.11 or later runs matched comparisons, scoring, and visualization through
-the versioned capture manifest and its binary planes.
+Swift and Metal render, measure GPU time, export diagnostics, and run matched
+comparisons, scoring, and visualization through the versioned capture manifest
+and its binary planes.
 
 ```sh
 make build/asciine-render
-python3 Tools/testing/temporal_compare.py capture build/temporal-run --fixtures camera --seeds 7
-python3 Tools/testing/temporal_compare.py benchmark build/temporal-run --fixtures camera --seeds 7
-python3 Tools/testing/temporal_compare.py score build/temporal-run
-python3 Tools/testing/temporal_montage.py \
+build/asciine-render temporal capture build/temporal-run --fixtures camera --seeds 7
+build/asciine-render temporal benchmark build/temporal-run --fixtures camera --seeds 7
+build/asciine-render temporal score build/temporal-run
+build/asciine-render temporal montage \
   build/temporal-run/captures/camera/7/bounded-2/grid-0012 build/temporal-montage
 ```
 
@@ -130,7 +130,7 @@ fresh weight already meets the lighting limit. In fresh-only mode the
 applied prior weight is zero. Age, effective paths, variance, and events
 still describe the maintained history. Variance estimates the luminance
 variance of stochastic transport. The montage uses a shared radiance exposure
-and labels the numeric scales and clipping limits. [Event codes and colors](../Tools/testing/temporal_capture.py)
+and labels the numeric scales and clipping limits. [Event codes and colors](../Tools/diagnostics/TemporalCapture.swift)
 
 ## Verification
 
@@ -146,6 +146,6 @@ diagnostic planes, and has matching Ocean Drive assets and fixture geometry. The
 checks both unfiltered and adaptive resolve on the same machine.
 
 ```sh
-python3 Tools/testing/temporal_compare.py parity build/temporal-parity \
+build/asciine-render temporal parity build/temporal-parity \
   --baseline /path/to/reference/build/asciine-render
 ```

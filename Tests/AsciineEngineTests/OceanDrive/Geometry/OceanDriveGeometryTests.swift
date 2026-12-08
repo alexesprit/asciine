@@ -43,8 +43,8 @@ struct OceanDriveGeometryTests {
     @Test func modularSlotsCoverExtendedStreetAndPreserveCoreHotels() {
         let slots = OceanDriveGeometry.modularSlots()
         #expect(slots.map(\.x) == [-26, -16, -6, 4, 14, 24, 34, 44, 54])
-        #expect(slots[2].module.path == "Buildings/Hotel1" && slots[2].owner == 10)
-        #expect(slots[5].module.path == "Buildings/Hotel4" && slots[5].owner == 13)
+        #expect(slots[2].module.asset?.bundledPath == "Buildings/Hotel1" && slots[2].owner == 10)
+        #expect(slots[5].module.asset?.bundledPath == "Buildings/Hotel4" && slots[5].owner == 13)
         #expect(slots.allSatisfy { $0.owner < OceanDriveGeometry.firstCarOwner })
         #expect(Set(slots.map(\.owner)).count == slots.count)
     }

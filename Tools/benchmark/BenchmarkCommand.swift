@@ -1,6 +1,5 @@
-#if SWIFT_PACKAGE
+import AsciineCLI
 import AsciineEngine
-#endif
 import Foundation
 
 let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL

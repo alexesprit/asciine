@@ -3,13 +3,13 @@
 import math
 from pathlib import Path
 import subprocess
+from typing import Any
 
 import bpy
 from mathutils import Vector
 
 from Tools.blender.assets import format_json
 from Tools.blender.mesh import MeshTriangles, evaluated_mesh, finite, unit
-
 
 LAMP_GROUPS = {
     "street-neon": 0,
@@ -30,7 +30,7 @@ def material_record(material):
     finish = material.get("asciine_finish") if material else None
     if type(finish) is not int or not 2 <= finish <= 11:
         raise ValueError("Each material needs a valid asciine_finish.")
-    entry = {"finish": finish}
+    entry: dict[str, Any] = {"finish": finish}
     if not material.get("asciine_body_paint"):
         nodes = material.node_tree.nodes if material.node_tree else ()
         shader = next((node for node in nodes if node.type == "BSDF_PRINCIPLED"), None)
@@ -72,7 +72,7 @@ def material_metadata(material, kind):
     part = material.get("asciine_part")
     if part is not None and (kind != "palm" or type(part) is not int or part < 0):
         raise ValueError(f"{material.name}: invalid palm part ID.")
-    return LAMP_GROUPS.get(lamp), part
+    return LAMP_GROUPS[lamp] if isinstance(lamp, str) else None, part
 
 
 def palm_metadata(model, materials, transform, linear):
@@ -152,10 +152,7 @@ def geometry(model, evaluated, mesh, kind):
         "surfaces": surfaces,
     }
     if kind == "vehicle":
-        result["vehicle"] = {
-            key: required_number(model, f"asciine_{key}")
-            for key in ("front", "rear", "wheelbase")
-        }
+        result["vehicle"] = {key: required_number(model, f"asciine_{key}") for key in ("front", "rear", "wheelbase")}
     elif kind == "palm":
         result["palm"] = palm_metadata(model, materials, mesh_geometry.transform, mesh_geometry.linear)
     return result

@@ -5,8 +5,27 @@
 //   asciine-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 
 import AppKit
+import AsciineDiagnostics
+import AsciineRenderToolSupport
 import Metal
 @testable import AsciineEngine
+
+if CommandLine.arguments.dropFirst().first == "--help" || CommandLine.arguments.dropFirst().first == "-h" {
+    print(
+        """
+        Usage:
+          asciine-render [--scene aquarium|spheres|ocean-drive] [--backend cpu|gpu] [--technique rasterization|path-tracing]
+                         [--size WxH] [--scale N] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)]
+                         [--times T1,T2,...] [--seed N] [--ocean-time HH:MM|cycle] [--rain-mode off|on|dynamic]
+                         [--out FILE.png] [--text] [--no-hud] [--debug] [--compare] [--video START,DURATION,FPS]
+          asciine-render raytrace --help
+          asciine-render temporal --help
+          asciine-render snapshot <capture|compare|inspect> ...
+          asciine-render layout LAYOUT.json OUT_DIR [--backend cpu|gpu] [--tick N] [--boundaries] [--diagnostics]
+          asciine-render validate-ocean-asset FILE.json [--bundled RELATIVE_ASSET_PATH]
+        """)
+    exit(0)
+}
 
 if CommandLine.arguments.dropFirst().first == "validate-ocean-asset" {
     do {
@@ -37,6 +56,16 @@ if CommandLine.arguments.dropFirst().first == "raytrace" {
     } catch {
         FileHandle.standardError.write(Data("Path tracing failed. \(error.localizedDescription)\n".utf8))
         exit(2)
+    }
+}
+
+if CommandLine.arguments.dropFirst().first == "temporal" {
+    do {
+        try TemporalCompare.run(Array(CommandLine.arguments.dropFirst(2)))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(1)
     }
 }
 

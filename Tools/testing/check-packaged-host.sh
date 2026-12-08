@@ -2,15 +2,13 @@
 set -eu
 
 saver=$1
-home=$(mktemp -d "$PWD/build/lifecycle.XXXXXX")
-trap 'rm -r "$home"' EXIT
-export CFFIXED_USER_HOME="$home"
+sandbox=$(mktemp -d "$PWD/build/lifecycle.XXXXXX")
+trap 'rm -r "$sandbox"' EXIT
 
-settings="$home/Library/Application Support/io.github.alexesprit.asciine/settings.plist"
-mkdir -p "$(dirname "$settings")"
+settings="$sandbox/settings.plist"
 smoke() {
     result=0
-    output=$(build/asciine-host "$saver" --require-backend "$backend" "$@") || result=$?
+    output=$(build/asciine-host "$saver" --settings "$settings" --require-backend "$backend" "$@") || result=$?
     printf '%s\n' "$output"
     test "$result" -eq 0
     case "$output" in
@@ -20,7 +18,7 @@ smoke() {
 }
 
 if [ "${2:-}" = "--path-tracing" ]; then
-    build/asciine-lifecycle-check --path-tracing
+    build/asciine-lifecycle-check --settings "$settings" --path-tracing
     backend=gpu
     for scene in spheres ocean-drive; do
         plutil -create xml1 "$settings"
@@ -34,7 +32,7 @@ if [ "${2:-}" = "--path-tracing" ]; then
     exit 0
 fi
 
-build/asciine-lifecycle-check
+build/asciine-lifecycle-check --settings "$settings"
 for backend in cpu gpu; do
     plutil -create xml1 "$settings"
     plutil -insert backend -string "$backend" "$settings"
@@ -44,3 +42,35 @@ for backend in cpu gpu; do
     smoke --frames 30
     smoke --layout Tests/layouts/laptop.json --frames 8
 done
+
+# Verify automated host modes default to isolated ephemeral settings (not persistent dev settings)
+# and clean up their temporary directory, while explicit --env development reads dev settings.
+isolated_home="$sandbox/home"
+isolated_tmp="$sandbox/tmp"
+dev_dir="$isolated_home/Library/Application Support/io.github.alexesprit.asciine/development"
+mkdir -p "$dev_dir" "$isolated_tmp"
+dev_plist="$dev_dir/settings.plist"
+plutil -create xml1 "$dev_plist"
+plutil -insert backend -string gpu "$dev_plist"
+plutil -insert scene -string spheres "$dev_plist"
+before_dev=$(shasum -a 256 "$dev_plist")
+
+CFFIXED_USER_HOME="$isolated_home" TMPDIR="$isolated_tmp" \
+    build/asciine-host "$saver" --frames 5 --require-backend cpu >/dev/null
+CFFIXED_USER_HOME="$isolated_home" TMPDIR="$isolated_tmp" \
+    build/asciine-host "$saver" --preview --frames 5 --require-backend cpu >/dev/null
+test -z "$(find "$isolated_tmp" -maxdepth 1 -name 'asciine-host-*')"
+after_dev=$(shasum -a 256 "$dev_plist")
+test "$before_dev" = "$after_dev"
+
+CFFIXED_USER_HOME="$isolated_home" TMPDIR="$isolated_tmp" \
+    build/asciine-host "$saver" --env development --frames 5 --require-backend gpu >/dev/null
+if env -u CFFIXED_USER_HOME build/asciine-host "$saver" --fps-trial cpu >/dev/null 2>&1; then
+    echo "Expected --fps-trial without CFFIXED_USER_HOME to fail" >&2
+    exit 1
+fi
+if CFFIXED_USER_HOME="$isolated_home" build/asciine-host "$saver" --fps-trial cpu --env development >/dev/null 2>&1; then
+    echo "Expected --fps-trial with --env to fail" >&2
+    exit 1
+fi
+echo "Host settings isolation and ephemeral cleanup passed."

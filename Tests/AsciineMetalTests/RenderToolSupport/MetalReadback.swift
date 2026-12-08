@@ -5,11 +5,11 @@ import Metal
 @testable import AsciineEngine
 #endif
 
-func offscreenFailure(_ message: String) -> NSError {
+package func offscreenFailure(_ message: String) -> NSError {
     NSError(domain: "AsciineOffscreen", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
-func drawOffscreen(
+package func drawOffscreen(
     _ renderer: SceneRenderer, _ scene: RenderScene, into texture: MTLTexture,
     profile: CPUFrameProfile? = nil
 ) throws -> MTLCommandBuffer {
@@ -34,7 +34,7 @@ func drawOffscreen(
 }
 
 // Validation only: keep all render textures private and read them through a blit.
-func readOffscreen(_ textures: [MTLTexture], queue: MTLCommandQueue) throws -> [[UInt8]] {
+package func readOffscreen(_ textures: [MTLTexture], queue: MTLCommandQueue) throws -> [[UInt8]] {
     guard let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder()
     else { throw offscreenFailure("Could not initialize readback.") }
     let copies = try textures.map { texture in

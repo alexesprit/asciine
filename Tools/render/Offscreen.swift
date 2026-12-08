@@ -1,3 +1,4 @@
+import AsciineRenderToolSupport
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers

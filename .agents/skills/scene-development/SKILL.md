@@ -11,12 +11,12 @@ Use the [scene organization guide](../../../docs/scene-organization.md) to place
 
 Keep simulation and entity behavior in `World/`, backend-independent mesh construction in `Geometry/`, and drawing and device resources in `Rendering/`. The scene entry point supplies the camera, view configuration, and backend adapters. Advance the simulation from its lifecycle owner so rendering another backend or viewport cannot advance time twice.
 
-Ocean Drive's traffic model is an example of a headless world whose published state drives both adapters. For work on its Blender assets, materials, or Asset Preview, use the [Ocean Drive reference](../../../docs/ocean-drive.md#edit-ocean-drive-models-in-blender). Use the [asset directory convention](../../../docs/scene-organization.md#blender-asset-directories) when registering assets for a scene.
+Ocean Drive's traffic model is an example of a headless world whose published state drives both adapters. For work on its Blender assets, materials, or Asset Preview, use the [Ocean Drive reference](../../../docs/scenes/ocean-drive.md#edit-ocean-drive-models-in-blender). Use the [asset directory convention](../../../docs/scene-organization.md#blender-asset-directories) when registering assets for a scene.
 
 ## Wire a scene
 
 - Follow `SceneChoice` in [RenderBackend.swift](../../../Sources/Asciine/Rendering/RenderBackend.swift) and construction in [SceneFactory.swift](../../../Sources/Asciine/Rendering/SceneFactory.swift). Trace settings, CLI, and offscreen capture. Preserve stable identifiers across internal renames, such as `aquarium` for Reef. Enable spanning only when the scene implements the shared-world lifecycle.
-- Add new scene roots to `SCENE_SOURCES` in the Makefile. When moving model or settings code, check the explicit inputs to the headless and config tools.
+- SwiftPM discovers files under `Sources/Asciine` automatically for the engine, tools, and tests. When editing a settings key or CLI option, update `Sources/Asciine/Host/Settings.swift`, `SettingsSheet.swift`, and `Tools/config/main.swift` together.
 - Follow the [Metal shader conventions](../../../docs/scene-organization.md#developing-metal-shaders) when registering a library. Exercise the normal factory and build paths as well as the isolated model.
 
 ## Verify behavior

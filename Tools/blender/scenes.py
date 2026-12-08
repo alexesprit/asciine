@@ -4,7 +4,6 @@ from pathlib import Path
 
 from Tools.blender.assets import AssetScene
 
-
 ROOT = Path(__file__).resolve().parents[2]
 OCEAN_DRIVE_ASSETS = ROOT / "Sources/Asciine/OceanDrive/Assets"
 SCENES = {

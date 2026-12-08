@@ -1,0 +1,85 @@
+# Headless, Metal, host, ray-tracing, scene parity, and visual regression verification.
+
+SWIFT_TEST_PATH := $(TOOLS_DIR)/swift-tests
+SWIFT_TEST_CONFIGURATION := release
+SWIFT_TEST := xcrun swift test --scratch-path $(SWIFT_TEST_PATH) -c $(SWIFT_TEST_CONFIGURATION)
+METAL_TEST_SHADERS ?= $(abspath $(SHADER_DIR))
+VISUAL_SCENE ?= aquarium
+VISUAL_REFERENCE ?= Tests/visual/reference
+
+define run_visual_check
+	@set -e; run=$$(mktemp -d $(TOOLS_DIR)/visual.XXXXXX); \
+		$(TOOLS_DIR)/asciine-render snapshot capture "$$run/candidate" "$$(git describe --always --dirty)" --scene "$(1)"; \
+		$(TOOLS_DIR)/asciine-render snapshot compare "$(2)" "$$run/candidate" "$$run/report"
+endef
+
+.PHONY: ci test test-metal test-host test-all check check-host check-selection check-weather check-traffic check-benchmark
+.PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools check-reef check-spheres check-ocean-drive check-snapshot-inspect check-visual
+
+# Build native artifacts in parallel (honoring -j), then run verification stages sequentially
+# so shared SwiftPM test scratch, Metal shader staging, and WindowServer host tests never race.
+ci:
+	$(MAKE) shaders saver $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-config $(TOOLS_DIR)/asciine-lifecycle-check
+	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-raytrace-host check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
+
+test: $(TOOLS_DIR)/asciine-config
+	ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST)
+
+test-all: shaders
+	$(MAKE) -j1 test
+	$(MAKE) -j1 test-metal
+	$(MAKE) -j1 test-host
+
+test-metal: shaders
+	sh Tools/testing/run-integration.sh AsciineMetalTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
+
+check-benchmark:
+	$(SWIFT_TEST) --filter BenchmarkTests
+
+check-selection: $(TOOLS_DIR)/asciine-config
+	ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST) --filter SelectionTests
+
+check-traffic:
+	$(SWIFT_TEST) --filter TrafficTests
+
+check-weather:
+	$(SWIFT_TEST) --filter WeatherTests
+
+check-temporal-tools:
+	$(SWIFT_TEST) --filter TemporalDiagnosticsTests
+
+check: check-selection check-host
+
+# Keep native preferences, the shared-world registry and bundle loading in subprocesses.
+check-host: $(SAVER) $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-lifecycle-check
+	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))"
+
+test-host: check-host
+	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)"
+
+raytrace: $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-host | $(TOOL_SHADERS)
+
+check-raytrace-host: $(SAVER) $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-lifecycle-check
+	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))" --path-tracing
+
+check-raytrace: raytrace check-temporal-tools
+	$(TOOLS_DIR)/asciine-render raytrace --check
+	$(TOOLS_DIR)/asciine-render raytrace --check-preview
+	sh Tools/testing/run-integration.sh AsciineCLITests.RaytraceCaptureCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
+
+check-reef: $(TOOLS_DIR)/asciine-render
+	$(TOOLS_DIR)/asciine-render --scene aquarium --compare
+
+check-ocean-drive: $(TOOLS_DIR)/asciine-render
+	$(TOOLS_DIR)/asciine-render --scene ocean-drive --compare
+	sh Tools/testing/run-integration.sh AsciineCLITests.OceanCaptureCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
+
+check-snapshot-inspect: $(TOOLS_DIR)/asciine-render
+	sh Tools/testing/run-integration.sh AsciineCLITests.SnapshotInspectCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
+
+check-spheres: $(TOOLS_DIR)/asciine-render
+	$(TOOLS_DIR)/asciine-render --scene spheres --compare
+	$(call run_visual_check,spheres,Tests/visual/spheres)
+
+check-visual: $(TOOLS_DIR)/asciine-render
+	$(call run_visual_check,$(VISUAL_SCENE),$(VISUAL_REFERENCE))

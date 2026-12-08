@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="Compare exports with the runtime files.")
     parser.add_argument("--output", type=Path, help="Override the destination for one explicit source.")
     parser.add_argument("sources", type=Path, nargs="*", help="Saved .blend files (default: all scene assets).")
-    options = parser.parse_intermixed_args(sys.argv[sys.argv.index("--") + 1:])
+    options = parser.parse_intermixed_args(sys.argv[sys.argv.index("--") + 1 :])
     if options.output and (options.check or len(options.sources) != 1):
         parser.error("--output requires one explicit source and cannot be used with --check")
 

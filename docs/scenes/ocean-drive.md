@@ -54,6 +54,8 @@ The first command exports one asset. The second exports all Ocean Drive assets. 
 
 If the validator is already built, use `python3 -B -m Tools.blender.cli ocean-drive [SOURCE ...]`. Pass `--check` to compare bytes or `--output PATH` to export one explicit source to another destination.
 
+Python tooling under `Tools/blender/` and `Tests/cli/` is checked with Ruff and Pyright using `uv` (`pyproject.toml` and `uv.lock`, targeting Python 3.11+ compatibility while running on Blender 5.3.0's embedded Python 3.13 runtime). Run `make lint`, `make format`, and `make typecheck` without requiring Blender installed; install or refresh the locked environment with `uv sync --frozen --group dev` (or `make bootstrap`).
+
 ### Audit an asset
 
 With `build/asciine-render` built, run the read-only audit on a single Blender file.

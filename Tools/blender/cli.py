@@ -7,7 +7,6 @@ import sys
 
 from Tools.blender.assets import blender_command
 
-
 if __name__ == "__main__":
     blender = os.environ.get("BLENDER") or "/Applications/Blender.app/Contents/MacOS/Blender"
     worker = Path(__file__).with_name("export_assets.py")
