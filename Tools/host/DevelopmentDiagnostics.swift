@@ -1,14 +1,39 @@
 import AppKit
 import ScreenSaver
 
+protocol DevelopmentDiagnosticSection: AnyObject {
+    var containerView: NSStackView { get }
+    func refresh()
+    func simulationDidRestart()
+}
+
+extension DevelopmentDiagnosticSection {
+    func simulationDidRestart() {}
+}
+
 func applyDiagnosticPayload(_ payload: NSDictionary?, to view: ScreenSaverView?, selector: Selector) {
     guard let view, view.responds(to: selector) else { return }
     _ = view.perform(selector, with: payload)
 }
 
-func diagnosticSummary(from view: ScreenSaverView?, selector: Selector) -> String? {
+func diagnosticValue<Value>(from view: ScreenSaverView?, selector: Selector) -> Value? {
     guard let view, view.responds(to: selector) else { return nil }
-    return view.perform(selector)?.takeUnretainedValue() as? String
+    return view.perform(selector)?.takeUnretainedValue() as? Value
+}
+
+func diagnosticSummary(from view: ScreenSaverView?, selector: Selector) -> String? {
+    diagnosticValue(from: view, selector: selector)
+}
+
+func configureDiagnosticSummary(_ label: NSTextField, width: CGFloat) {
+    label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+    label.textColor = .secondaryLabelColor
+    label.preferredMaxLayoutWidth = width
+}
+
+func displayDiagnosticSummary(_ text: String?, in label: NSTextField, section: NSStackView) {
+    section.isHidden = text == nil
+    label.stringValue = text ?? ""
 }
 
 func configureDiagnosticStack(_ stack: NSStackView) {

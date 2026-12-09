@@ -84,12 +84,12 @@ struct PathTracingTests {
         let style = try #require(input.compositeStyle?())
         let neutral = ReefSunlit.style(
             environment: reef.environment, water: reef.waterBackdrop,
-            diagnostics: ReefDiagnosticOverrides(["waterPalette": 1]))
+            diagnostics: ReefDiagnosticPayload.decode(["waterPalette": 1]))
         let armSlots = Set(input.meshes[0].faces.filter { $0.tag >> 8 >= 100 }.map { Int($0.material) })
         let body = try #require(armSlots.min())
         let tip = try #require(armSlots.max())
         reef.configureDiagnostics(
-            ReefDiagnosticOverrides([
+            ReefDiagnosticPayload.decode([
                 "anemoneBody": 0.5, "anemoneTip": 1, "waterPalette": 2, "sand": 3, "sandWarmth": 2,
             ]))
         let changed = try #require(input.pigments?.updateSince(0))
@@ -100,7 +100,7 @@ struct PathTracingTests {
         #expect(input.needsHistoryReset?() == false)
         #expect(input.medium?.absorption == ReefSunlit.absorption)
         #expect(input.medium?.scattering == ReefSunlit.scattering)
-        reef.configureDiagnostics(ReefDiagnosticOverrides())
+        reef.configureDiagnostics(ReefRenderParameters())
         let reset = try #require(input.pigments?.updateSince(changed.revision))
         #expect(reset.pigments == input.materials.map(\.pigment))
         #expect(input.compositeStyle?().top == style.top)
@@ -129,7 +129,7 @@ struct PathTracingTests {
         let counts = [tracer.acceleration.rebuilds, tracer.acceleration.refits, tracer.acceleration.deformRefits]
         let camera = reef.cam
         let time = reef.time
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["anemone": 0.6]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["anemone": 0.6]))
         let changed = try draw()
         #expect(before[8] != changed[8])
         // Temporal diagnostics store history age in the first float of each cell.
@@ -139,7 +139,7 @@ struct PathTracingTests {
         #expect(ages.allSatisfy { $0 <= 1 })
         #expect(counts == [tracer.acceleration.rebuilds, tracer.acceleration.refits, tracer.acceleration.deformRefits])
         #expect(reef.cam == camera && reef.time == time && reef.environment.seconds == 43_200)
-        reef.configureDiagnostics(ReefDiagnosticOverrides())
+        reef.configureDiagnostics(ReefRenderParameters())
         _ = try draw()
         #expect(input.pigments?.updateSince(reef.pigmentRevision) == nil)
         #expect(throws: PathTracingError.self) {
@@ -186,13 +186,13 @@ struct PathTracingTests {
         #expect(restored.medium?.scattering == original.medium?.scattering)
         #expect(restored.resolveExposure == original.resolveExposure)
         #expect(restored.materials.map(\.pigment) == original.materials.map(\.pigment))
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["keySide": 0.5]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["keySide": 0.5]))
         let side = try reef.makeTraceInput(device: device)
         let optics = try reef.makeTraceInput(
             device: device, pass: .transport, inspection: ReefTraceInspection(["absorptionRed": 0.5]))
         #expect(side.lighting().direction == optics.lighting().direction)
 
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["keySide": 0.5, "waterOptics": false]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["keySide": 0.5, "waterOptics": false]))
         let bypass = try reef.makeTraceInput(device: device)
         #expect(bypass.medium == nil)
         #expect(bypass.surfaceWaves == nil)
@@ -209,7 +209,7 @@ struct PathTracingTests {
         renderer.layout(metrics)
         let reef = ReefScene(cols: 64, rows: 32, cellAspect: 2, seed: 7, clock: .fixed(43_200))
         reef.advance(7.25)
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["sandRamp": false]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["sandRamp": false]))
         let input = try reef.makeTraceInput(device: device)
         let settings = PathTracingSettings(
             sampling: RaytraceSampling(samples: 4, bounces: 1, seed: 7), diagnostics: true, temporal: .bounded)
@@ -233,7 +233,7 @@ struct PathTracingTests {
         let counters = [tracer.acceleration.rebuilds, tracer.acceleration.refits, tracer.acceleration.deformRefits]
         let camera = reef.cam
         let time = reef.time
-        reef.configureDiagnostics(ReefDiagnosticOverrides())
+        reef.configureDiagnostics(ReefRenderParameters())
         let appearance = try #require(input.appearance?.updateSince(0))
         let sandOffset = input.meshes[0].faces.count
         let originalSlot = Int(input.meshes[1].faces[0].material)
@@ -262,20 +262,20 @@ struct PathTracingTests {
             counters == [tracer.acceleration.rebuilds, tracer.acceleration.refits, tracer.acceleration.deformRefits])
         #expect(reef.cam == camera && reef.time == time && reef.environment.seconds == 43_200)
         reef.configureDiagnostics(
-            ReefDiagnosticOverrides([
+            ReefDiagnosticPayload.decode([
                 "sand": 3
             ]))
         let pigments = try #require(input.pigments?.updateSince(0))
         #expect(pigments.pigments[originalSlot] == pigments.pigments[rampSlot])
         _ = try draw()
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["sandRamp": false]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["sandRamp": false]))
         let restored = try #require(input.appearance?.updateSince(appearance.revision))
         #expect(restored.faces[sandOffset].material == input.meshes[1].faces[0].material)
         _ = try draw()
         #expect(
             counters == [tracer.acceleration.rebuilds, tracer.acceleration.refits, tracer.acceleration.deformRefits])
-        #expect(ReefDiagnosticOverrides(["directional": 8]).directional == 4)
-        #expect(ReefDiagnosticOverrides().sandRamp)
+        #expect(ReefDiagnosticPayload.decode(["directional": 8]).directional == 4)
+        #expect(ReefRenderParameters().sandRamp)
     }
 
     @Test func aquariumBodyCenterlineNormalsPointOutward() throws {
@@ -361,13 +361,13 @@ struct PathTracingTests {
         let waves = try #require(input.surfaceWaves?())
         let style = try #require(input.compositeStyle?())
         #expect(input.needsHistoryReset?() == false)
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["background": 0, "glow": 0, "backgroundVariation": 0]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["background": 0, "glow": 0, "backgroundVariation": 0]))
         #expect(input.compositeStyle?().top == .zero)
         #expect(input.compositeStyle?().glowStrength == 0)
         #expect(reef.waterBackdrop.strength == 0)
         #expect(input.needsHistoryReset?() == false)
 
-        reef.configureDiagnostics(ReefDiagnosticOverrides(["directional": 0.5, "sky": 0, "waves": 0]))
+        reef.configureDiagnostics(ReefDiagnosticPayload.decode(["directional": 0.5, "sky": 0, "waves": 0]))
         #expect(input.lighting().directional == lighting.directional * 0.125)
         #expect(input.lighting().skyLow == .zero)
         #expect(input.lighting().skyHigh == .zero)
@@ -376,7 +376,7 @@ struct PathTracingTests {
         #expect(input.needsHistoryReset?() == true)
         #expect(input.needsHistoryReset?() == false)
 
-        reef.configureDiagnostics(ReefDiagnosticOverrides())
+        reef.configureDiagnostics(ReefRenderParameters())
         #expect(input.lighting() == lighting)
         #expect(input.surfaceWaves?().first == waves.first)
         #expect(input.compositeStyle?().top == style.top)

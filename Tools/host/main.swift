@@ -140,7 +140,7 @@ while !args.isEmpty {
     case "--weather-preset":
         diagnostics.weatherPreset = requireValue(a)
     case "--weather-speed":
-        guard let value = Float(requireValue(a)), value.isFinite, value > 0, value <= 100 else {
+        guard let value = OceanDriveWeatherSpeed.validated(Float(requireValue(a))) else {
             hostFail("Expected --weather-speed in (0, 100].")
         }
         diagnostics.weatherSpeed = value

@@ -5,7 +5,7 @@ import ScreenSaver
 import AsciineEngine
 #endif
 
-final class CivilTimeDiagnosticsSection: NSObject {
+final class CivilTimeDiagnosticsSection: NSObject, DevelopmentDiagnosticSection {
     static let applySelector = NSSelectorFromString("applyTimeOfDayDiagnostics:")
     private static let summarySelector = NSSelectorFromString("timeOfDayDiagnosticSummary")
 
@@ -23,9 +23,7 @@ final class CivilTimeDiagnosticsSection: NSObject {
         let reset = NSButton(title: "Reset", target: self, action: #selector(resetClock))
         reset.bezelStyle = .rounded
         reset.controlSize = .small
-        summary.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        summary.textColor = .secondaryLabelColor
-        summary.preferredMaxLayoutWidth = sidebarWidth - 32
+        configureDiagnosticSummary(summary, width: sidebarWidth - 32)
         let stack = NSStackView(views: [
             sectionHeading("TIME OF DAY OVERRIDE"), clock.view, reset, summary,
         ])
@@ -46,8 +44,7 @@ final class CivilTimeDiagnosticsSection: NSObject {
 
     func refresh() {
         let time = diagnosticSummary(from: saverView, selector: Self.summarySelector)
-        containerView.isHidden = time == nil
-        summary.stringValue = time ?? ""
+        displayDiagnosticSummary(time, in: summary, section: containerView)
     }
 
     private func pushClock() {

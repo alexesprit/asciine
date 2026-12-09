@@ -8,6 +8,7 @@ Start in `Sources/Asciine/<Scene>/<Scene>Scene.swift`. The entry point owns the 
 | `Geometry/` | Backend-independent shapes, rest poses, mesh data and construction | `Spheres/Geometry/SphereMesh.swift`, `OceanDrive/Geometry/PalmRig.swift` |
 | `Rendering/` | One file per backend adapter, plus projection, draw preparation, shading and scene-specific effects | `Rendering/ReefCPU.swift`, `Rendering/ReefGPU.swift`, Ocean Drive's `LampReflections.swift` |
 | `Rendering/Shaders/` | Scene Metal sources, private shader headers and grid program identity | `Spheres.metal` provides the scene entry points. Reef splits raster, resolve and geometry into three compilation units. |
+| `Diagnostics/` | Scene-specific payloads, validation, application and summaries for development controls | `OceanDrive/Diagnostics/OceanDriveDiagnostics.swift` |
 | `Assets/` | Authored resources owned and consumed by that scene | `OceanDrive/Assets/Sources/Vehicles/Coupe.blend` and `Assets/Runtime/Vehicles/Coupe.json`. |
 
 Use `<Scene>CPU` and `<Scene>GPU` for the types returned by the backend factories. Keep a named component with its primary type or extension. Use domain names such as `StreetCar` and `PalmRig` when the domain identifies the component. Keep graphics-device resources with the adapter that owns them. Reef's Metal frame buffers belong beside `ReefGPU`, while its fish body profile belongs in `Geometry/`.

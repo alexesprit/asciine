@@ -51,7 +51,7 @@ enum ReefSunlit {
     static let absorption = waterScale * (V3(0.085, 0.036, 0.016) + V3(repeating: 0.085 * (1 - scatteringShare)))
     static let scattering: Float = waterScale * 0.085 * scatteringShare
 
-    static func light(for environment: ReefEnvironment, diagnostics: ReefDiagnosticOverrides)
+    static func light(for environment: ReefEnvironment, diagnostics: ReefRenderParameters)
         -> (direction: V3, low: V3, high: V3, key: V3)
     {
         let (before, after, fraction) = phaseBlend(at: environment.seconds)
@@ -68,7 +68,7 @@ enum ReefSunlit {
 
     static func style(
         environment: ReefEnvironment, water: ReefWaterVariation.Sample,
-        diagnostics: ReefDiagnosticOverrides = ReefDiagnosticOverrides()
+        diagnostics: ReefRenderParameters = ReefRenderParameters()
     ) -> ASCIICompositeStyle {
         let (before, after, fraction) = phaseBlend(at: environment.seconds)
         func gradient(_ field: KeyPath<Phase, Gradient>) -> Gradient {

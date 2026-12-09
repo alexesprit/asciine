@@ -113,9 +113,7 @@ public final class AsciineView: ScreenSaverView {
     private var cellScale = CellScale.normal
     private var glyphStyleOverride: GlyphStyle?
     private var glyphFallback: String?
-    private var aquariumDiagnostics = ReefDiagnosticOverrides()
-    private var oceanDiagnostics: OceanDiagnosticOverrides?
-    private var clockDiagnostics = ClockDiagnosticOverrides()
+    private var sceneDiagnostics = DevelopmentSceneDiagnostics()
     private var developmentPlayback = DevelopmentPlaybackOverrides()
     private var developmentPlaybackError: String?
 
@@ -124,32 +122,6 @@ public final class AsciineView: ScreenSaverView {
         var speed: Float = 1
         var renderConfiguration: RenderConfiguration?
         var pathTracingSettings = PathTracingSettings.saverPreset
-    }
-
-    private struct ClockDiagnosticOverrides {
-        let clock: SceneClock?
-        let speed: Float
-        let frozen: Bool
-
-        init(_ fields: [String: Any] = [:]) {
-            clock = (fields["timeOfDay"] as? String).flatMap(SceneClock.init(argument:))
-            let requested = (fields["clockSpeed"] as? NSNumber)?.floatValue ?? 1
-            speed = requested.isFinite && requested > 0 ? clampf(requested, 0.05, 16) : 1
-            frozen = (fields["freezeCivilTime"] as? NSNumber)?.boolValue ?? false
-        }
-    }
-
-    private struct OceanDiagnosticOverrides {
-        var rain: RainMode?
-        var weatherOverride: WeatherOverride?
-        var weatherSpeed: Float?
-        var lunarPhase: Double?
-        var moonHourAngle: Float?
-        var solarPath: OceanDriveSolarPath?
-    }
-
-    private var activeOceanDiagnostics: OceanDiagnosticOverrides? {
-        sceneChoice == .oceanDrive ? oceanDiagnostics : nil
     }
 
     private var effectiveRenderConfiguration: RenderConfiguration {
@@ -222,173 +194,44 @@ public final class AsciineView: ScreenSaverView {
         ]
     }
 
-    private func applyEnvironmentDiagnostics(to targetScene: RenderScene?) {
-        if let aquarium = targetScene as? ReefScene {
-            aquarium.configureClock(frozen: clockDiagnostics.frozen, speed: clockDiagnostics.speed)
-            aquarium.configureDiagnostics(aquariumDiagnostics)
-        }
-        guard let ocean = targetScene as? OceanDriveScene else { return }
-        let diag = activeOceanDiagnostics
-        ocean.civilTimeFrozen = clockDiagnostics.frozen
-        ocean.clockSpeed = clockDiagnostics.speed
-        ocean.solarPathOverride = diag?.solarPath
-        ocean.configureMoon(phase: diag?.lunarPhase, angle: diag?.moonHourAngle)
-    }
-
-    private func effectiveSceneOptions(_ values: SettingsValues) -> SceneOptions {
-        var base = values.sceneOptions()
-        if let clock = clockDiagnostics.clock { base.clock = clock }
-        guard let diag = activeOceanDiagnostics else { return base }
-        return SceneOptions(
-            rain: diag.rain ?? base.rain, clock: base.clock,
-            environment: ProcessInfo.processInfo.environment,
-            weatherOverride: diag.weatherOverride,
-            weatherSpeed: diag.weatherSpeed ?? base.weatherSpeed)
-    }
-
     @objc public func applyTimeOfDayDiagnostics(_ payload: NSDictionary?) {
         guard Self.activeHostLifecycle == .standalone, !isOptionsPreview, virtualLayout == nil else { return }
-        let wasFrozen = clockDiagnostics.frozen
-        clockDiagnostics = ClockDiagnosticOverrides(payload as? [String: Any] ?? [:])
-        let unfreezing = wasFrozen && !clockDiagnostics.frozen
-        let options = effectiveSceneOptions(activeSettings)
-        if let ocean = scene as? OceanDriveScene {
-            if unfreezing { ocean.civilTimeFrozen = false }
-            ocean.clock = options.clock
-        } else if let aquarium = scene as? ReefScene {
-            if unfreezing { aquarium.configureClock(frozen: false, speed: clockDiagnostics.speed) }
-            aquarium.configure(options)
-        }
-        applyEnvironmentDiagnostics(to: scene)
+        sceneDiagnostics.updateClock(payload, scene: scene, savedClock: activeSettings.timeOfDay, choice: sceneChoice)
     }
 
-    /// Authored values for the standalone sidebar, available before the scene is created.
-    @objc public func oceanDiagnosticDefaults() -> NSDictionary {
-        [
-            "presets": WeatherPreset.allCases.map { preset -> [String: Any] in
-                let values = WeatherOverride(preset: preset)
-                let fields = [
-                    "cloudCoverage": values.cloudCoverage, "cloudDensity": values.cloudDensity,
-                    "haze": values.haze, "rainIntensity": values.rainIntensity, "wetness": values.wetness,
-                ].compactMapValues { $0.map(NSNumber.init(value:)) }
-                return ["id": preset.rawValue, "values": fields]
-            },
-            "sunAzimuthDegrees": NSNumber(value: OceanDriveSolarPath.defaultAzimuthDegrees),
-            "sunPeakElevationDegrees": NSNumber(value: OceanDriveSolarPath.defaultPeakElevationDegrees),
-        ]
-    }
+    @objc public func oceanDiagnosticDefaults() -> NSDictionary { OceanDriveDiagnosticOverrides.defaults }
 
-    /// Host-only diagnostic bridge used by the standalone development app to inspect Ocean Drive
-    /// weather and celestial states without altering persisted user settings or System Settings Options.
     @objc public func applyOceanDiagnostics(_ payload: NSDictionary?) {
-        guard let dict = payload as? [String: Any], !dict.isEmpty else {
-            oceanDiagnostics = nil
-            (scene as? OceanDriveScene)?.configureEnvironment(effectiveSceneOptions(activeSettings))
-            applyEnvironmentDiagnostics(to: scene as? OceanDriveScene)
-            return
-        }
-        var diag = OceanDiagnosticOverrides()
-        if let rawRain = dict["rainMode"] as? String { diag.rain = RainMode(rawValue: rawRain) }
-        if let speed = (dict["weatherSpeed"] as? NSNumber)?.floatValue, speed.isFinite, speed > 0, speed <= 100 {
-            diag.weatherSpeed = speed
-        }
-        var weatherOverride: WeatherOverride?
-        if let rawPreset = dict["weatherPreset"] as? String, let preset = WeatherPreset(rawValue: rawPreset) {
-            weatherOverride = WeatherOverride(preset: preset)
-        }
-        func number(_ key: String) -> Float? {
-            guard let v = (dict[key] as? NSNumber)?.floatValue, v.isFinite else { return nil }
-            return v
-        }
-        if let c = number("cloudCoverage") {
-            var ov = weatherOverride ?? WeatherOverride()
-            ov.cloudCoverage = clamp01(c)
-            weatherOverride = ov
-        }
-        if let d = number("cloudDensity") {
-            var ov = weatherOverride ?? WeatherOverride()
-            ov.cloudDensity = clamp01(d)
-            weatherOverride = ov
-        }
-        if let h = number("haze") {
-            var ov = weatherOverride ?? WeatherOverride()
-            ov.haze = clamp01(h)
-            weatherOverride = ov
-        }
-        if let r = number("rainIntensity") {
-            var ov = weatherOverride ?? WeatherOverride()
-            ov.rainIntensity = clamp01(r)
-            weatherOverride = ov
-        }
-        if let w = number("wetness") {
-            var ov = weatherOverride ?? WeatherOverride()
-            ov.wetness = clamp01(w)
-            weatherOverride = ov
-        }
-        diag.weatherOverride = weatherOverride
-        diag.lunarPhase = number("moonPhase").map { Double(clamp01($0)) }
-        diag.moonHourAngle = number("moonAngleDegrees").map(OceanDriveCelestial.hourAngle(degrees:))
-        let sunAzimuth = number("sunAzimuthDegrees")
-        let sunPeakElevation = number("sunPeakElevationDegrees")
-        if sunAzimuth != nil || sunPeakElevation != nil {
-            diag.solarPath = OceanDriveSolarPath(
-                azimuthDegrees: clampf(sunAzimuth ?? OceanDriveSolarPath.defaultAzimuthDegrees, 0, 90),
-                peakElevationDegrees: clampf(
-                    sunPeakElevation ?? OceanDriveSolarPath.defaultPeakElevationDegrees, 15, 85))
-        }
-
-        oceanDiagnostics = diag
-        (scene as? OceanDriveScene)?.configureEnvironment(effectiveSceneOptions(activeSettings))
-        applyEnvironmentDiagnostics(to: scene as? OceanDriveScene)
+        sceneDiagnostics.updateOcean(payload, scene: scene, options: activeSettings.sceneOptions(), choice: sceneChoice)
     }
 
     @objc public func timeOfDayDiagnosticSummary() -> NSString? {
-        guard let clock = (scene as? OceanDriveScene)?.civilClock ?? (scene as? ReefScene)?.civilClock else {
-            return nil
-        }
+        guard let clock = (scene as? DevelopmentClockScene)?.civilClock else { return nil }
         let pauseTag = developmentPlayback.paused ? " [PAUSED]" : ""
         let freezeTag = clock.frozen ? " [CLOCK FROZEN]" : ""
         let tech = renderer?.technique == .pathTracing ? "RT4" : (renderer?.backend == .gpu ? "Metal" : "CPU")
         return "clock=\(clock.diagnosticText) (\(tech))\(pauseTag)\(freezeTag)" as NSString
     }
 
-    @objc public func aquariumDiagnosticDefaults() -> NSDictionary {
-        ReefDiagnosticOverrides.grounded as NSDictionary
-    }
+    @objc public func aquariumDiagnosticDefaults() -> NSDictionary { ReefDiagnosticPayload.defaults }
 
-    /// The standalone sidebar changes frame inputs without changing settings or recreating the scene.
     @objc public func applyAquariumDiagnostics(_ payload: NSDictionary?) {
         guard Self.activeHostLifecycle == .standalone, !isOptionsPreview, !isPreview, virtualLayout == nil else {
             return
         }
-        let overrides = ReefDiagnosticOverrides(payload)
-        aquariumDiagnostics = overrides
-        guard let aquarium = scene as? ReefScene else { return }
-        if overrides.exposure != aquarium.diagnostics.exposure
-            || overrides.scattering != aquarium.diagnostics.scattering
-            || overrides.waterOptics != aquarium.diagnostics.waterOptics
-        {
-            renderer?.discardPathTracing()
-        }
-        aquarium.configureDiagnostics(overrides)
+        sceneDiagnostics.updateAquarium(
+            payload, scene: scene,
+            invalidateTrace: { [renderer] in
+                renderer?.discardPathTracing()
+            })
     }
 
     @objc public func aquariumDiagnosticSummary() -> NSString? {
-        guard let aquarium = scene as? ReefScene else { return nil }
-        if renderedTechnique == RenderTechnique.pathTracing.rawValue {
-            let light = ReefSunlit.light(for: aquarium.environment, diagnostics: aquarium.diagnostics)
-            let key = light.key
-            let sky = light.high
-            return String(
-                format: "Aquarium • RGB radiance\nKey %.2f / %.2f / %.2f\nZenith %.2f / %.2f / %.2f",
-                key.x, key.y, key.z, sky.x, sky.y, sky.z) as NSString
-        }
-        let gain = aquarium.environment.rasterGain
-        return String(format: "Raster tint gain %.2f / %.2f / %.2f", gain.x, gain.y, gain.z) as NSString
+        sceneDiagnostics.aquariumSummary(for: scene, renderedTechnique: renderedTechnique) as NSString?
     }
 
     @objc public func oceanDiagnosticSummary() -> NSString? {
-        (scene as? OceanDriveScene)?.environment.diagnosticSummary as NSString?
+        sceneDiagnostics.oceanSummary(for: scene) as NSString?
     }
 
     @objc public func cyclePreviewGlyphStyle() {
@@ -769,12 +612,7 @@ public final class AsciineView: ScreenSaverView {
             sceneChoice = choice
             discardScene()
         }
-        if let ocean = scene as? OceanDriveScene {
-            ocean.configureEnvironment(effectiveSceneOptions(values))
-        } else {
-            (scene as? IndependentScene)?.configure(effectiveSceneOptions(values))
-        }
-        applyEnvironmentDiagnostics(to: scene)
+        sceneDiagnostics.configure(scene, options: values.sceneOptions(), choice: sceneChoice)
         renderConfiguration = values.renderConfiguration
         renderer?.selectConfiguration(effectiveRenderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
     }
@@ -1119,8 +957,8 @@ public final class AsciineView: ScreenSaverView {
                 #endif
                 scene = sceneChoice.make(
                     cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed, options: effectiveSceneOptions(activeSettings))
-                applyEnvironmentDiagnostics(to: scene)
+                    seed: seed, options: sceneDiagnostics.options(activeSettings.sceneOptions(), for: sceneChoice))
+                sceneDiagnostics.apply(to: scene, choice: sceneChoice)
             }
         }
         guard let scene = scene else { return false }

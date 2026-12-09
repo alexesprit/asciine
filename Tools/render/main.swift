@@ -169,7 +169,7 @@ while !args.isEmpty {
         }
         weatherPreset = preset
     case "--weather-speed":
-        guard let speed = Float(value()), speed > 0, speed <= 100 else {
+        guard let speed = OceanDriveWeatherSpeed.validated(Float(value())) else {
             FileHandle.standardError.write(Data("Expected --weather-speed in (0, 100].\n".utf8))
             exit(2)
         }

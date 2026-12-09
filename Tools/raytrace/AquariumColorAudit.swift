@@ -37,15 +37,15 @@ func runAquariumColorAudit(_ output: String) throws {
             let matched = variant == "production" || variant == "no-medium"
             let intensities: [Float?] = matched ? [nil] : (variant == "environment-only" ? [1] : [1, 2])
             for intensity in intensities {
-                let diagnostics: ReefDiagnosticOverrides
+                let diagnostics: ReefRenderParameters
                 if let intensity {
-                    diagnostics = ReefDiagnosticOverrides([
+                    diagnostics = ReefDiagnosticPayload.decode([
                         "directional": variant == "environment-only" ? 0 : intensity,
                         "glow": variant == "no-glow" ? 0 : 1,
                         "sky": variant == "direct-only" ? 0 : (variant == "low-sky" ? 0.25 : 1),
                     ])
                 } else {
-                    diagnostics = ReefDiagnosticOverrides(variant == "no-medium" ? ["waterOptics": false] : nil)
+                    diagnostics = ReefDiagnosticPayload.decode(variant == "no-medium" ? ["waterOptics": false] : nil)
                 }
                 let offsets: [Float] = variant == "production" ? [-1.5, 0, 2.5] : [0]
                 for offset in offsets {

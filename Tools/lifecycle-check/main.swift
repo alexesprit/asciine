@@ -656,7 +656,7 @@ private func checkDevelopmentWindowLifecycle() {
     }
 
     reset.performClick(nil)
-    guard reef.diagnostics == ReefDiagnosticOverrides(), reef.style.top == backdropTop,
+    guard reef.diagnostics == ReefRenderParameters(), reef.style.top == backdropTop,
         backdrop.doubleValue == 1, direct.doubleValue == 4,
         (try? Data(contentsOf: settingsFile)) == diagnosticSettings
     else { fail("Reset Aquarium did not restore production defaults or changed persisted settings.") }

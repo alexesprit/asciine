@@ -1,7 +1,7 @@
 import AppKit
 import ScreenSaver
 
-final class AquariumDiagnosticsSection: NSObject {
+final class AquariumDiagnosticsSection: NSObject, DevelopmentDiagnosticSection {
     private static let applySelector = NSSelectorFromString("applyAquariumDiagnostics:")
     private static let defaultsSelector = NSSelectorFromString("aquariumDiagnosticDefaults")
     private static let summarySelector = NSSelectorFromString("aquariumDiagnosticSummary")
@@ -52,9 +52,7 @@ final class AquariumDiagnosticsSection: NSObject {
         let reset = NSButton(title: "Reset Aquarium", target: self, action: #selector(resetOverrides))
         reset.bezelStyle = .rounded
         reset.controlSize = .small
-        summary.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        summary.textColor = .secondaryLabelColor
-        summary.preferredMaxLayoutWidth = sidebarWidth - 32
+        configureDiagnosticSummary(summary, width: sidebarWidth - 32)
         summary.widthAnchor.constraint(equalToConstant: sidebarWidth - 32).isActive = true
         configureDiagnosticStack(containerView)
         for row in [
@@ -86,8 +84,7 @@ final class AquariumDiagnosticsSection: NSObject {
 
     func refresh() {
         let state = diagnosticSummary(from: saverView, selector: Self.summarySelector)
-        containerView.isHidden = state == nil
-        summary.stringValue = state ?? ""
+        displayDiagnosticSummary(state, in: summary, section: containerView)
         let tracing = diagnosticSummary(from: saverView, selector: Self.techniqueSelector) == "path-tracing"
         traceControls.isHidden = !tracing
         controls.first { $0.key == "backgroundVariation" }?.slider.isEnabled = tracing
@@ -108,8 +105,7 @@ final class AquariumDiagnosticsSection: NSObject {
     }
 
     @objc private func resetOverrides() {
-        guard let saverView, saverView.responds(to: Self.defaultsSelector),
-            let defaults = saverView.perform(Self.defaultsSelector)?.takeUnretainedValue() as? [String: Double]
+        guard let defaults: [String: Double] = diagnosticValue(from: saverView, selector: Self.defaultsSelector)
         else { return }
         sandRamp.state = defaults["sandRamp"] == 1 ? .on : .off
         waterOptics.state = defaults["waterOptics"] == 1 ? .on : .off

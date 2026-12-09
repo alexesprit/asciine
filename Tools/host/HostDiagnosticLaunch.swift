@@ -51,7 +51,6 @@ package struct HostDiagnosticLaunch {
     }
 
     var validatedWeatherSpeed: Float? {
-        guard let weatherSpeed, weatherSpeed.isFinite, weatherSpeed > 0, weatherSpeed <= 100 else { return nil }
-        return weatherSpeed
+        OceanDriveWeatherSpeed.validated(weatherSpeed)
     }
 }

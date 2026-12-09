@@ -66,14 +66,13 @@ extension ReefScene: PathTracingScene {
         var meshes = originalMeshes
         meshes[1] = TraceMesh(
             vertices: sand.vertices, indices: sand.indices, faces: sandFaces(sunlit && diagnostics.sandRamp))
-        let baseMaterials = inspection?.materials(materials, meshes: originalMeshes) ?? materials
-        func diagnosticMaterials() -> [TraceMaterial] {
-            var result = ReefTraceInspection([
-                "anemone": self.diagnostics.anemone, "sand": self.diagnostics.sand,
-                "fishChroma": self.diagnostics.fishChroma,
-                "anemoneBody": self.diagnostics.anemoneBody, "anemoneTip": self.diagnostics.anemoneTip,
-                "sandWarmth": self.diagnostics.sandWarmth,
-            ]).materials(baseMaterials, meshes: originalMeshes)
+        let baseMaterials = inspection?.pigments.apply(to: materials, meshes: originalMeshes) ?? materials
+        func calibratedMaterials() -> [TraceMaterial] {
+            let values = self.diagnostics
+            let pigments = ReefTracePigments(
+                anemone: values.anemone, anemoneBody: values.anemoneBody, anemoneTip: values.anemoneTip,
+                sandScale: values.sand, sandWarmth: values.sandWarmth, fishChroma: values.fishChroma)
+            var result = pigments.apply(to: baseMaterials, meshes: originalMeshes)
             for (original, alternate) in sandAlternates {
                 var material = result[Int(original)]
                 material.glyph = .ramp
@@ -81,10 +80,10 @@ extension ReefScene: PathTracingScene {
             }
             return result
         }
-        let exposure = inspection?.value("exposure", default: diagnostics.exposure) ?? diagnostics.exposure
-        let scattering = inspection?.value("scattering", default: diagnostics.scattering) ?? diagnostics.scattering
+        let exposure = inspection?.exposure ?? diagnostics.exposure
+        let scattering = inspection?.scattering ?? diagnostics.scattering
         return TraceScene(
-            meshes: meshes, materials: sunlit ? diagnosticMaterials() : materials,
+            meshes: meshes, materials: sunlit ? calibratedMaterials() : materials,
             instanceCapacity: 5 + initialSnowCount + 48, deformation: motion.deformation, overlay: backdrop,
             compositeStyle: {
                 sunlit
@@ -115,7 +114,7 @@ extension ReefScene: PathTracingScene {
                     updateSince: { previous in
                         guard previous != self.pigmentRevision else { return nil }
                         return TracePigments(
-                            revision: self.pigmentRevision, pigments: diagnosticMaterials().map(\.pigment))
+                            revision: self.pigmentRevision, pigments: calibratedMaterials().map(\.pigment))
                     }) : nil,
             medium: waterOptics
                 ? TraceMedium(
@@ -133,7 +132,7 @@ extension ReefScene: PathTracingScene {
                     sunlit
                     ? ReefSunlit.light(for: environment, diagnostics: self.diagnostics)
                     : (direction: environment.direction, low: .zero, high: .zero, key: environment.traceKey)
-                let side = inspection?.value("keySide", default: self.diagnostics.keySide) ?? self.diagnostics.keySide
+                let side = inspection?.keySide ?? self.diagnostics.keySide
                 return TraceLighting(
                     direction: side == 1 ? light.direction : norm(light.direction + V3(side - 1, 0, 0)),
                     skyLow: light.low, skyHigh: light.high, directional: light.key,
@@ -143,7 +142,7 @@ extension ReefScene: PathTracingScene {
                             positionAndRange: SIMD4(shellFill, 4),
                             directionAndOuterCos: SIMD4(norm(V3(0.12, -0.04, -1)), 0.80),
                             intensityAndInnerCos: SIMD4(
-                                V3(0.72, 0.79, 0.94) * environment.fillGain * (inspection?.value("fill") ?? 1), 0.95))
+                                V3(0.72, 0.79, 0.94) * environment.fillGain * (inspection?.fill ?? 1), 0.95))
                     ], toneCompression: sunlit ? 0.16 : 0.12)
             })
     }

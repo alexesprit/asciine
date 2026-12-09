@@ -44,7 +44,10 @@ $(SAVER): $(SHADER_LIBS) $(foreach a,$(ARCHS),$(SAVER_DIR)/$(a)/$(NAME)) $(OCEAN
 
 # Dynamic bundle host: intentionally does not link AsciineEngine so loading Asciine.saver
 # never triggers duplicate Objective-C class definitions for AsciineView.
-$(TOOLS_DIR)/asciine-host: $(wildcard Tools/host/*.swift) $(ASCIINE_SRC)/Rendering/DisplayLayout.swift $(ASCIINE_SRC)/World/SceneClock.swift Makefile Tools/make/saver.mk
+HOST_SHARED_SOURCES := $(ASCIINE_SRC)/Rendering/DisplayLayout.swift $(ASCIINE_SRC)/World/SceneClock.swift \
+    $(ASCIINE_SRC)/OceanDrive/Diagnostics/OceanDriveWeatherSpeed.swift
+
+$(TOOLS_DIR)/asciine-host: $(wildcard Tools/host/*.swift) $(HOST_SHARED_SOURCES) Makefile Tools/make/saver.mk
 	@set -eu; \
 		mkdir -p $(@D); \
 		tmp="$@.tmp.$$$$"; \

@@ -286,7 +286,7 @@ struct RaytraceOptions {
                     weatherPreset = preset
                     oceanOptions = true
                 case "--weather-speed":
-                    guard let speed = Float(value), speed > 0, speed <= 100 else {
+                    guard let speed = OceanDriveWeatherSpeed.validated(Float(value)) else {
                         throw offscreenFailure("Expected --weather-speed in (0, 100].")
                     }
                     weatherSpeed = speed
@@ -650,7 +650,7 @@ final class RaytraceExperiment {
             guard let reef = scene as? ReefScene else {
                 throw offscreenFailure("--aquarium-diagnostics requires Aquarium.")
             }
-            reef.configureDiagnostics(ReefDiagnosticOverrides(fields))
+            reef.configureDiagnostics(ReefDiagnosticPayload.decode(fields))
         }
         if options.requireAssets, let ocean = scene as? OceanDriveScene {
             let missing = ocean.geometry.missingBundledAssets(traffic: sceneOptions.trafficEnabled)

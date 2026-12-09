@@ -3,7 +3,7 @@ import ScreenSaver
 
 /// Environment diagnostics embedded inside the standalone development sidebar.
 /// Lives exclusively in the standalone development host and never modifies persisted user settings.
-package final class OceanDiagnosticsSection: NSObject {
+package final class OceanDiagnosticsSection: NSObject, DevelopmentDiagnosticSection {
     private let presets: [(id: String, values: [String: Double])]
     private let solarDefaults: (azimuth: Double, elevation: Double)?
     private var customBasePreset: Int?
@@ -53,9 +53,7 @@ package final class OceanDiagnosticsSection: NSObject {
 
     package init(saverView: ScreenSaverView, initial: HostDiagnosticLaunch, sidebarWidth: CGFloat) {
         self.saverView = saverView
-        let defaults =
-            saverView.responds(to: Self.defaultsSelector)
-            ? saverView.perform(Self.defaultsSelector)?.takeUnretainedValue() as? [String: Any] : nil
+        let defaults: [String: Any]? = diagnosticValue(from: saverView, selector: Self.defaultsSelector)
         presets = (defaults?["presets"] as? [[String: Any]] ?? []).compactMap { preset in
             guard let id = preset["id"] as? String, let values = preset["values"] as? [String: NSNumber] else {
                 return nil
@@ -80,7 +78,9 @@ package final class OceanDiagnosticsSection: NSObject {
         refresh()
     }
 
-    package func pushDiagnostics() {
+    func simulationDidRestart() { pushDiagnostics() }
+
+    private func pushDiagnostics() {
         applyDiagnosticPayload(buildPayload(), to: saverView, selector: Self.applySelector)
         refresh()
     }
@@ -156,9 +156,7 @@ package final class OceanDiagnosticsSection: NSObject {
         resetButton.bezelStyle = .rounded
         resetButton.controlSize = .small
 
-        summaryLabel.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        summaryLabel.textColor = .secondaryLabelColor
-        summaryLabel.preferredMaxLayoutWidth = innerWidth
+        configureDiagnosticSummary(summaryLabel, width: innerWidth)
 
         var dividers: [NSBox] = []
         func sectionDivider() -> NSBox {
@@ -384,7 +382,6 @@ package final class OceanDiagnosticsSection: NSObject {
 
     func refresh() {
         let ocean = diagnosticSummary(from: saverView, selector: Self.summarySelector)
-        containerView.isHidden = ocean == nil
-        summaryLabel.stringValue = ocean ?? ""
+        displayDiagnosticSummary(ocean, in: summaryLabel, section: containerView)
     }
 }

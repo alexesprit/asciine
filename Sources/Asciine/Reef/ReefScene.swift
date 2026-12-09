@@ -16,7 +16,7 @@ final class ReefScene {
             top: environment.skyTop * diagnostics.background, bottom: environment.skyBottom * diagnostics.background,
             glowStrength: 0.34 * diagnostics.glow)
     }
-    private(set) var diagnostics = ReefDiagnosticOverrides()
+    private(set) var diagnostics = ReefRenderParameters()
     private(set) var environment: ReefEnvironment
     private(set) var environmentRevision: UInt64 = 0
     private(set) var pigmentRevision: UInt64 = 0
@@ -63,7 +63,7 @@ final class ReefScene {
         updateCamera()
     }
 
-    func configureDiagnostics(_ overrides: ReefDiagnosticOverrides) {
+    func configureDiagnostics(_ overrides: ReefRenderParameters) {
         if overrides.sandRamp != diagnostics.sandRamp { appearanceRevision += 1 }
         if overrides.directional != diagnostics.directional || overrides.sky != diagnostics.sky
             || overrides.waves != diagnostics.waves || overrides.keySide != diagnostics.keySide
@@ -122,9 +122,11 @@ extension ReefScene: IndependentScene, CPURasterScene, MetalRasterScene {
             format: "t=%.1f pos=(%.2f, %.2f, %.2f) yaw=%.0f° pitch=%.0f° speed=%.2f",
             time, f.pos.x, f.pos.y, f.pos.z, f.yaw * 180 / .pi, f.pitch * 180 / .pi, f.speed)
     }
-    func configure(_ options: SceneOptions) {
-        guard options.clock != civilClock.mode else { return }
-        civilClock.select(options.clock, at: elapsedClockTime, now: now)
+    func configure(_ options: SceneOptions) { selectClock(options.clock) }
+
+    func selectClock(_ clock: SceneClock) {
+        guard clock != civilClock.mode else { return }
+        civilClock.select(clock, at: elapsedClockTime, now: now)
         environmentRevision += 1
         updateEnvironment()
     }
