@@ -1,15 +1,16 @@
 #pragma once
 #include "Grid.h"
 #include "CameraConstants.h"
+#include "RasterDepth.h"
 
 struct ResolveUniforms {
-    uint width, height, countStatus, unused;
+    uint width, height, countStatus;
     float4 camera;   // x, y, z, focal
     float4 grid;     // cx, cy, aspect, time
     float4 sand;     // w holds the anemone radius
     float4 light, anemone, anemoneTip;
     float4 right, up, forward;
-    float4 keyDirection, sideDirection, colorGain;
+    float4 keyDirection, sideDirection, colorGain, depth;
 };
 
 static inline float reefSmooth(float a, float b, float x) {
@@ -17,16 +18,14 @@ static inline float reefSmooth(float a, float b, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-constant float rasterFar = 64.0f;
+static inline float3 reefView(float3 p, constant ResolveUniforms &u) {
+    return rasterViewPosition(p, u.camera.xyz, u.right.xyz, u.up.xyz, u.forward.xyz);
+}
 
-// Clip-space w = 1 keeps depth and material parameters affine in cell space,
-// as in the CPU rasterizer. Depth is scaled by a power of two within the scene's range.
 static inline float3 project(float3 p, constant ResolveUniforms &u) {
-    float3 d = p - u.camera.xyz;
-    float z = max(dot(d, u.forward.xyz), ASCIINE_NEAR_DISTANCE);
-    float k = u.camera.w / z;
-    return float3(u.grid.x + dot(d, u.right.xyz) * k * u.grid.z,
-                  u.grid.y - dot(d, u.up.xyz) * k, z);
+    float3 view = reefView(p, u);
+    view.z = max(view.z, u.depth.x);
+    return float3(rasterPerspectiveCell(view, u.camera.w, u.grid.z, u.grid.xy), view.z);
 }
 
 struct Surface {

@@ -5,12 +5,15 @@ final class SpheresGPU: MetalRasterAdapter, RasterGridFrame {
     let scene: SpheresScene
     let draws: SphereDraws
     let raster: MTLRenderPipelineState
+    var rasterDepth: MetalRasterDepth {
+        MetalRasterDepth(range: SpheresScene.rasterRange, orthographic: scene.cam.orthographic)
+    }
     let resolve: MTLComputePipelineState
     var scenePreparationTime: CFTimeInterval { 0 }
 
     init(scene: SpheresScene, device: MTLDevice, library: MTLLibrary) throws {
         self.scene = scene
-        guard let draws = SphereDraws(device: device, scene: scene)
+        guard let draws = SphereDraws(device: device)
         else { throw GridSetupError() }
         self.draws = draws
         resolve = try library.computePipeline("sphere_resolve")
@@ -24,7 +27,7 @@ final class SpheresGPU: MetalRasterAdapter, RasterGridFrame {
 
     func draw(on encoder: MTLRenderCommandEncoder) {
         encoder.setRenderPipelineState(raster)
-        draws.encode(scene: scene, on: encoder)
+        draws.encode(scene: scene, depth: rasterDepth, on: encoder)
     }
 
     func bindResolve(_: MTLComputeCommandEncoder) {}

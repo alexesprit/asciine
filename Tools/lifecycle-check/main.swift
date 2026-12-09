@@ -834,11 +834,168 @@ private func checkDevelopmentWindowLifecycle() {
         secondGlyphPopup?.titleOfSelectedItem == GlyphStyle.blocks.title
     else { fail("Persisted development settings were not restored on second window launch.") }
     secondController.window.close()
+    // Keep the regular app activation across both window checks; changing policy queues hide notifications.
+    checkDevelopmentFlyCamera()
 }
 
 checkDevelopmentWindowLifecycle()
 print(
     "DevelopmentWindowController real AppKit lifecycle, sidebar, resize, hide/minimize/close, and persistence passed.")
+
+private func checkDevelopmentFlyCamera() {
+    final class KeyProbe: NSView {
+        var deliveredKeys: [String] = []
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) { deliveredKeys.append("down:\(event.keyCode)") }
+        override func keyUp(with event: NSEvent) { deliveredKeys.append("up:\(event.keyCode)") }
+    }
+    Settings.scene = .aquarium
+    Settings.backend = .cpu
+    Settings.technique = .rasterization
+    NSApp.setActivationPolicy(.regular)
+    defer { NSApp.setActivationPolicy(.prohibited) }
+    guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 960, height: 640), isPreview: false) else {
+        fail("Missing fly-camera preview.")
+    }
+    let controller = DevelopmentWindowController(
+        saverView: view, settingsView: view.makeDevelopmentSettingsView(), environmentLabel: "Ephemeral",
+        terminateOnClose: false)
+    let window = controller.window
+    NSApp.delegate = controller
+    defer { NSApp.delegate = nil }
+    let probe = KeyProbe(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    window.contentView?.addSubview(probe)
+    defer { window.close() }
+    controller.showAndStart()
+    func pump(_ seconds: TimeInterval) {
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline {
+            while let event = NSApp.nextEvent(
+                matching: .any, until: Date(timeIntervalSinceNow: 0.005), inMode: .default, dequeue: true)
+            { NSApp.sendEvent(event) }
+            view.animateOneFrame()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+    }
+    func button(_ title: String) -> NSButton {
+        guard let root = window.contentView,
+            let button = allViews(root).compactMap({ $0 as? NSButton }).first(where: { $0.title == title })
+        else { fail("Missing \(title) control.") }
+        return button
+    }
+    func key(_ code: UInt16, type: NSEvent.EventType) {
+        guard
+            let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+                isARepeat: false, keyCode: code)
+        else { fail("Could not create fly-camera key event.") }
+        NSApp.postEvent(event, atStart: false)
+    }
+    func capture() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        pump(0.1)
+        let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        guard
+            let click = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+        else { fail("Could not create viewport click.") }
+        NSApp.postEvent(click, atStart: false)
+        pump(0.05)
+        guard window.acceptsMouseMovedEvents else {
+            fail(
+                "Viewport click did not capture fly-camera input: key=\(window.isKeyWindow), appActive=\(NSApp.isActive), fly=\(button("Fly Camera").state.rawValue), enabled=\(button("Fly Camera").isEnabled), diagnostics=\(view.developmentCameraDiagnostics())."
+            )
+        }
+    }
+    // Restore the user's clipboard after checking the actual Copy action.
+    let clipboard =
+        NSPasteboard.general.pasteboardItems?.map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        } ?? []
+    defer {
+        NSPasteboard.general.clearContents()
+        let items = clipboard.map { values in
+            let item = NSPasteboardItem()
+            values.forEach { item.setData($0.1, forType: $0.0) }
+            return item
+        }
+        NSPasteboard.general.writeObjects(items)
+    }
+    pump(0.4)
+    for choice in SceneChoice.allCases {
+        Settings.scene = choice
+        view.restartSimulation()
+        view.applyDevelopmentPlayback(["paused": true])
+        pump(0.4)
+        guard let sceneRenderer = view.renderer, let scene = sceneRenderer.cpuScene else {
+            fail(
+                "Missing \(choice) camera scene: animating=\(view.isAnimating), frames=\(view.framesDrawn), backend=\(view.renderedBackend ?? "none"), technique=\(view.renderedTechnique ?? "none")."
+            )
+        }
+        let authored = scene.cam
+        let time = scene.time
+        button("Fly Camera").performClick(nil)
+        capture()
+        window.makeFirstResponder(probe)
+        probe.deliveredKeys.removeAll()
+        key(13, type: .keyDown)
+        pump(0.12)
+        key(13, type: .keyUp)
+        pump(0.05)
+        guard scene.cam.pos != authored.pos, scene.time == time else {
+            fail("Fly camera did not move independently of paused playback in \(choice).")
+        }
+        key(53, type: .keyDown)
+        pump(0.05)
+        guard probe.deliveredKeys.isEmpty else {
+            fail("Captured WASD/Escape leaked to the normal responder in \(choice): \(probe.deliveredKeys).")
+        }
+        guard !window.acceptsMouseMovedEvents else { fail("Escape did not release camera capture.") }
+        let framing = scene.cam
+        button("Copy Camera Pose").performClick(nil)
+        guard let copied = NSPasteboard.general.string(forType: .string),
+            copied == CameraPose(framing).instruction(scene: choice), copied.contains(choice.rawValue)
+        else { fail("Clipboard does not contain the final absolute camera instruction for \(choice).") }
+        capture()
+        key(13, type: .keyDown)
+        pump(0.05)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        pump(0.05)
+        guard !window.acceptsMouseMovedEvents else { fail("Focus loss did not release camera capture.") }
+        let released = scene.cam
+        pump(0.08)
+        guard scene.cam == released else { fail("Focus loss left a movement key held.") }
+        let techniques =
+            PathTracingUnavailable.check(sceneRenderer.device) == nil
+            ? ["raster", "path-tracing"] : ["raster"]
+        let instruction = view.developmentCameraInstruction()
+        for technique in techniques {
+            let frames = view.framesDrawn
+            view.applyDevelopmentPlayback(["paused": true, "renderTechnique": technique])
+            pump(0.1)
+            let expected = technique == "raster" ? RenderTechnique.rasterization : .pathTracing
+            guard view.developmentCameraInstruction() == instruction, scene.cam == released,
+                view.renderedBackend == "gpu", view.framesDrawn > frames,
+                view.renderedTechnique == expected.rawValue
+            else { fail("Renderer switch lost the fly-camera framing in \(choice).") }
+        }
+        view.applyDevelopmentPlayback(["paused": true])
+        pump(0.05)
+        button("Reset Camera").performClick(nil)
+        pump(0.05)
+        guard scene.cam == authored, view.developmentCameraInstruction() == nil else {
+            fail("Reset Camera did not restore authored framing for \(choice).")
+        }
+    }
+}
+
+print(
+    "Standalone fly-camera input, paused movement, Escape/focus release, reset, and actual clipboard passed for all scenes."
+)
 
 private func checkPathTracingLifetime() {
     Settings.scene = .spheres

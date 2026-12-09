@@ -123,7 +123,7 @@ private func compareStreet(
                 scene.cam.fwd + scene.cam.up * ((scene.cam.cy - row) / scene.cam.focal)
                 + scene.cam.right * ((col - scene.cam.cx) / (scene.cam.focal * scene.cam.aspect))
             let expected = ((finish == .paint ? 0.014 : 0) - scene.cam.pos.y) / ray.y
-            guard abs(expected - buf.depth[i]) < 0.025 else { throw snapshotError("Lane depth mismatch.") }
+            guard abs(expected - buf.linearDepth(at: i)) < 0.025 else { throw snapshotError("Lane depth mismatch.") }
             samples += 1
         }
         guard samples > 5 else { throw snapshotError("Missing visible lane surface.") }
@@ -185,8 +185,10 @@ private func compareStreet(
         if !sameSurface {
             owners += 1
         } else if buf.mat[i] != 0 {
-            let gpuDepth = layers[2].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Float.self) } * 64
-            depthDelta = abs(gpuDepth - buf.depth[i])
+            let gpuDepth = layers[2].withUnsafeBytes {
+                raster.mapping.linearDepth($0.loadUnaligned(fromByteOffset: offset, as: Float.self))
+            }
+            depthDelta = abs(gpuDepth - buf.linearDepth(at: i))
             if depthDelta > 0.015 {
                 depth += 1
             } else if buf.mat[i] == OceanDriveGeometry.Finish.frond.rawValue

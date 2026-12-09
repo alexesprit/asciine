@@ -38,6 +38,7 @@ private final class CounterFixture: RenderScene, CPURasterScene, MetalRasterScen
 private final class CounterFrame: MetalRasterAdapter, RasterGridFrame {
     let fixture: CounterFixture
     let resolve: MTLComputePipelineState
+    let rasterDepth = MetalRasterDepth(range: SpheresScene.rasterRange)
     let buffer: MTLBuffer
     let scenePreparationTime: CFTimeInterval = 0
     var hudCounter: HUDCounter<MTLBuffer>?

@@ -9,8 +9,6 @@ private struct ReefUniforms {
     var height: UInt32 = 0
     // periphery:ignore
     var countStatus: UInt32 = 0
-    // periphery:ignore - Reserved slot in the Metal buffer layout.
-    var unused: UInt32 = 0
     var camera: SIMD4<Float> = .zero
     // periphery:ignore
     var grid: SIMD4<Float> = .zero
@@ -28,6 +26,7 @@ private struct ReefUniforms {
     var up: SIMD4<Float> = .zero
     var forward: SIMD4<Float> = .zero
     var keyDirection, sideDirection, colorGain: SIMD4<Float>
+    var depth: SIMD4<Float> = .zero
 }
 
 struct GridDrawBuffers {
@@ -41,6 +40,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
     private let surfacePipeline, detailPipeline: MTLRenderPipelineState
     private let pose, generate: MTLComputePipelineState
     let resolve: MTLComputePipelineState
+    let rasterDepth = MetalRasterDepth(range: ReefScene.rasterRange, surfaceMaximum: 0.5)
     private let geometry: ReefGPUFrameGeometry
     private let statusCount: MTLBuffer
     private let clamStrokes: MTLBuffer
@@ -72,12 +72,18 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
     func draw(on raster: MTLRenderCommandEncoder) {
         raster.setVertexBytes(&uniforms, length: MemoryLayout<ReefUniforms>.stride, index: 0)
         let draws = geometry.drawBuffers
+        rasterDepth.setViewport(on: raster, width: scene.cols, height: scene.rows, surface: true)
         raster.setRenderPipelineState(surfacePipeline)
+        var projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
+        raster.setVertexBytes(&projection, length: MemoryLayout.size(ofValue: projection), index: 2)
         raster.setVertexBuffer(draws.surfaces, offset: 0, index: 1)
         raster.drawTriangles(indices: draws.indices, range: 0..<(draws.indices.length / MemoryLayout<UInt32>.stride))
         raster.setVertexBuffer(baseSurfaces, offset: 0, index: 1)
         raster.drawTriangles(indices: baseIndices, range: 0..<(baseIndices.length / MemoryLayout<UInt32>.stride))
+        rasterDepth.setViewport(on: raster, width: scene.cols, height: scene.rows, surface: false)
         raster.setRenderPipelineState(detailPipeline)
+        var depth = rasterDepth.shaderParameters
+        raster.setFragmentBytes(&depth, length: MemoryLayout.size(ofValue: depth), index: 0)
         raster.setVertexBuffer(draws.details, offset: 0, index: 1)
         raster.drawPrimitives(type: .triangleStrip, indirectBuffer: draws.drawLayout, indirectBufferOffset: 0)
         raster.setVertexBuffer(clamStrokes, offset: 0, index: 1)
@@ -89,10 +95,11 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         self.scene = scene
         surfacePipeline = try gridPipeline("reef_surface", device: device, library: library)
         detailPipeline = try gridPipeline("reef_detail", device: device, library: library)
-        guard MemoryLayout<ReefUniforms>.stride == 208,
+        guard MemoryLayout<ReefUniforms>.stride == 224,
             MemoryLayout<ReefUniforms>.offset(of: \.camera) == 16,
             MemoryLayout<ReefUniforms>.offset(of: \.forward) == 144,
-            MemoryLayout<ReefUniforms>.offset(of: \.colorGain) == 192
+            MemoryLayout<ReefUniforms>.offset(of: \.colorGain) == 192,
+            MemoryLayout<ReefUniforms>.offset(of: \.depth) == 208
         else { throw SetupError.incompatibleUniformLayout }
         guard ReefGPUFrameGeometry.matchesShaderLayout, MemoryLayout<ClamStroke>.stride == 64,
             MemoryLayout<ClamStroke>.offset(of: \.a) == 0,
@@ -181,7 +188,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
             anemone: vector(palette.anemone), anemoneTip: vector(palette.anemoneTip),
             right: vector(cam.right), up: vector(cam.up), forward: vector(cam.fwd),
             keyDirection: vector(environment.direction), sideDirection: vector(environment.sideDirection),
-            colorGain: vector(environment.rasterGain))
+            colorGain: vector(environment.rasterGain), depth: rasterDepth.shaderParameters)
         if let cpuProfile { cpuProfile.preparation += threadCPUTime() - uniformStart }
         scenePreparationTime = measureGeometry ? CACurrentMediaTime() - start : 0
 

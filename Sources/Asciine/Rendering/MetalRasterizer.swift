@@ -21,6 +21,7 @@ func gridPipeline(_ name: String, device: MTLDevice, library: MTLLibrary) throws
 
 protocol RasterGridFrame {
     var resolve: MTLComputePipelineState { get }
+    var rasterDepth: MetalRasterDepth { get }
     func draw(on raster: MTLRenderCommandEncoder)
     func bindResolve(_ encoder: MTLComputeCommandEncoder)
     var hudCounter: HUDCounter<MTLBuffer>? { get }
@@ -37,6 +38,7 @@ final class MetalRasterizer {
     private let depthState: MTLDepthStencilState
     private let rasterPass = MTLRenderPassDescriptor()
     let attributes, tags, depth: MTLTexture
+    private(set) var depthMapping: MetalRasterDepth?
     private let glowA, glowB: MTLTexture
     let cells, glow: MTLTexture
 
@@ -51,7 +53,7 @@ final class MetalRasterizer {
         blur = try library.computePipeline("grid_blur")
 
         let depthDesc = MTLDepthStencilDescriptor()
-        depthDesc.depthCompareFunction = .less
+        depthDesc.depthCompareFunction = .greater
         depthDesc.isDepthWriteEnabled = true
         guard let depthState = device.makeDepthStencilState(descriptor: depthDesc) else { throw SetupError() }
         self.depthState = depthState
@@ -89,7 +91,7 @@ final class MetalRasterizer {
         rasterPass.colorAttachments[1].storeAction = .store
         rasterPass.depthAttachment.texture = depth
         rasterPass.depthAttachment.loadAction = .clear
-        rasterPass.depthAttachment.clearDepth = 1
+        rasterPass.depthAttachment.clearDepth = 0
         rasterPass.depthAttachment.storeAction = .store
     }
 
@@ -105,6 +107,7 @@ final class MetalRasterizer {
         raster.label = "ASCII grid rasterization"
         raster.setDepthStencilState(depthState)
         timings?.sampleRender(raster, stage: .raster, end: false)
+        depthMapping = frame.rasterDepth
         frame.draw(on: raster)
         timings?.sampleRender(raster, stage: .raster, end: true)
         raster.endEncoding()

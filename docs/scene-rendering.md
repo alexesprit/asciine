@@ -33,7 +33,21 @@ The standalone window's Playback section applies a session-only renderer overrid
 
 The standalone window manages sidebar visibility and refresh through its sections. The saver view keeps diagnostic overrides for the session and forwards the existing Objective-C payloads to the scene diagnostics code. Scene-owned code validates and applies changes and supplies defaults and summaries. Aquarium requests tracer replacement when exposure, scattering, or water optics change. The renderer performs the replacement and manages the history and GPU resources.
 
+**Fly Camera** starts at the selected scene's current view in the ordinary independent standalone preview. Enable it, then click the viewport to capture the mouse. Mouse look changes yaw and pitch; WASD moves relative to the view, Q/E moves down/up in world space, and Shift moves faster. Movement continues while simulation playback is paused. Esc or focus loss releases input and keeps the framing. Click the viewport to capture again. **Reset Camera** restores the scene's authored camera behavior, including Aquarium's current scripted drift.
+
+The editor pose is session-only. It survives same-scene restarts, resizes and renderer switches; selecting another scene clears it. **Copy Camera Pose** copies a paste-ready instruction naming the scene and its final absolute world-space position, forward and up vectors, with round-trip Float precision. It does not change authored defaults or saved settings. Lens editing and shared display layout camera editing are not supported.
+
+The standalone host owns capture and input. `DevelopmentSceneDiagnostics` owns the common fly controller and export format. Scenes opt into `DevelopmentCameraScene` and apply the pose to their authored lens. The same rasterization path handles authored, animated and fly-camera views. The tracer uses its existing camera reprojection and cut handling.
+
 **Trace Samples** selects 1, 2, 4, 8 or 16 fresh samples per cell without changing saved preferences. It applies only to path tracing; rasterization reports the request as inactive. The sidebar and trace HUD show effective spp and temporal mode. Requested bounded history resolves explicitly to off at 8/16 spp, with the reason displayed. Returning to 1/2/4 restores bounded history. A changed effective configuration waits for pending GPU work and recreates only the tracer/history, preserving the scene and camera. Re-selecting the same configuration preserves history. **Reset Playback** restores the four-spp preset.
+
+## Raster geometry
+
+Scenes supply an effective camera and raster range. Aquarium and Spheres use forward depth `[0.05, 64)`. Ocean Drive uses a near plane at 0.05 with an open far range. Shared rendering owns camera-space projection, plane intersections and depth encoding. Ocean Drive retains its indexed geometry preparation, cached static projection and independent relighting.
+
+The CPU interpolates negative reciprocal depth for perspective views and linear forward depth for orthographic views. Smaller encoded values win depth tests. Metal triangle surfaces use homogeneous clipping and reversed floating-point depth. Aquarium and Spheres let the rasterizer write surface depth. Ocean Drive writes the interpolated attachment value from its fragment shader because that improved its measured total throughput. The near plane maps to the larger depth value, and zero is the clear value. An infinite perspective far plane uses `near / z`. Debug capture, parity checks and resolve stages that need world distance decode depth with the projection used to render the frame.
+
+Depth interpolation is independent of material interpolation. Aquarium and Spheres preserve screen-affine surface attributes, including at generated clip vertices. Ocean Drive uses perspective-correct smooth attributes. Detail segment endpoints carry world-edge attributes through clipping. Aquarium's details select their own ASCII-cell samples and emit explicit depth in the surface attachment's units. Their bias applies to view depth after geometric clipping. Aquarium reserves part of the attachment range for biased samples closer than the geometric near plane. Edge detection still compares nearby depths in view units.
 
 ## Select and capture a scene
 

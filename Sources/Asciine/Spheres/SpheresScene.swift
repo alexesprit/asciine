@@ -6,7 +6,10 @@ class SpheresScene {
     static let groundColor = rgb(104, 111, 126)
     static let light = norm(V3(-0.55, 0.8, 0.45))
     let cols, rows: Int
-    let cam: Camera
+    private let authoredCamera: Camera
+    static let rasterRange = RasterRange(far: 64)
+    var developmentCameraPose: CameraPose?
+    var cam: Camera { developmentCameraPose?.applying(to: authoredCamera) ?? authoredCamera }
     private let world: SpheresWorld?
     var time: Float { world.map { Float($0.tick) / 60 } ?? 0 }
 
@@ -16,7 +19,7 @@ class SpheresScene {
         self.rows = rows
         let position = V3(0, 2.5, 6.5)
         let forward = norm(V3(0, 0.8, 0) - position)
-        cam = Camera(
+        authoredCamera = Camera(
             pos: position, right: V3(1, 0, 0), up: simd_cross(V3(1, 0, 0), forward), fwd: forward,
             focal: projection?.z ?? min(Float(rows) * 1.45, Float(cols) / cellAspect), aspect: cellAspect,
             cx: projection?.x ?? (Float(cols) * 0.5), cy: projection?.y ?? (Float(rows) * 0.5),
@@ -30,7 +33,7 @@ class SpheresScene {
     }
 }
 
-final class SpheresIndependentScene: SpheresScene, IndependentScene {
+final class SpheresIndependentScene: SpheresScene, DevelopmentCameraScene, IndependentScene {
     private var localTime: Float = 0
     override var time: Float { localTime }
     func advanceLive(elapsed: Double, playbackRate: Double) { advance(Float(elapsed * playbackRate)) }

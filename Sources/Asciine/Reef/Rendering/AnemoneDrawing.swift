@@ -2,9 +2,9 @@ import Foundation
 import simd
 
 extension Anemone {
-    func draw(_ buf: CellBuffer, _ cam: Camera, light: V3, rockTint: V3) {
+    func draw(_ buf: CameraRaster, _ cam: Camera, light: V3, rockTint: V3) {
         let vertices = base.vertices.map { vertex in
-            let projected = cam.project(vertex.position)
+            let projected = buf.project(vertex.position)
             return Vtx(
                 s: projected,
                 lum: AnemoneBase.light(normal: vertex.normal, direction: light, depth: projected.z),
@@ -18,7 +18,7 @@ extension Anemone {
             }
         }
         let rocks = crevice.map { vertex in
-            let projected = cam.project(vertex.position)
+            let projected = buf.project(vertex.position)
             return Vtx(
                 s: projected, lum: AnemoneCrevice.light(normal: vertex.normal, direction: light, depth: projected.z),
                 p: rockTint)
@@ -41,7 +41,7 @@ extension Anemone {
         for a in 0..<arms.count {
             let arm = arms[a]
             let id = UInt16(100 + a)
-            for k in 0..<n { sc[k] = cam.project(arm.pos[k]) }
+            for k in 0..<n { sc[k] = buf.project(arm.pos[k]) }
 
             var tipDir = V3(0, 1, 0)
             var tipAxis = V3(0, 0, 0)
@@ -71,7 +71,7 @@ extension Anemone {
                     let nrm = (radial - T * slope) * normalScale
                     let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, light))
                     ring[k * K + j] = Vtx(
-                        s: cam.project(arm.pos[k] + radial * r),
+                        s: buf.project(arm.pos[k] + radial * r),
                         lum: min(along * shade * f, 1),
                         p: axis)
                 }
@@ -84,7 +84,7 @@ extension Anemone {
                         let nrm = radial * 0.72 + T * 0.694
                         let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, light))
                         ring[n * K + j] = Vtx(
-                            s: cam.project(arm.pos[k] + T * (r * 0.7) + radial * (r * 0.72)),
+                            s: buf.project(arm.pos[k] + T * (r * 0.7) + radial * (r * 0.72)),
                             lum: min(along * shade * f, 1),
                             p: axis)
                     }
@@ -92,7 +92,7 @@ extension Anemone {
             }
 
             let tip = arm.pos[n - 1] + tipDir * (arm.profile[n - 1].x * Anemone.tipLength)
-            let apex = cam.project(tip)
+            let apex = buf.project(tip)
             let apexIndex = (n + 1) * K
             ring[apexIndex] = Vtx(s: apex, lum: min(tipLight * armFog(apex.z), 1), p: tipAxis)
             buf.measureSubmission {

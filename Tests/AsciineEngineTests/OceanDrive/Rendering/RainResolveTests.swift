@@ -123,7 +123,8 @@ struct RainResolveTests {
             for i in splashes() {
                 try #require(buf.mat[i] == OceanDriveGeometry.Finish.paving.rawValue)
                 let beam = road.reflectedLight(
-                    x: i % buf.cols, y: i / buf.cols, depth: buf.depth[i], albedo: V3(repeating: 1), lamps: headlights)
+                    x: i % buf.cols, y: i / buf.cols, depth: buf.linearDepth(at: i), albedo: V3(repeating: 1),
+                    lamps: headlights)
                 try #require(beam.max() > 0.035)
                 wetSplashes += 1
             }

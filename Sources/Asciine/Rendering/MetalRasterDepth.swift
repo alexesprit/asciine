@@ -1,0 +1,32 @@
+import Metal
+import simd
+
+/// The GPU attachment stores reversed depth. Capture tools decode the same frame's mapping.
+struct MetalRasterDepth {
+    let range: RasterRange
+    var orthographic = false
+    var surfaceMaximum: Float = 1
+
+    var shaderParameters: SIMD4<Float> {
+        SIMD4(range.near, range.far.isFinite ? range.far : 0, surfaceMaximum, orthographic ? 1 : 0)
+    }
+
+    func linearDepth(_ attachment: Float) -> Float {
+        let n = range.near, f = range.far
+        // Metal can round a surface at the near plane one attachment ULP upward.
+        if attachment > surfaceMaximum.nextUp {
+            return n * ((1 - attachment) / (1 - surfaceMaximum))
+        }
+        if attachment >= surfaceMaximum { return n }
+        let z = attachment / surfaceMaximum
+        if orthographic { return f - z * (f - n) }
+        return f.isFinite ? n * f / (n + z * (f - n)) : n / z
+    }
+
+    func setViewport(on encoder: MTLRenderCommandEncoder, width: Int, height: Int, surface: Bool) {
+        encoder.setViewport(
+            MTLViewport(
+                originX: 0, originY: 0, width: Double(width), height: Double(height),
+                znear: 0, zfar: surface ? Double(surfaceMaximum) : 1))
+    }
+}

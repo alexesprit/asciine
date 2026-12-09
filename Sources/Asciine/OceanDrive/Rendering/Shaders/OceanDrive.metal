@@ -1,5 +1,5 @@
 #include "ASCIISky.h"
-#include "CameraConstants.h"
+#include "RasterDepth.h"
 #include "OceanDriveConstants.h"
 
 #include "OceanDrivePalm.h"
@@ -33,12 +33,19 @@ static inline float4 shadeRasterSurface(float3 normal, bool twoSided, float3 pig
 struct StreetVertex { float3 position, normal; float4 attributes; uint tag; int part; ushort twoSided, headlight; float paintOrRoom; };
 struct VehiclePose { float3 origin; float3x3 rotation; };
 struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
-vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
+struct StreetVaryings {
+    float4 position [[position]];
+    float4 attributes [[center_perspective]];
+    uint tag [[flat]];
+};
+
+vertex StreetVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float4x4 &matrix [[buffer(0)]],
                                         device const StreetVertex *vertices [[buffer(1)]], constant float4 &wind [[buffer(2)]],
                                         constant PalmPart *parts [[buffer(4)]],
                                         constant CarDraw &car [[buffer(5)]],
                                         constant OceanDriveRasterLighting &lighting [[buffer(6)]],
-                                        const device uint *windowState [[buffer(9)]]) {
+                                        const device uint *windowState [[buffer(9)]],
+                                        constant float4 &depth [[buffer(10)]]) {
     StreetVertex v = vertices[i];
     float3 n = v.normal;
     if (v.part >= 0) n = posePalm(v.position, n, parts[v.part], wind);
@@ -79,14 +86,19 @@ vertex SurfaceVaryings oceanDrive_v2_vertex(uint i [[vertex_id]], constant float
     } else {
         v.attributes = shadeRasterSurface(n, v.twoSided != 0, v.attributes.rgb, lighting);
     }
-    float4 p = matrix * float4(v.position, 1);
-    // Hardware clips near crossings and interpolates reciprocal W.
-    return {float4(p.xy, p.w - ASCIINE_NEAR_DISTANCE, p.w), v.attributes, v.tag};
+    return {rasterClipPosition(matrix * float4(v.position, 1.0f), depth), v.attributes, v.tag};
 }
 
-struct StreetSample { float4 attributes [[color(0)]]; uint tag [[color(1)]]; float depth [[depth(any)]]; };
-fragment StreetSample oceanDrive_v2_fragment(SurfaceVaryings v [[stage_in]]) {
-    return {v.attributes, v.tag, 1.0f / (64.0f * v.position.w)};
+struct StreetSample {
+    float4 attributes [[color(0)]];
+    uint tag [[color(1)]];
+    float depth [[depth(any)]];
+};
+
+fragment StreetSample oceanDrive_v2_fragment(StreetVaryings v [[stage_in]]) {
+    // Commit the interpolated attachment value explicitly. Direct hardware writes
+    // increased resolve time in matched street renders with the same depth mapping.
+    return {v.attributes, v.tag, v.position.z};
 }
 
 struct WetFootprint { float4 ellipse; float4 color; };
@@ -110,13 +122,14 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              constant uint2 &splash [[buffer(8)]],
                              constant SkyField &sky [[buffer(9)]],
                              constant OceanDriveRasterAtmosphere &atmo [[buffer(10)]],
+                             constant float4 &depthParameters [[buffer(11)]],
                              depth2d<float, access::read> depth [[texture(4)]],
                              uint2 p [[thread_position_in_grid]]) {
     if (any(p >= uint2(cells.get_width(), cells.get_height()))) return;
     float4 a = attrs.read(p);
     uint finish = tags.read(p).x & 255u;
     bool emissive = finish == OCEAN_WINDOW || finish == OCEAN_NEON;
-    float forwardDepth = finish ? 64.0f * depth.read(p) : 0.0f;
+    float forwardDepth = finish ? rasterLinearDepth(depth.read(p), depthParameters) : 0.0f;
     float3 worldRay = road.firstRay + float(p.x) * road.stepX + float(p.y) * road.stepY;
     float3 worldPoint = road.eyeAndExposure.xyz + forwardDepth * worldRay;
     float light = a.w;

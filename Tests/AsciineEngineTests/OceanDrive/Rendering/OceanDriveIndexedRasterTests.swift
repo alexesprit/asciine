@@ -39,6 +39,35 @@ struct OceanDriveIndexedRasterTests {
         #expect(grid.oid[second] == 5 && grid.mat[second] == OceanDriveGeometry.Finish.paint.rawValue)
     }
 
+    @Test func cachedStreetRelightsAndReprojectsLikeAFreshAdapter() {
+        let scene = OceanDriveScene(cols: 96, rows: 54, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(0))
+        let cached = scene.makeCPU()
+        _ = cached.render(measure: false, profile: nil)
+        let original = cached.output.buf.oid
+        let originalLight = cached.output.buf.lum
+        let originalCamera = scene.cam
+
+        scene.clock = .fixed(12 * 3600)
+        _ = cached.render(measure: false, profile: nil)
+        #expect(cached.output.buf.oid == original)
+        #expect(cached.output.buf.lum != originalLight)
+
+        var pose = CameraPose(originalCamera)
+        pose.position += originalCamera.right * 2
+        scene.developmentCameraPose = pose
+        _ = cached.render(measure: false, profile: nil)
+        #expect(cached.output.buf.oid != original)
+        let fresh = scene.makeCPU()
+        _ = fresh.render(measure: false, profile: nil)
+        #expect(cached.output.buf.oid == fresh.output.buf.oid)
+        #expect(cached.output.buf.depth == fresh.output.buf.depth)
+
+        scene.developmentCameraPose = nil
+        _ = cached.render(measure: false, profile: nil)
+        #expect(scene.cam == originalCamera)
+        #expect(cached.output.buf.oid == original)
+    }
+
     @Test func vehicleBeamsBrightenDryRoadCellsAtNight() {
         let traffic = OceanDriveTraffic(
             seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 30 * OceanDriveTraffic.hz)
@@ -82,6 +111,6 @@ struct OceanDriveIndexedRasterTests {
         let grid = raster.output.buf
         #expect(grid.oid[2 * 8 + 3] == 0)
         #expect(grid.oid[5 * 8 + 3] == car.owner)
-        #expect(abs(grid.depth[5 * 8 + 3] - 0.08) < 0.000001)
+        #expect(abs(grid.linearDepth(at: 5 * 8 + 3) - 0.08) < 0.000001)
     }
 }

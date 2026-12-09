@@ -16,9 +16,12 @@ final class CPUGrid {
 
     private let emission: ((UInt8, V3) -> Float)?
 
-    init(cols: Int, rows: Int, emission: ((UInt8, V3) -> Float)? = nil) {
+    init(
+        cols: Int, rows: Int, depth: RasterDepth = .linear, range: RasterRange = RasterRange(),
+        emission: ((UInt8, V3) -> Float)? = nil
+    ) {
         self.emission = emission
-        buf = CellBuffer(cols: cols, rows: rows)
+        buf = CellBuffer(cols: cols, rows: rows, depth: depth, range: range)
         cells = [UInt8](repeating: 0, count: cols * rows * 4)
         glow = [UInt8](repeating: 0, count: cols * rows * 4)
         glowA = [V3](repeating: .zero, count: cols * rows)

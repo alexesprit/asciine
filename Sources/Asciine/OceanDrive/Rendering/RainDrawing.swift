@@ -38,7 +38,7 @@ extension OceanDriveScene {
                     let age = splashAge(x: x, y: y, chance: splashChance)
                     if age < 5 {
                         let beam = road.reflectedLight(
-                            x: x, y: y, depth: buf.depth[i], albedo: V3(repeating: 1), lamps: headlights)
+                            x: x, y: y, depth: buf.linearDepth(at: i), albedo: V3(repeating: 1), lamps: headlights)
                         if beam.max() > 0.035 {
                             buf.color[i] += beam * (1.55 - Float(age) * 0.23)
                             buf.glyph[i] = (age < 2 ? ch(":") : ch("'")) | explicitGlyphBit

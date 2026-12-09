@@ -80,23 +80,6 @@ func vnoise(_ x: Float, _ y: Float) -> Float {
 /// y in rows (down), z is the distance along the view axis.
 struct Camera: Equatable {
     static let nearDistance: Float = 0.05
-    // Clip in world space before Camera.project clamps forward distance.
-    func clippedToNearPlane(_ points: [V3]) -> [V3] {
-        var result: [V3] = []
-        guard var previous = points.last else { return [] }
-        var previousDepth = simd_dot(previous - pos, fwd)
-        for point in points {
-            let depth = simd_dot(point - pos, fwd)
-            if (depth >= Self.nearDistance) != (previousDepth >= Self.nearDistance) {
-                result.append(lerp(previous, point, (Self.nearDistance - previousDepth) / (depth - previousDepth)))
-            }
-            if depth >= Self.nearDistance { result.append(point) }
-            previous = point
-            previousDepth = depth
-        }
-        return result
-    }
-
     var pos = V3(0, 0.45, 5.6)
     var right = V3(1, 0, 0)
     var up = V3(0, 1, 0)
@@ -108,11 +91,26 @@ struct Camera: Equatable {
 
     var orthographic = false
 
-    @inline(__always) func project(_ p: V3) -> V3 {
-        let d = p - pos
-        let z = max(simd_dot(d, fwd), Self.nearDistance)
-        let k = orthographic ? focal : focal / z
-        return V3(cx + simd_dot(d, right) * k * aspect, cy - simd_dot(d, up) * k, z)
+    @inline(__always) func viewPosition(_ point: V3) -> V3 {
+        let delta = point - pos
+        return V3(simd_dot(delta, right), simd_dot(delta, up), simd_dot(delta, fwd))
+    }
+
+    /// XY uses a safe denominator. Z always retains the unbiased geometry for clipping.
+    @inline(__always) func projectView(_ view: V3, near: Float = Camera.nearDistance) -> V3 {
+        let scale = orthographic ? focal : focal / max(view.z, near)
+        return V3(cx + view.x * scale * aspect, cy - view.y * scale, view.z)
+    }
+
+    @inline(__always) func project(_ point: V3) -> V3 {
+        var screen = projectView(viewPosition(point))
+        screen.z = max(screen.z, Self.nearDistance)
+        return screen
+    }
+
+    @inline(__always) func viewFromProjected(_ screen: V3, near: Float) -> V3 {
+        let w = orthographic ? 1 : max(screen.z, near)
+        return V3((screen.x - cx) * w / (focal * aspect), (cy - screen.y) * w / focal, screen.z)
     }
 }
 

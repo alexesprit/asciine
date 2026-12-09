@@ -114,7 +114,7 @@ func compareFPS(before: URL, after: URL, output: URL, warmup: Int = 5, duration:
     let report = """
         # Unlimited FPS comparison
 
-        Display \(Int(view["display"])), \(Int(view["width"])) × \(Int(view["height"])) pixels, \(Int(view["cols"])) × \(Int(view["rows"])) cells, Denser, seed 7.
+        Display \(Int(view["display"])), \(Int(view["width"])) × \(Int(view["height"])) pixels, \(Int(view["cols"])) × \(Int(view["rows"])) cells, Denser, seed 7, fixed 12:00.
         Each trial used \(warmup) s of warmup and \(duration) s of measurement, with \(repetitions) trials per build and backend. Rates are layer updates/s.
 
         \(table.joined(separator: "\n"))

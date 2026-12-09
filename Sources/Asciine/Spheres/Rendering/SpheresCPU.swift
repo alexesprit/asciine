@@ -9,18 +9,22 @@ final class SpheresCPU: CPURasterAdapter {
 
     init(scene: SpheresScene) {
         self.scene = scene
-        output = CPUGrid(cols: scene.cols, rows: scene.rows)
+        output = CPUGrid(
+            cols: scene.cols, rows: scene.rows, depth: scene.cam.orthographic ? .linear : .reciprocal,
+            range: SpheresScene.rasterRange)
     }
 
     private func draw(_ mesh: SphereMesh, center: V3, radius: Float, color: V3, id: UInt16) {
+        let raster = CameraRaster(
+            buffer: output.buf, camera: scene.cam)
         for (i, vertex) in mesh.vertices.enumerated() {
             vertices[i] = Vtx(
-                s: scene.cam.project(center + vertex.position * radius),
+                s: raster.project(center + vertex.position * radius),
                 lum: 0.18 + 0.82 * max(0, simd_dot(vertex.normal, SpheresScene.light)), p: color)
         }
         let indices = mesh.indices
         for i in stride(from: 0, to: indices.count, by: 3) {
-            output.buf.tri(
+            raster.tri(
                 vertices[Int(indices[i])], vertices[Int(indices[i + 1])], vertices[Int(indices[i + 2])], mat: 2, oid: id
             )
         }

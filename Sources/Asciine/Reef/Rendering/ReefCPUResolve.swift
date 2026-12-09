@@ -2,13 +2,17 @@ import simd
 
 extension ReefCPU {
     /// Shafts of light and dotted sand show through uncovered cells.
-    @inline(__always) private func background(_ c: Int, _ r: Int) -> (UInt8, V3) {
-        let dr = Float(r) + 0.5 - cam.cy
-        if dr > 0.6 && c & 1 == 0 {
-            let zd = cam.focal * cam.pos.y / dr
+    @inline(__always) private func background(_ c: Int, _ r: Int, camera: Camera) -> (UInt8, V3) {
+        let dr = Float(r) + 0.5 - camera.cy
+        let ray =
+            camera.fwd + camera.right * ((Float(c) + 0.5 - camera.cx) / (camera.focal * camera.aspect))
+            - camera.up * (dr / camera.focal)
+        let distance = -camera.pos.y / ray.y
+        if ray.y < -0.000001 && distance >= Camera.nearDistance && c & 1 == 0 {
+            let zd = distance
             if zd < 24 {
-                let wx = cam.pos.x + (Float(c) + 0.5 - cam.cx) / (cam.focal * cam.aspect) * zd
-                let wz = cam.pos.z - zd
+                let wx = camera.pos.x + ray.x * zd
+                let wz = camera.pos.z + ray.z * zd
                 var b = 0.2 + 0.8 * vnoise(wx * 1.25 + world.time * 0.07, wz * 1.25 - world.time * 0.05)
                 b *= smooth(24, 8, zd)
                 // it is dark under the anemone
@@ -26,7 +30,7 @@ extension ReefCPU {
         if lane % 3 == 0 {
             let band = vnoise(Float(lane) * 0.042 + world.time * 0.025, 3.7)
             var inten = max(0, band - 0.56) / 0.44
-            inten *= smooth(cam.cy + 8, cam.cy - 14, Float(r))
+            inten *= smooth(camera.cy + 8, camera.cy - 14, Float(r))
             if inten > 0.04 {
                 let shift = Int(world.time * 1.3)
                 if hash01(lane, (r - shift) >> 2) < 0.5 {
@@ -39,6 +43,7 @@ extension ReefCPU {
 
     func resolve() -> Int {
         let rows = buf.rows, cols = buf.cols
+        let camera = cam
         var n = 0
         let armN = Float(Anemone.ramp.count)
         let bodyN = Float(Fish.ramp.count)
@@ -47,7 +52,7 @@ extension ReefCPU {
                 let i = r * cols + c
                 switch buf.mat[i] {
                 case Mat.empty:
-                    let (g, col) = background(c, r)
+                    let (g, col) = background(c, r, camera: camera)
                     buf.glyph[i] = g
                     buf.color[i] = col
 
@@ -84,7 +89,7 @@ extension ReefCPU {
                         buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
                         buf.color[i] = base * (0.3 + 0.6 * l)
                     } else {
-                        let k = min(Int(pow(l, 0.85) * bodyN), Fish.ramp.count - 1)
+                        let k = min(Int(pow(clamp01(l), 0.85) * bodyN), Fish.ramp.count - 1)
                         buf.glyph[i] = Fish.ramp[k]
                         buf.color[i] = base * (0.36 + 0.7 * l)
                     }
@@ -92,7 +97,7 @@ extension ReefCPU {
                 case Mat.crevice:
                     n += 1
                     let light = buf.lum[i]
-                    let k = min(Int(light * armN), Anemone.ramp.count - 1)
+                    let k = min(Int(clamp01(light) * armN), Anemone.ramp.count - 1)
                     buf.glyph[i] = Anemone.ramp[k]
                     buf.color[i] = buf.par[i] * (0.18 + 0.43 * light)
 
@@ -118,7 +123,7 @@ extension ReefCPU {
                         buf.color[i] = .zero
                     } else {
                         n += 1
-                        let k = min(Int(pow(l, 0.8) * armN), Anemone.ramp.count - 1)
+                        let k = min(Int(pow(clamp01(l), 0.8) * armN), Anemone.ramp.count - 1)
                         buf.glyph[i] = Anemone.ramp[k]
                         buf.color[i] =
                             lerp(world.palette.anemone, world.palette.anemoneTip, smooth(0.1, 0.65, l))
@@ -143,7 +148,8 @@ private extension CellBuffer {
     @inline(__always) func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
         let i = r * cols + c
         let id = oid[i]
-        let z = depth[i]
+        let closer = linearDepth(at: i) - 0.02
+        let cutoff = closer > 0 ? depthEncoding.encode(closer) : -.infinity
 
         @inline(__always) func inside(_ dc: Int, _ dr: Int) -> Float {
             let cc = c + dc, rr = r + dr
@@ -151,7 +157,7 @@ private extension CellBuffer {
             let j = rr * cols + cc
             if oid[j] == id && mat[j] == mat[i] { return 1 }
             // something nearer covers that cell: the rim there is not ours
-            if mat[j] != Mat.empty && depth[j] < z - 0.02 { return 1 }
+            if mat[j] != Mat.empty && depth[j] < cutoff { return 1 }
             return 0
         }
 

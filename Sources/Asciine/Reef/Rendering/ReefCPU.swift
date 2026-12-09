@@ -13,7 +13,7 @@ final class ReefCPU: CPURasterAdapter {
     let output: CPUGrid
     init(scene: ReefScene) {
         self.scene = scene
-        output = CPUGrid(cols: scene.cols, rows: scene.rows)
+        output = CPUGrid(cols: scene.cols, rows: scene.rows, depth: .reciprocal, range: ReefScene.rasterRange)
     }
 
     @discardableResult
@@ -23,7 +23,8 @@ final class ReefCPU: CPURasterAdapter {
         let rasterBeforeDraw = profile?.softwareRaster ?? 0
         let geometryStart = measure ? CACurrentMediaTime() : 0
         let geometryCPUStart = profile != nil ? threadCPUTime() : 0
-        drawGeometry(to: buf)
+        drawGeometry(
+            to: CameraRaster(buffer: buf, camera: cam))
         let geometryCPUEnd = profile != nil ? threadCPUTime() : 0
         let resolveStart = measure ? CACurrentMediaTime() : 0
         buf.submissionProfile = nil
@@ -39,13 +40,13 @@ final class ReefCPU: CPURasterAdapter {
 
     var hudCounter: HUDCounter<UInt32>? { (ReefScene.countLabel, UInt32(charCount)) }
 
-    private func drawGeometry(to buf: CellBuffer) {
+    private func drawGeometry(to buf: CameraRaster) {
         world.anemone.draw(buf, cam, light: scene.environment.sideDirection, rockTint: world.palette.crevice)
         world.fish.draw(buf, cam, time: world.time, light: scene.environment.direction)
         drawCorals(buf)
         drawParticles(buf)
         ReefClamShape.draw(world.clam) { a, b, color in
-            let start = cam.project(a), end = cam.project(b)
+            let start = buf.project(a), end = buf.project(b)
             buf.measureSubmission { buf.line(start, end, color) }
         }
     }
@@ -58,19 +59,19 @@ final class ReefCPU: CPURasterAdapter {
         return p + V3(0.05 * p.y * sin(world.time * 0.6 + ph + p.y * 2), 0, 0) + world.fish.vel * (near * 0.5 * p.y)
     }
 
-    private func drawCorals(_ buf: CellBuffer) {
+    private func drawCorals(_ buf: CameraRaster) {
         for c in world.corals {
             for s in c.segs {
-                let a = cam.project(swayed(s.a, c.ph))
+                let a = buf.project(swayed(s.a, c.ph))
                 let end = swayed(s.b, c.ph)
-                let b = cam.project(end)
+                let b = buf.project(end)
                 let lit = (0.35 + 0.9 * s.b.y) * fog(b.z)
                 let color = c.tint * min(lit, 0.85)
                 buf.measureSubmission { buf.line(a, b, color) }
             }
             for (i, t) in c.tips.enumerated() {
                 let tip = swayed(t, c.ph) + V3(0, 0.02, 0)
-                let p = cam.project(tip)
+                let p = buf.project(tip)
                 let lit = min((0.5 + 0.9 * t.y) * fog(p.z), 1)
                 let glyph = i % 3 == 0 ? ch("o") : ch("*")
                 let color = c.tint * lit
@@ -79,10 +80,10 @@ final class ReefCPU: CPURasterAdapter {
         }
     }
 
-    private func drawParticles(_ buf: CellBuffer) {
+    private func drawParticles(_ buf: CameraRaster) {
         let blue = rgb(104, 160, 250)
         for s in world.snow {
-            let p = cam.project(s.p)
+            let p = buf.project(s.p)
             let z = p.z
             if z < 0.6 { continue }
             let w = 0.5 + 0.5 * sin(world.time * s.sp + s.ph)
@@ -93,7 +94,7 @@ final class ReefCPU: CPURasterAdapter {
         }
         let pale = rgb(170, 214, 255)
         for b in world.bubbles where b.delay <= 0 {
-            let p = cam.project(b.p)
+            let p = buf.project(b.p)
             let z = p.z
             if z < 0.6 { continue }
             let g: UInt8 = b.size < 0.4 ? ch(".") : (b.size < 0.75 ? ch("o") : ch("O"))

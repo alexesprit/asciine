@@ -19,7 +19,7 @@ func runFPSTrial(view: ScreenSaverView, window: NSWindow, backend: String, warmu
     ]
     let settings: [String: Any] = [
         "backend": backend, "cellScale": 0.5, "denser": true, "hud": true, "showPerformance": false, "frameLimit": 0,
-        "benchmarkReefs": [binding],
+        "benchmarkReefs": [binding], "timeOfDay": "12:00",
     ]
     let directory = support.appendingPathComponent("io.github.alexesprit.asciine")
     try files.createDirectory(at: directory, withIntermediateDirectories: true)

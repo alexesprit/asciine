@@ -201,9 +201,9 @@ func compareBackends(device: MTLDevice) throws {
                         }
                     }
                     if sameOwner, material != Mat.empty {
-                        let z = Float(bitPattern: word(7, cell * 4)) * 64
+                        let z = raster.mapping.linearDepth(Float(bitPattern: word(7, cell * 4)))
                         guard z.isFinite else { throw failure("Non-finite depth in a covered cell.") }
-                        let depthDelta = abs(z - cpu.depth[cell])
+                        let depthDelta = abs(z - cpu.linearDepth(at: cell))
                         maxDepthDelta = max(maxDepthDelta, depthDelta)
                         if depthDelta > 0.01 { depthOutliers += 1 }
                         if material != Mat.direct {

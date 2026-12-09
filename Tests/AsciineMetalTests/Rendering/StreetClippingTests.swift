@@ -23,10 +23,59 @@ extension MetalTests {
         #expect(tags[2 * 8 + 3] == 0)
         #expect(tags[5 * 8 + 3] == 0x123402)
         #expect(!tags.contains(0x234502))
-        let depth = Float(bitPattern: words(layers[1])[5 * 8 + 3])
-        // At row center 5.5, reciprocal distance is 40 - 30 * (5.5 / 6).
+        let attachment = Float(bitPattern: words(layers[1])[5 * 8 + 3])
+        // Keep the original oracle and tolerance in its view-depth-over-64 units.
+        let depth = MetalRasterDepth(range: OceanDriveScene.rasterRange).linearDepth(attachment) / 64
         let expected = Float(1 / (64 * (40 - 30 * (5.5 / 6))))
         #expect(depth.isFinite && abs(depth - expected) < 0.0000001, "depth \(depth), expected \(expected)")
+    }
+
+    @Test func clippedStreetInterpolatesSmoothLightAndReconstructsWorldPosition() throws {
+        let positions = [V3(0, 0.025, -0.025), V3(-0.1, -0.05, -0.1), V3(0.1, -0.05, -0.1)]
+        let normals = [V3(0, 1, 0), V3(0, -1, 0), V3(0, -1, 0)]
+        let mesh = OceanDriveIndexedMesh(
+            vertices: zip(positions, normals).map { .init(position: $0, normal: $1) },
+            triangles: [.init(indices: SIMD3(0, 1, 2), material: .init(finish: .paving, pigment: .one), owner: 4)])
+        let scene = indexedStreet(mesh, focalHeight: 0.5)
+        let cpu = scene.makeCPU()
+        _ = cpu.render(measure: false, profile: nil)
+        let cell = 5 * 8 + 3
+        let layers = try streetLayers(scene)
+        #expect(words(layers[0])[cell] == 0x402)
+        let gpuLight = Float(bitPattern: words(layers[2])[cell * 4 + 3])
+        let top = scene.environment.rasterLight(normal: normals[0], twoSided: false).intensity
+        let bottom = scene.environment.rasterLight(normal: normals[1], twoSided: false).intensity
+        // At (3.5,5.5), the perspective weights are 4/15, 5/12, 19/60.
+        let expected = (4 * top + 11 * bottom) / 15
+        #expect(abs(gpuLight - expected) < 0.00001)
+        #expect(abs(cpu.output.buf.lum[cell] - expected) < 0.00001)
+        let attachment = Float(bitPattern: words(layers[1])[cell])
+        let depth = MetalRasterDepth(range: OceanDriveScene.rasterRange).linearDepth(attachment)
+        let point = RasterRoadLighting(scene: scene, lightCount: 0).worldPointAndDistance(x: 3, y: 5, depth: depth)
+            .point
+        #expect(simd_length(point - V3(-0.01, -0.03, -0.08)) < 0.000001)
+    }
+
+    @Test(arguments: [Float(1), 64, 120, 256])
+    func streetResolvesCentimetreSeparationAtDistance(depth: Float) throws {
+        let near = depth - 0.014
+        let positions = [depth, near].flatMap { z in [V3(-z, z, -z), V3(z, z, -z), V3(-z, -z, -z)] }
+        let mesh = OceanDriveIndexedMesh(
+            vertices: positions.map { .init(position: $0, normal: V3(0, 0, 1)) },
+            triangles: [
+                .init(indices: SIMD3(0, 1, 2), material: .init(finish: .paving, pigment: .one), owner: 1),
+                .init(indices: SIMD3(3, 4, 5), material: .init(finish: .paint, pigment: .one), owner: 2),
+            ])
+        let scene = indexedStreet(mesh, focalHeight: 0.5)
+        let layers = try streetLayers(scene)
+        #expect(words(layers[0])[9] == 0x208)
+        let attachment = Float(bitPattern: words(layers[1])[9])
+        let reconstructed = MetalRasterDepth(range: OceanDriveScene.rasterRange).linearDepth(attachment)
+        #expect(abs(reconstructed - near) < 0.0001)
+        let cpu = scene.makeCPU()
+        _ = cpu.render(measure: false, profile: nil)
+        #expect(cpu.output.buf.oid[9] == 2)
+        #expect(abs(cpu.output.buf.linearDepth(at: 9) - near) < 0.0001)
     }
 
     @Test func streetRasterUsesReorderedSharedVerticesAndPerPrimitiveMaterials() throws {

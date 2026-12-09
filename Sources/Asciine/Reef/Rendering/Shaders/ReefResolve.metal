@@ -11,26 +11,27 @@ struct Neighborhood {
     constant ResolveUniforms &u;
     int2 p;
     uint tag;
-    float z;
 
-    float inside(int dx, int dy) const {
+    float inside(int dx, int dy, float cutoff) const {
         int2 other = p + int2(dx, dy);
         if (other.x < 0 || other.y < 0 || other.x >= int(u.width) || other.y >= int(u.height)) return 1.0f;
         uint neighbor = tags.read(uint2(other)).x;
         if ((neighbor & 0xffffffu) == (tag & 0xffffffu)) return 1.0f;
-        return neighbor != 0 && depth.read(uint2(other)) < z - 0.02f / rasterFar ? 1.0f : 0.0f;
+        return neighbor != 0 && depth.read(uint2(other)) > cutoff ? 1.0f : 0.0f;
     }
 
     Rim rim() const {
-        float l = inside(-1, 0), r = inside(1, 0), u = inside(0, -1), d = inside(0, 1);
+        float z = rasterLinearDepth(depth.read(uint2(p)), u.depth);
+        float cutoff = rasterBiasedDepth(max(0.0f, z - 0.02f), u.depth);
+        float l = inside(-1, 0, cutoff), r = inside(1, 0, cutoff), u = inside(0, -1, cutoff), d = inside(0, 1, cutoff);
         bool edge = l == 0.0f || r == 0.0f;
         if (!edge) {
             if (u == 0.0f && d == 0.0f) return {false, 0.0f, 0.0f};
-            if (u == 0.0f) edge = inside(0, 2) == 1.0f && inside(0, 3) == 1.0f;
-            if (d == 0.0f) edge = inside(0, -2) == 1.0f && inside(0, -3) == 1.0f;
+            if (u == 0.0f) edge = inside(0, 2, cutoff) == 1.0f && inside(0, 3, cutoff) == 1.0f;
+            if (d == 0.0f) edge = inside(0, -2, cutoff) == 1.0f && inside(0, -3, cutoff) == 1.0f;
         }
         if (!edge) return {false, 0.0f, 0.0f};
-        float ul = inside(-1, -1), ur = inside(1, -1), dl = inside(-1, 1), dr = inside(1, 1);
+        float ul = inside(-1, -1, cutoff), ur = inside(1, -1, cutoff), dl = inside(-1, 1, cutoff), dr = inside(1, 1, cutoff);
         return {true, (ur + 2.0f * r + dr) - (ul + 2.0f * l + dl),
                       (dl + 2.0f * d + dr) - (ul + 2.0f * u + ur)};
     }
@@ -60,11 +61,14 @@ Cell waterBands(int2 p, float horizon, float time, float3 light) {
 Cell background(int2 p, constant ResolveUniforms &u) {
     float time = u.grid.w;
     float dr = float(p.y) + 0.5f - u.grid.y;
-    if (dr > 0.6f && (p.x & 1) == 0) {
-        float zd = u.camera.w * u.camera.y / dr;
+    float3 ray = u.forward.xyz + u.right.xyz * ((float(p.x) + 0.5f - u.grid.x) / (u.camera.w * u.grid.z))
+        - u.up.xyz * (dr / u.camera.w);
+    float distance = -u.camera.y / ray.y;
+    if (ray.y < -0.000001f && distance >= u.depth.x && (p.x & 1) == 0) {
+        float zd = distance;
         if (zd < 24.0f) {
-            float wx = u.camera.x + (float(p.x) + 0.5f - u.grid.x) / (u.camera.w * u.grid.z) * zd;
-            float wz = u.camera.z - zd;
+            float wx = u.camera.x + ray.x * zd;
+            float wz = u.camera.z + ray.z * zd;
             float b = 0.2f + 0.8f * noise(wx * 1.25f + time * 0.07f, wz * 1.25f - time * 0.05f);
             b *= reefSmooth(24.0f, 8.0f, zd);
             float ex = wx / (u.sand.w * 1.25f);
@@ -103,7 +107,7 @@ Cell body(float3 p, float l, Neighborhood neighbors) {
         Rim e = neighbors.rim();
         if (e.edge) return {rimGlyph(e, true), base * (0.3f + 0.6f * l)};
     }
-    return {uchar(bodyRamp[min(int(pow(l, 0.85f) * 11.0f), 10)]), base * (0.36f + 0.7f * l)};
+    return {uchar(bodyRamp[min(int(pow(saturate(l), 0.85f) * 11.0f), 10)]), base * (0.36f + 0.7f * l)};
 }
 
 Cell arm(float3 p, float l, Rim e, constant ResolveUniforms &u) {
@@ -113,7 +117,7 @@ Cell arm(float3 p, float l, Rim e, constant ResolveUniforms &u) {
         return {g, mix(u.anemone.rgb, u.anemoneTip.rgb, reefSmooth(0.15f, 0.7f, lb)) * (0.3f + 0.7f * lb)};
     }
     if (l < 0.09f) return {0, float3(0.0f)};
-    uchar g = uchar(armRamp[min(int(pow(l, 0.8f) * 7.0f), 6)]);
+    uchar g = uchar(armRamp[min(int(pow(saturate(l), 0.8f) * 7.0f), 6)]);
     return {g, mix(u.anemone.rgb, u.anemoneTip.rgb, reefSmooth(0.1f, 0.65f, l)) * (0.3f + 0.72f * l)};
 }
 
@@ -131,7 +135,7 @@ kernel void reef_resolve(
     if (p.x < u.width && p.y < u.height) {
         uint tag = tags.read(p).x, material = tag & 255u;
         float4 v = material == 0 ? float4(0.0f) : attributes.read(p);
-        Neighborhood neighbors = {depth, tags, u, int2(p), tag, depth.read(p)};
+        Neighborhood neighbors = {depth, tags, u, int2(p), tag};
         Cell cell = {0, float3(0.0f)};
         switch (material) {
             case 0: cell = background(int2(p), u); break;
@@ -139,7 +143,7 @@ kernel void reef_resolve(
             case 2: cell = body(v.xyz, v.w, neighbors); break;
             case 3: cell = arm(v.xyz, v.w, neighbors.rim(), u); break;
             case 4:
-                cell = {uchar(armRamp[min(int(v.w * 7.0f), 6)]), v.xyz * (0.18f + 0.43f * v.w)};
+                cell = {uchar(armRamp[min(int(saturate(v.w) * 7.0f), 6)]), v.xyz * (0.18f + 0.43f * v.w)};
                 break;
         }
         cell.color *= u.colorGain.rgb;

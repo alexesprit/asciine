@@ -57,9 +57,9 @@ final class SceneRenderer {
         return nil
     }
 
-    var rasterTextures: (attributes: MTLTexture, tags: MTLTexture, depth: MTLTexture)? {
-        guard backend == .gpu, let gpu else { return nil }
-        return (gpu.grid.attributes, gpu.grid.tags, gpu.grid.depth)
+    var rasterTextures: (attributes: MTLTexture, tags: MTLTexture, depth: MTLTexture, mapping: MetalRasterDepth)? {
+        guard backend == .gpu, let gpu, let mapping = gpu.grid.depthMapping else { return nil }
+        return (gpu.grid.attributes, gpu.grid.tags, gpu.grid.depth, mapping)
     }
 
     @discardableResult

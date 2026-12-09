@@ -93,6 +93,7 @@ struct RaytraceOptions {
     var glyphStyle = GlyphStyle.classic
     var outputTransform: TraceOutputTransform?
     var cameraZOffset: Float = 0
+    var cameraMotion: String?
     var time: Float = 7.25
     var frozen = false
     var progressive = false
@@ -178,6 +179,11 @@ struct RaytraceOptions {
                         throw offscreenFailure("Expected --output-transform legacy|bounded-peak.")
                     }
                     outputTransform = mode
+                case "--camera-motion":
+                    guard ["stationary", "translation", "rotation"].contains(value) else {
+                        throw offscreenFailure("Expected --camera-motion stationary|translation|rotation.")
+                    }
+                    cameraMotion = value
                 case "--camera-z-offset":
                     guard let offset = Float(value), (-3...8).contains(offset) else {
                         throw offscreenFailure("Expected --camera-z-offset in -3...8 scene units.")
@@ -430,6 +436,10 @@ struct RaytraceOptions {
                 }
             }
         }
+        if cameraMotion != nil && (!benchmark || !frozen || motionStress != nil || cameraZOffset != 0) {
+            throw offscreenFailure(
+                "--camera-motion requires --benchmark --freeze and excludes --motion-stress/--camera-z-offset.")
+        }
         cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
         guard !(window && benchmark), window || (frames == nil && windowFPS == 60),
             diagnostics == nil || (!window && !benchmark)
@@ -582,6 +592,7 @@ final class RaytraceExperiment {
     private let renderer: SceneRenderer
     let metrics: GridMetrics
     private(set) var cpuTiming: FrameTimings?
+    private let initialCamera: Camera
 
     init(
         options: RaytraceOptions, device: MTLDevice,
@@ -643,6 +654,7 @@ final class RaytraceExperiment {
             phase: options.moonPhase.map(Double.init),
             angle: options.moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
         scene.advance(options.time)
+        initialCamera = scene.cam
         if options.aquariumTraceOptions != nil && (options.scene != .aquarium || options.mode != .rt4) {
             throw offscreenFailure("--aquarium-inspection requires Aquarium RT4.")
         }
@@ -705,6 +717,22 @@ final class RaytraceExperiment {
         }
         var camera =
             options.motionStress?.camera(scene.cam, frame: frame, orbit: options.scene == .spheres) ?? scene.cam
+        if let motion = options.cameraMotion {
+            camera = initialCamera
+            // Frame-indexed poses reproduce identical coverage in historical and candidate builds.
+            let phase = Float(frame) / 60
+            if motion == "translation" { camera.pos += initialCamera.right * (0.15 * sin(phase)) }
+            if motion == "rotation" {
+                let angle = 0.1 * sin(phase)
+                camera.fwd = norm(initialCamera.fwd * cos(angle) + initialCamera.right * sin(angle))
+                camera.right = norm(simd_cross(camera.fwd, initialCamera.up))
+                camera.up = simd_cross(camera.right, camera.fwd)
+            }
+            guard let adjustable = scene as? DevelopmentCameraScene else {
+                preconditionFailure("Camera benchmark requires a standalone camera scene")
+            }
+            adjustable.developmentCameraPose = CameraPose(camera)
+        }
         camera.pos.z += options.cameraZOffset
         return camera
     }
@@ -737,14 +765,21 @@ final class RaytraceExperiment {
         let buffers: [[UInt8]]
         if let cpu = renderer.cpu?.output.buf {
             let tags = (0..<cpu.count).map { (UInt32(cpu.oid[$0]) << 8) | UInt32(cpu.mat[$0]) }
-            let depth = (0..<cpu.count).map { cpu.mat[$0] == 0 ? 0 : cpu.depth[$0] / 64 }
+            let depth = (0..<cpu.count).map { cpu.mat[$0] == 0 ? 0 : cpu.linearDepth(at: $0) / 64 }
             let attributes = (0..<cpu.count).map { SIMD4(cpu.par[$0], cpu.lum[$0]) }
             buffers = [
                 tags.withUnsafeBytes(Array.init), depth.withUnsafeBytes(Array.init),
                 attributes.withUnsafeBytes(Array.init),
             ]
         } else if let raster = renderer.rasterTextures, let queue = target.device.makeCommandQueue() {
-            buffers = try readOffscreen([raster.tags, raster.depth, raster.attributes], queue: queue)
+            let raw = try readOffscreen([raster.tags, raster.depth, raster.attributes], queue: queue)
+            // Keep the diagnostic file format normalized by 64 on both backends.
+            let depth: [Float] = raw[1].withUnsafeBytes { bytes in
+                bytes.bindMemory(to: Float.self).enumerated().map { i, z in
+                    raw[0][i * 4] == 0 ? 1 : raster.mapping.linearDepth(z) / 64
+                }
+            }
+            buffers = [raw[0], depth.withUnsafeBytes(Array.init), raw[2]]
         } else {
             throw offscreenFailure("Raster diagnostics unavailable.")
         }
@@ -807,6 +842,7 @@ func runRaytrace(_ arguments: [String]) throws {
               RT4 reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
               Lamp emission: [--street-lamp-emission lambertian|AIM_DEGREES,EXPONENT,TRANSVERSE_SHARPNESS]
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
+                [--freeze --camera-motion stationary|translation|rotation]
               RT4 temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
               Ocean Drive transitions: [--day-at FRAME] [--rain-at FRAME] [--sequence-step SECONDS]
               Ocean Drive RT4: [--production-lighting] [--night-sky-fill 0...1]
@@ -965,6 +1001,9 @@ private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) th
         "3 trials per pass, matched setup, prewarm ≥0.25 s, warm-up \(warmupFrames) frames, measure \(measuredFrames) frames"
     )
     print("One frame in flight, zero display presents, no diagnostic readbacks")
+    if let motion = options.cameraMotion {
+        print("fly_camera=\(motion) trajectory=frame-index/60 translation=0.15*sin(phase) rotation=0.1*sin(phase)")
+    }
     if let motion = options.motionStress {
         print("motion=\(motion.rawValue) first_frame=\(warmupFrames) last_frame=\(warmupFrames + measuredFrames - 1)")
     }
@@ -995,6 +1034,9 @@ private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) th
                 var wall = 0.0, prep = 0.0, gpu = 0.0, update = 0.0, cpu = 0.0
                 var stages: [String: Double] = [:]
                 var temporalTimedFrames = 0
+                var frameTimes: [Double] = []
+                let initialAllocation = device.currentAllocatedSize
+                var peakAllocation = initialAllocation
                 for frame in warmupFrames..<(warmupFrames + measuredFrames) {
                     try autoreleasepool {
                         let start = CACurrentMediaTime()
@@ -1006,7 +1048,12 @@ private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) th
                         try waitForRaytrace(command)
                         layer?.publish()
                         if options.benchmarkFrames != nil { cpu += threadCPUTime() - cpuStart }
-                        wall += CACurrentMediaTime() - start
+                        let elapsed = CACurrentMediaTime() - start
+                        wall += elapsed
+                        if options.cameraMotion != nil {
+                            frameTimes.append(elapsed)
+                            peakAllocation = max(peakAllocation, device.currentAllocatedSize)
+                        }
                         prep += encoded - start
                         gpu += command.gpuEndTime - command.gpuStartTime
                         update += experiment.raytracer?.updateCPU ?? 0
@@ -1032,6 +1079,15 @@ private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) th
                         String(profile), trial, measuredFrames, wall * 1000 / n, prep * 1000 / n, gpu * 1000 / n,
                         rate, n / wall,
                         update * 1000 / n, memory, stats))
+                if !frameTimes.isEmpty {
+                    let sorted = frameTimes.sorted()
+                    let p95 = sorted[min(Int(Double(sorted.count) * 0.95), sorted.count - 1)]
+                    print(
+                        String(
+                            format: "frame_tail profile=%@ trial=%d p95_ms=%.5f max_ms=%.5f allocation_growth_bytes=%d",
+                            String(profile), trial, p95 * 1000, (sorted.last ?? 0) * 1000,
+                            peakAllocation - initialAllocation))
+                }
                 if trial == 3 && profile && options.motionStress == nil && options.glyphStyle != .classic {
                     try measureGlyphSwitch(experiment, options: options, target: target)
                 }

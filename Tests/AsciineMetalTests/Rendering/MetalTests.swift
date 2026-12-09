@@ -26,7 +26,10 @@ struct MetalTests {
         _ = try ASCIIPresenter(device: device, pixelFormat: .bgra8Unorm)
         let scenes = [
             ("Spheres", ["sphere"], ["sphere_resolve"]),
-            ("Reef", ["reef_surface", "reef_detail"], ["reef_resolve", "reef_pose", "reef_geometry"]),
+            (
+                "Reef", ["reef_surface", "reef_detail"],
+                ["reef_resolve", "reef_pose", "reef_geometry"]
+            ),
             ("OceanDrive", ["oceanDrive_v2"], ["oceanDrive_resolve"]),
         ]
         for (scene, raster, compute) in scenes {
@@ -158,7 +161,7 @@ struct MetalTests {
             $0.loadUnaligned(fromByteOffset: 16 * interior, as: SIMD4<Float>.self)
         }
         #expect(tag == (211 << 8) | 2)
-        #expect(depth.isFinite && abs(depth - 4.0 / 64.0) < 0.000001)
+        #expect(depth.isFinite && abs(frame.rasterDepth.linearDepth(depth) / 64 - 4.0 / 64.0) < 0.000001)
         #expect(channels == SIMD4(0.25, 0.5, 0.75, 1))
         #expect(Array(layers[3][4 * interior..<4 * interior + 4]) == [63, 127, 191, 32])
         #expect(Array(layers[3][4 * outside..<4 * outside + 4]) == [0, 0, 0, 0])
@@ -266,6 +269,7 @@ private final class IndexedSphereFixture: RasterGridFrame {
     let pipeline: MTLRenderPipelineState
     let mesh: IndexedBuffers
     var visible = true
+    let rasterDepth = MetalRasterDepth(range: SpheresScene.rasterRange, orthographic: true)
 
     init(device: MTLDevice, library: MTLLibrary) throws {
         resolve = try library.computePipeline("sphere_resolve")
@@ -284,6 +288,8 @@ private final class IndexedSphereFixture: RasterGridFrame {
         var projection = gridProjection(camera, cols: 8, rows: 8)
         var light = V3(0, 1, 0)
         encoder.setRenderPipelineState(pipeline)
+        var depth = rasterDepth.shaderParameters
+        encoder.setVertexBytes(&depth, length: MemoryLayout.size(ofValue: depth), index: 4)
         encoder.setVertexBytes(&projection, length: MemoryLayout.size(ofValue: projection), index: 0)
         encoder.setVertexBuffer(mesh.vertices, offset: 0, index: 1)
         encoder.setVertexBytes(&light, length: MemoryLayout<V3>.stride, index: 3)
@@ -360,7 +366,7 @@ extension MetalTests {
             let cells = tags.indices.filter { tags[$0] & 0xffff == 258 }
             try #require(cells.count > 5)
             try #require(cells.contains { abs(Float($0 % scene.cols) - projected.x) < 2 })
-            let depths = words(layers[1]).map { Float(bitPattern: $0) * 64 }
+            let depths = words(layers[1]).map { raster.mapping.linearDepth(Float(bitPattern: $0)) }
             for i in cells {
                 try #require(depths[i].isFinite && abs(depths[i] - projected.z) < 1.3)
             }
@@ -377,6 +383,28 @@ extension MetalTests {
         let replay = try pose()
         #expect(replay.cells == final.cells && replay.depth == final.depth)
         #expect(scene.world.fish.pos == position && scene.world.fish.phase == phase && scene.cam == camera)
+    }
+
+    @Test func flyCameraClipsSpheresGroundAtTheEyeAndRestoresAuthoredView() throws {
+        let (renderer, target, queue) = try offscreen(width: 480, height: 320)
+        renderer.selectBackend(.gpu)
+        let scene = SpheresIndependentScene(
+            cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
+        func tags() throws -> [UInt32] {
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let raster = try #require(renderer.rasterTextures)
+            return words(try readOffscreen([raster.tags], queue: queue)[0])
+        }
+        let authored = try tags()
+        scene.developmentCameraPose = CameraPose(position: V3(-5, 1, 0), forward: V3(0, 0, -1), up: V3(0, 1, 0))
+        let crossing = try tags()
+        let ground = crossing.indices.filter { crossing[$0] >> 8 == 1 }
+        #expect(!ground.isEmpty)
+        #expect(ground.allSatisfy { Float($0 / scene.cols) + 0.5 >= scene.cam.cy })
+        scene.developmentCameraPose = CameraPose(position: V3(0, 1, 20), forward: V3(0, 0, 1), up: V3(0, 1, 0))
+        #expect(try tags().allSatisfy { $0 == 0 })
+        scene.developmentCameraPose = nil
+        #expect(try tags() == authored)
     }
 
     @Test func oceanPalmsBendWhileRigidAttachmentsStayFixedAndRainRespectsCoverage() throws {

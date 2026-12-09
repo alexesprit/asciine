@@ -205,8 +205,9 @@ private func snapshotLayers(
 ) throws -> [SnapshotStage: [UInt8]] {
     guard let grid = renderer.gridTextures else { throw snapshotError("Missing grid textures.") }
     var textures = [grid.cells, grid.glow, target]
+    let raster = renderer.rasterTextures
     if renderer.backend == .gpu {
-        guard let raster = renderer.rasterTextures else { throw snapshotError("Missing GPU raster textures.") }
+        guard let raster else { throw snapshotError("Missing GPU raster textures.") }
         textures += [raster.tags, raster.depth, raster.attributes]
     }
     let bytes = try readOffscreen(textures, queue: queue)
@@ -228,14 +229,14 @@ private func snapshotLayers(
         if let buf {
             owner.append(UInt8(truncatingIfNeeded: buf.oid[i]))
             owner.append(UInt8(truncatingIfNeeded: buf.oid[i] >> 8))
-            depth.append(covered ? buf.depth[i] : 0)
+            depth.append(covered ? buf.linearDepth(at: i) : 0)
             lighting.append(shaded ? buf.lum[i] : 0)
             let v = shaded ? buf.par[i] : covered ? buf.color[i] : .zero
             material += [v.x, v.y, v.z]
         } else {
             owner += bytes[3][offset + 1..<offset + 3]
-            // The GPU stores depth as eye depth / 64. Empty attributes and direct-cell light are undefined.
-            depth.append(covered ? gpuFloat(4, offset) * 64 : 0)
+            guard let raster else { throw snapshotError("Missing raster depth mapping.") }
+            depth.append(covered ? raster.mapping.linearDepth(gpuFloat(4, offset)) : 0)
             lighting.append(shaded ? gpuFloat(5, i * 16 + 12) : 0)
             for j in 0..<3 {
                 material.append(covered ? gpuFloat(5, i * 16 + j * 4) : 0)

@@ -43,6 +43,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
         self.playback = playback
         diagnosticSections = [
             playback,
+            DevelopmentCameraSection(saverView: saverView),
             CivilTimeDiagnosticsSection(
                 saverView: saverView, initial: initialDiagnostics.timeOfDay, sidebarWidth: Self.sidebarWidth),
             AquariumDiagnosticsSection(saverView: saverView, sidebarWidth: Self.sidebarWidth),

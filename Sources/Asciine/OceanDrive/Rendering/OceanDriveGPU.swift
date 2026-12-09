@@ -25,7 +25,6 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private var spotBuffer: MTLBuffer?
     private var windowBuffer: MTLBuffer?
     private var windowRevision: UInt64?
-    private let projection: simd_float4x4
     private let raster: MTLRenderPipelineState
     let resolve: MTLComputePipelineState
     private(set) var scenePreparationTime: CFTimeInterval = 0
@@ -116,7 +115,6 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         self.scene = scene
         self.parts = parts
         buffers = mesh
-        projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
         raster = try gridPipeline("oceanDrive_v2", device: device, library: library)
         resolve = try library.computePipeline("oceanDrive_resolve")
     }
@@ -158,9 +156,13 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         return self
     }
 
+    let rasterDepth = MetalRasterDepth(range: OceanDriveScene.rasterRange)
+
     func draw(on encoder: MTLRenderCommandEncoder) {
-        var matrix = projection
+        var matrix = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
         var lighting = OceanDriveRasterLighting(scene.environment)
+        var depth = rasterDepth.shaderParameters
+        encoder.setVertexBytes(&depth, length: MemoryLayout.size(ofValue: depth), index: 10)
         encoder.setVertexBytes(&lighting, length: MemoryLayout<OceanDriveRasterLighting>.stride, index: 6)
         encoder.setVertexBuffer(windowBuffer, offset: 0, index: 9)
         encoder.setRenderPipelineState(raster)
@@ -180,6 +182,8 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     }
 
     func bindResolve(_ encoder: MTLComputeCommandEncoder) {
+        var depth = rasterDepth.shaderParameters
+        encoder.setBytes(&depth, length: MemoryLayout.size(ofValue: depth), index: 11)
         var road = RasterRoadLighting(scene: scene, lightCount: spots.count, headlightCount: headlightCount)
         encoder.setBytes(&road, length: MemoryLayout<RasterRoadLighting>.stride, index: 5)
         if let spotBuffer {

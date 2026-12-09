@@ -15,6 +15,52 @@ private struct ClockDiagnosticOverrides {
 
 /// Session requests outlive the active scene. Scene adapters own their interpretation and application.
 struct DevelopmentSceneDiagnostics {
+    private(set) var flyCamera = FlyCamera()
+    private var cameraChoice: SceneChoice?
+
+    mutating func selectCameraScene(_ choice: SceneChoice) {
+        if cameraChoice != choice { flyCamera.reset() }
+        cameraChoice = choice
+    }
+
+    mutating func updateCamera(_ payload: NSDictionary?, scene: RenderScene?) {
+        let fields = payload as? [String: Any] ?? [:]
+        if fields["action"] as? String == "release" {
+            flyCamera.clearInput()
+            return
+        }
+        if fields["action"] as? String == "reset" {
+            flyCamera.reset()
+            (scene as? DevelopmentCameraScene)?.developmentCameraPose = nil
+            return
+        }
+        guard let scene = scene as? DevelopmentCameraScene else { return }
+        switch fields["action"] as? String {
+        case "start": flyCamera.start(from: scene.cam)
+        case "input":
+            guard flyCamera.pose != nil else { return }
+            func number(_ key: String) -> Float {
+                let value = (fields[key] as? NSNumber)?.floatValue ?? 0
+                return value.isFinite ? clampf(value, -1, 1) : 0
+            }
+            flyCamera.movement = V3(number("right"), number("vertical"), number("forward"))
+            flyCamera.fast = (fields["fast"] as? NSNumber)?.boolValue ?? false
+        case "look":
+            let dx = (fields["dx"] as? NSNumber)?.floatValue ?? 0
+            let dy = (fields["dy"] as? NSNumber)?.floatValue ?? 0
+            flyCamera.look(dx: dx, dy: dy)
+        default: return
+        }
+        scene.developmentCameraPose = flyCamera.pose
+    }
+
+    mutating func advanceCamera(elapsed: Double, scene: RenderScene?) {
+        flyCamera.advance(elapsed: elapsed)
+        (scene as? DevelopmentCameraScene)?.developmentCameraPose = flyCamera.pose
+    }
+
+    mutating func releaseCameraInput() { flyCamera.clearInput() }
+
     private var aquarium = ReefRenderParameters()
     private var ocean: OceanDriveDiagnosticOverrides?
     private var clock = ClockDiagnosticOverrides()

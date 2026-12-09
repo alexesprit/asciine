@@ -1,10 +1,13 @@
 import Metal
 import simd
 
-final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene {
+final class OceanDriveScene: DevelopmentCameraScene, IndependentScene, MetalRasterScene, CPURasterScene {
     let cols, rows: Int
     private let lens: OceanDriveLens
-    let cam: Camera
+    private let authoredCamera: Camera
+    static let rasterRange = RasterRange()
+    var developmentCameraPose: CameraPose?
+    var cam: Camera { developmentCameraPose?.applying(to: authoredCamera) ?? authoredCamera }
     static let bloomThreshold: Float = 0.70
     static let trafficWarmupTicks = 45 * OceanDriveTraffic.hz
     let geometry: OceanDriveGeometry
@@ -115,7 +118,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
             seconds: initialCivilSeconds, weather: weather.atmosphere, celestial: self.celestial)
         self.cols = cols
         self.rows = rows
-        cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
+        authoredCamera = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
         let enabled = traffic != nil || trafficEnabled
         self.trafficEnabled = enabled
         followsTrafficClock = traffic == nil
@@ -133,7 +136,7 @@ final class OceanDriveScene: IndependentScene, MetalRasterScene, CPURasterScene 
         self.cols = cols
         self.rows = rows
         lens = street.lens
-        cam = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
+        authoredCamera = lens.camera(cols: cols, rows: rows, aspect: cellAspect)
         seed = street.seed
         geometry = street.geometry
         weatherRates = street.weatherRates

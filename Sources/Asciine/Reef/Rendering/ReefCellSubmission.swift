@@ -15,16 +15,23 @@ extension CellBuffer {
         submit()
         profile.softwareRaster += threadCPUTime() - start
     }
+}
+
+extension CameraRaster {
+    @inline(__always) func measureSubmission(_ submit: () -> Void) { buffer.measureSubmission(submit) }
 
     @inline(__always) func mark(_ p: V3, _ g: UInt8, _ c: V3, bias: Float) {
-        plot(V3(p.x, p.y, p.z + bias), g, c, mat: Mat.direct, oid: 0)
+        plot(p, g, c, mat: Mat.direct, oid: 0, bias: bias)
     }
 
     @inline(__always) func line(_ a: V3, _ b: V3, _ c: V3) { stroke(a, b, c, mat: Mat.direct, oid: 0) }
 
     @inline(__always) func filament(_ a: V3, _ b: V3, oid: UInt16, lumA: Float, lumB: Float, par: V3) {
-        thread(
-            V3(a.x, a.y, a.z + 0.01), V3(b.x, b.y, b.z + 0.01),
-            mat: Mat.arm, oid: oid, lumA: lumA, lumB: lumB, par: par)
+        guard let (start, end) = segment(Vtx(s: a, lum: lumA, p: par), Vtx(s: b, lum: lumB, p: par)) else { return }
+        let delta = SIMD2(end.s.x - start.s.x, end.s.y - start.s.y)
+        let direction = delta / max(simd_length(delta), 1e-4)
+        let parameters = V3(par.x, direction.x, direction.y)
+        buffer.thread(
+            start.s, end.s, mat: Mat.arm, oid: oid, lumA: start.lum, lumB: end.lum, par: parameters, bias: 0.01)
     }
 }

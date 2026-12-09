@@ -22,20 +22,19 @@ struct SphereDraws {
     private static let meshes = NSMapTable<AnyObject, Geometry>.weakToWeakObjects()
     private let geometry: Geometry
 
-    init?(device: MTLDevice, scene: SpheresScene) {
-        projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
+    init?(device: MTLDevice) {
         guard let meshes = Self.meshes.object(forKey: device) ?? Geometry(device: device) else { return nil }
         Self.meshes.setObject(meshes, forKey: device)
         geometry = meshes
     }
 
-    private let projection: simd_float4x4
-
-    func encode(scene: SpheresScene, on encoder: MTLRenderCommandEncoder) {
-        var projection = projection
+    func encode(scene: SpheresScene, depth: MetalRasterDepth, on encoder: MTLRenderCommandEncoder) {
+        var projection = gridProjection(scene.cam, cols: scene.cols, rows: scene.rows)
         var light = SpheresScene.light
+        var depthParameters = depth.shaderParameters
         encoder.setVertexBytes(&projection, length: MemoryLayout<simd_float4x4>.stride, index: 0)
         encoder.setVertexBytes(&light, length: MemoryLayout<V3>.stride, index: 3)
+        encoder.setVertexBytes(&depthParameters, length: MemoryLayout.size(ofValue: depthParameters), index: 4)
         func draw(_ mesh: IndexedBuffers, center: V3, radius: Float, color: V3, id: Int) {
             var object = (SIMD4(center, radius), SIMD4(color, Float(id)))
             encoder.setVertexBytes(&object, length: MemoryLayout.size(ofValue: object), index: 2)

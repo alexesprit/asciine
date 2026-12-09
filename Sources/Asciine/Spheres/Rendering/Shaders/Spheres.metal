@@ -1,4 +1,5 @@
 #include "Grid.h"
+#include "RasterDepth.h"
 
 struct SphereVertex {
     float3 position;
@@ -13,12 +14,12 @@ struct SphereObject {
 vertex SurfaceVaryings sphere_vertex(
     uint id [[vertex_id]], constant float4x4 &viewProjection [[buffer(0)]],
     const device SphereVertex *mesh [[buffer(1)]], constant SphereObject &object [[buffer(2)]],
-    constant float3 &light [[buffer(3)]]) {
-    SphereVertex vertexData = mesh[id];
-    float3 world = object.centerAndRadius.xyz + vertexData.position * object.centerAndRadius.w;
-    float4 clip = viewProjection * float4(world, 1.0f);
-    float illumination = 0.18f + 0.82f * saturate(dot(vertexData.normal, light));
-    return {float4(clip.xy / clip.w, clip.z / 64.0f, 1.0f), float4(object.colorAndID.rgb, illumination), (uint(object.colorAndID.w) << 8) | 2u};
+    constant float3 &light [[buffer(3)]], constant float4 &depth [[buffer(4)]]) {
+    SphereVertex v = mesh[id];
+    float3 world = object.centerAndRadius.xyz + v.position * object.centerAndRadius.w;
+    float4 clip = rasterClipPosition(viewProjection * float4(world, 1.0f), depth);
+    float illumination = 0.18f + 0.82f * saturate(dot(v.normal, light));
+    return {clip, float4(object.colorAndID.rgb, illumination), (uint(object.colorAndID.w) << 8) | 2u};
 }
 
 fragment Attributes sphere_fragment(SurfaceVaryings v [[stage_in]]) {

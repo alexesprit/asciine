@@ -47,7 +47,23 @@ Use `make check-reef`, `make check-spheres`, and `make check-ocean-drive` for fu
 
 Keep the Aquarium release references in `Tests/visual/reference/` read-only. Only the project owner promotes a release reference after the core change merges. The Spheres reference is checked in. For Ocean Drive, capture both variants before editing and compare against the candidate with `make check-visual VISUAL_SCENE=ocean-drive VISUAL_REFERENCE=/absolute/path/to/candidate`. Follow the fixture and report instructions in the [visual regression guide](visual-regression.md).
 
-When evaluating throughput changes, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
+When evaluating throughput changes, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
+
+## Deterministic camera throughput
+
+The offscreen benchmark supports frozen authored views and standalone camera poses for all three scenes and CPU, Metal raster, and RT4. Use the same tool extension when measuring historical engines. Keep historical engine and shader sources unchanged and record the extension and artifact hashes with the results.
+
+```sh
+build/asciine-render raytrace --scene aquarium --mode cpu --size 1080x680 --denser \
+  --seed 7 --time 7.25 --time-of-day 12:00 --freeze --benchmark --benchmark-frames 360
+build/asciine-render raytrace --scene aquarium --mode raster --size 1080x680 --denser \
+  --seed 7 --time 7.25 --time-of-day 12:00 --freeze --benchmark --benchmark-frames 360 \
+  --camera-motion translation
+```
+
+`--camera-motion stationary|translation|rotation` applies frame-indexed poses from the initial camera while simulation stays frozen. It excludes the separate trace camera offset and motion-stress options. Use identical frame counts across comparisons. RT4 accepts `--samples 4 --bounces 2 --temporal bounded`. Spheres has no time-of-day argument; use a fixed time for Aquarium and Ocean Drive.
+
+The tool reports unprofiled completion throughput separately from profiled CPU/GPU stages. These offscreen completions are not display presents. Camera trials additionally report frame-time p95/max and peak growth of Metal allocated bytes during measurement; that counter does not measure CPU allocations. Preserve raw trials, counterbalance artifact order, and repeat suspicious results. Use the saver FPS workflow separately for layer updates, with a quiet desktop and stable display settings. Neither workflow measures energy.
 
 ## Native build boundary
 

@@ -96,6 +96,31 @@ public final class AsciineView: ScreenSaverView {
     }
 
     private var sceneChoice = SceneChoice.aquarium
+
+    private var allowsDevelopmentCamera: Bool {
+        Self.activeHostLifecycle == .standalone && !isPreview && !isOptionsPreview && virtualLayout == nil
+            && session == nil
+    }
+
+    @objc public func applyDevelopmentCamera(_ payload: NSDictionary?) {
+        guard allowsDevelopmentCamera else { return }
+        sceneDiagnostics.updateCamera(payload, scene: scene)
+    }
+
+    @objc public func developmentCameraDiagnostics() -> NSDictionary {
+        let available = allowsDevelopmentCamera && scene is DevelopmentCameraScene
+        return [
+            "available": available, "active": available && sceneDiagnostics.flyCamera.pose != nil,
+            "scene": sceneChoice.rawValue,
+        ]
+    }
+
+    @objc public func developmentCameraInstruction() -> NSString? {
+        guard allowsDevelopmentCamera, scene is DevelopmentCameraScene,
+            let pose = sceneDiagnostics.flyCamera.pose
+        else { return nil }
+        return pose.instruction(scene: sceneChoice) as NSString
+    }
     private var renderConfiguration = RenderConfiguration(backend: .cpu)
     private var lastFrame: CFTimeInterval = 0
     private var stopped = false
@@ -608,6 +633,7 @@ public final class AsciineView: ScreenSaverView {
         let choice =
             virtualLayout.flatMap { _ in SceneChoice.allCases.first(where: \.supportsSpanning) } ?? values.scene
         spanning = virtualLayout != nil || values.spanning
+        sceneDiagnostics.selectCameraScene(choice)
         if sceneChoice != choice {
             sceneChoice = choice
             discardScene()
@@ -626,6 +652,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     public override func stopAnimation() {
+        sceneDiagnostics.releaseCameraInput()
         stopped = true
         super.stopAnimation()
         log.info("stop \(Int(self.bounds.width))x\(Int(self.bounds.height))")
@@ -981,6 +1008,7 @@ public final class AsciineView: ScreenSaverView {
         if !developmentPlayback.paused {
             (scene as? IndependentScene)?.advanceLive(elapsed: dt, playbackRate: Double(developmentPlayback.speed))
         }
+        if allowsDevelopmentCamera { sceneDiagnostics.advanceCamera(elapsed: dt, scene: scene) }
         timing?.backend = renderer.backend
         timing?.technique = renderer.technique
         timing?.cpuProfile = cpuProfile

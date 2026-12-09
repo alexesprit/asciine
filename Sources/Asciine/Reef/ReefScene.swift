@@ -26,7 +26,10 @@ final class ReefScene {
     private let now: () -> Date
     let cols: Int
     let rows: Int
-    private(set) var cam = Camera()
+    private var authoredCamera = Camera()
+    static let rasterRange = RasterRange(far: 64)
+    var developmentCameraPose: CameraPose?
+    var cam: Camera { developmentCameraPose?.applying(to: authoredCamera) ?? authoredCamera }
     private var startedLive = false
     init(
         cols: Int, rows: Int, cellAspect: Float, seed: UInt64, clock: SceneClock = .local,
@@ -53,12 +56,12 @@ final class ReefScene {
             visH = visW / gridAspect
         }
         let horizon: Float = landscape ? 0.69 : 0.74
-        cam.aspect = cellAspect
-        cam.focal = Float(self.rows) * cam.pos.z / visH
-        cam.cx = Float(self.cols) / 2
-        cam.cy = Float(self.rows) * horizon
+        authoredCamera.aspect = cellAspect
+        authoredCamera.focal = Float(self.rows) * authoredCamera.pos.z / visH
+        authoredCamera.cx = Float(self.cols) / 2
+        authoredCamera.cy = Float(self.rows) * horizon
         world = ReefWorld(
-            width: visW, height: visH, top: cam.pos.y + horizon * visH, eye: cam.pos,
+            width: visW, height: visH, top: authoredCamera.pos.y + horizon * visH, eye: authoredCamera.pos,
             landscape: landscape, seed: seed)
         updateCamera()
     }
@@ -96,8 +99,8 @@ final class ReefScene {
 
     private func updateCamera() {
         // The eye drifts a little, enough for the layers to slide over each other.
-        cam.pos.x = 0.22 * sin(world.time * 0.045)
-        cam.pos.y = 0.45 + 0.03 * sin(world.time * 0.037)
+        authoredCamera.pos.x = 0.22 * sin(world.time * 0.045)
+        authoredCamera.pos.y = 0.45 + 0.03 * sin(world.time * 0.037)
     }
 
     static let countLabel = "chars"
@@ -112,7 +115,7 @@ final class ReefScene {
 
 }
 
-extension ReefScene: IndependentScene, CPURasterScene, MetalRasterScene {
+extension ReefScene: DevelopmentCameraScene, IndependentScene, CPURasterScene, MetalRasterScene {
     var cpuBackend: CPURasterScene? { self }
     var gpuBackend: MetalRasterScene? { self }
     var time: Float { world.time }

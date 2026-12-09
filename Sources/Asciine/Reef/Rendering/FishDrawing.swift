@@ -18,26 +18,25 @@ extension Fish {
 
     // MARK: drawing
 
-    private func ray(_ buf: CellBuffer, _ cam: Camera, _ a: V3, _ m: V3, _ b: V3, _ bright: Float) {
+    private func ray(_ buf: CameraRaster, _ a: V3, _ m: V3, _ b: V3, _ bright: Float) {
         let n = 7
-        var prev = cam.project(a)
+        var prev = buf.project(a)
         for k in 1...n {
             let q = Float(k) / Float(n)
             let ab = lerp(a, m, q), mb = lerp(m, b, q)
             let p = lerp(ab, mb, q)
-            let cur = cam.project(p)
+            let cur = buf.project(p)
             let col = Fish.finColor(q - 0.5 / Float(n)) * (bright * (0.45 + 0.55 * fog(cur.z)))
-            let glyph = strokeGlyph(cur.x - prev.x, cur.y - prev.y) | explicitGlyphBit
-            buf.measureSubmission { buf.stroke(prev, cur, col, mat: Mat.direct, oid: 0, glyph: glyph) }
+            buf.measureSubmission { buf.stroke(prev, cur, col, mat: Mat.direct, oid: 0, explicitDirection: true) }
             prev = cur
         }
     }
 
-    private func ray(_ buf: CellBuffer, _ cam: Camera, _ a: V3, _ b: V3, _ bright: Float) {
-        ray(buf, cam, a, (a + b) * 0.5, b, bright)
+    private func ray(_ buf: CameraRaster, _ a: V3, _ b: V3, _ bright: Float) {
+        ray(buf, a, (a + b) * 0.5, b, bright)
     }
 
-    func draw(_ buf: CellBuffer, _ cam: Camera, time: Float, light: V3) {
+    func draw(_ buf: CameraRaster, _ cam: Camera, time: Float, light: V3) {
         // body
         let NS = 34, NT = 22
         var P = [V3](repeating: .zero, count: NS * NT)
@@ -82,7 +81,7 @@ extension Fish {
                 var l = 0.3 + 0.5 * diff + 0.3 * head * head
                 // light rippling down from the surface
                 l *= 0.82 + 0.36 * vnoise(P[k].x * 3.1 + time * 0.9, P[k].y * 2.2 + P[k].z * 3.1 - time * 0.6)
-                let sp = cam.project(P[k])
+                let sp = buf.project(P[k])
                 V[k] = Vtx(s: sp, lum: min(l, 1) * (0.45 + 0.55 * fog(sp.z)), p: LP[k])
             }
         }
@@ -106,7 +105,7 @@ extension Fish {
             let y = Fish.eyeAt.y
             let z = w * (1 - (y * y) / (hh * hh)).squareRoot() * side
             let p = world(Fish.eyeAt.x, y, z + lateral(s)) + S * (side * 0.004)
-            let sp = cam.project(p)
+            let sp = buf.project(p)
             // only when the fish is so small that the eye could fall between cells
             let cols = Fish.eyeR * Fish.L * cam.focal * cam.aspect / sp.z
             if cols > 1.2 { continue }
@@ -118,8 +117,8 @@ extension Fish {
         // A fin gets about one ray per column it covers, so it reads as a
         // row of strokes at any distance.
         func rays(_ s0: Float, _ s1: Float, _ y: Float) -> Int {
-            let a = cam.project(world(0.5 - s0, y, lateral(s0)))
-            let b = cam.project(world(0.5 - s1, y, lateral(s1)))
+            let a = buf.project(world(0.5 - s0, y, lateral(s0)))
+            let b = buf.project(world(0.5 - s1, y, lateral(s1)))
             let d = max(abs(b.x - a.x), abs(b.y - a.y) * 1.5)
             return min(max(Int(d * 0.92) + 1, 5), 72)
         }
@@ -138,7 +137,7 @@ extension Fish {
             let flutter = 0.012 * sin(phase * 1.3 - 9 * u)
             let a = world(0.5 - s, y0, lateral(s))
             let b = world(0.5 - st, y0 + h, lateral(st + 0.04) + flutter)
-            ray(buf, cam, a, b, lit)
+            ray(buf, a, b, lit)
         }
 
         // anal fin
@@ -151,7 +150,7 @@ extension Fish {
             let st = s + h * 0.45
             let a = world(0.5 - s, y0, lateral(s))
             let b = world(0.5 - st, y0 - h, lateral(st + 0.04))
-            ray(buf, cam, a, b, lit * 0.8)
+            ray(buf, a, b, lit * 0.8)
         }
 
         for side in [Float(-1), 1] {
@@ -165,7 +164,7 @@ extension Fish {
                 let tip = pb + V3(-sin(ang), -cos(ang), side * 0.28) * len
                 let a = world(pb.x, pb.y, pb.z + lateral(ps))
                 let b = world(tip.x, tip.y, tip.z + lateral(0.5 - tip.x))
-                ray(buf, cam, a, b, lit * 0.8)
+                ray(buf, a, b, lit * 0.8)
             }
 
             // pectoral fins beat like oars
@@ -186,7 +185,7 @@ extension Fish {
                 let lat = lateral(qs)
                 let p0 = world(hinge.x, hinge.y, hinge.z + lat)
                 let p1 = world(tip.x, tip.y, tip.z + lat)
-                ray(buf, cam, p0, p1, lit)
+                ray(buf, p0, p1, lit)
             }
         }
 
@@ -201,7 +200,7 @@ extension Fish {
             let p0 = world(-0.48, y0, lateral(0.98))
             let pm = world(-0.48 - dx * 0.5, y0 + dy * 0.5, lateral(0.98 + dx * 0.5 + 0.03))
             let p1 = world(-0.48 - dx, y0 + dy, lateral(0.98 + dx + 0.08))
-            ray(buf, cam, p0, pm, p1, lit)
+            ray(buf, p0, pm, p1, lit)
         }
     }
 }

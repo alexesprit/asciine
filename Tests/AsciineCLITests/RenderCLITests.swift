@@ -293,6 +293,18 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func rejectsAmbiguousCameraBenchmarkConfigurations() throws {
+        for extra in [
+            [], ["--benchmark"], ["--benchmark", "--freeze", "--camera-z-offset", "1"],
+            ["--benchmark", "--freeze", "--motion-stress", "camera"],
+        ] {
+            let result = try RenderCLIHelper.run(["raytrace", "--camera-motion", "translation"] + extra)
+            #expect(result.status != 0 && result.stderr.contains("--camera-motion requires"))
+        }
+        let result = try RenderCLIHelper.run(["raytrace", "--camera-motion", "unknown"])
+        #expect(result.status != 0 && result.stderr.contains("Expected --camera-motion"))
+    }
+
     @Test func colorAuditReproducesClippingAndBoundsCandidateReplay() throws {
         let malformed = try RenderCLIHelper.run(["raytrace", "color-audit", "aquarium"])
         #expect(malformed.status != 0)
