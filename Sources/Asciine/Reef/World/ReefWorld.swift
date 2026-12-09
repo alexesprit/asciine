@@ -48,7 +48,7 @@ final class ReefWorld {
         bounds = SwimBounds(
             halfW: min(visW * 0.5, 3.8), top: min(topY, 3.6), eye: eye,
             yLo: 0.30, zLo: -0.7, zHi: 1.1, home: rx, homeZ: anemone.rz)
-        clam = ReefClam(hinge: V3(min(visW * 0.265, rx + 0.27), 0.13, 0.48))
+        clam = ReefClam(hinge: V3(min(visW * 0.265, rx + 0.27), 0.04, 0.48))
 
         for _ in 0..<Int(70 * max(visW, height) / 2.7) {
             snow.append(
