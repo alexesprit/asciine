@@ -70,7 +70,6 @@ struct TraceResolveUniforms {
     // periphery:ignore - Read by the Metal resolve kernel.
     let linearLight: UInt32
     let exposure: Float
-    // periphery:ignore - Read by the Metal resolve kernel.
     let outputTransform: UInt32
 }
 

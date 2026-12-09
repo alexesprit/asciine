@@ -3,18 +3,6 @@ import QuartzCore
 
 struct GridSetupError: Error {}
 
-extension MTLLibrary {
-    func computePipeline(_ name: String) throws -> MTLComputePipelineState {
-        guard let function = makeFunction(name: name) else { throw MissingShaderFunction(name: name) }
-        return try device.makeComputePipelineState(function: function)
-    }
-}
-
-private struct MissingShaderFunction: LocalizedError {
-    let name: String
-    var errorDescription: String? { "Missing Metal function " + name }
-}
-
 // Each scene selects its own functions. All grid draws share these attachments.
 func gridPipeline(_ name: String, device: MTLDevice, library: MTLLibrary) throws -> MTLRenderPipelineState {
     let raster = MTLRenderPipelineDescriptor()

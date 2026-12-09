@@ -14,3 +14,15 @@ final class ShaderLibrary {
         return try device.makeLibrary(URL: url)
     }
 }
+
+extension MTLLibrary {
+    func computePipeline(_ name: String) throws -> MTLComputePipelineState {
+        guard let function = makeFunction(name: name) else { throw MissingShaderFunction(name: name) }
+        return try device.makeComputePipelineState(function: function)
+    }
+}
+
+private struct MissingShaderFunction: LocalizedError {
+    let name: String
+    var errorDescription: String? { "Missing Metal function " + name }
+}
