@@ -1,70 +1,77 @@
 # Asciine
 
-Asciine is a native macOS screensaver for procedural ASCII worlds. Each display runs its own view. Aquarium animates fish, anemones and bubbles in a blue underwater scene. Spheres renders three lit, moving spheres above a dotted plane. Ocean Drive depicts a coastal Art Deco street at blue hour. All three scenes support CPU and Metal GPU rendering.
+Asciine is an experimental real-time ASCII rendering engine and a native macOS screensaver. It renders animated 3D scenes on a grid of characters. Each cell gets its own glyph and color from the scene's geometry and lighting, without first rendering a full-resolution image to turn into text.
 
-Asciine originated from [ASCII Reef by a0s](https://github.com/a0s/ascii-reef). Asciine is distributed under the [MIT license](LICENSE).
+CPU rasterization · Metal GPU rasterization · Hardware-accelerated path tracing
 
-## Build and install
+## Scenes
 
-Asciine runs on macOS 13 or newer. Build it with full Xcode and the Metal toolchain installed. Make uses SwiftPM to compile the saver engine and developer tools, and handles native Metal compilation, bundle linking, and signing. If Command Line Tools is selected globally, select Xcode for the current shell before running the build. See the [build instructions](docs/scene-organization.md#developing-metal-shaders).
+### Aquarium
 
-```sh
-make help             # list supported development commands
-make bootstrap        # install Homebrew dev tools (Brewfile), Python dev venv, and Git hooks
-make doctor           # check required and optional prerequisites
-make saver            # build the ad-hoc signed build/Asciine.saver for Apple Silicon
-make run              # open the interactive standalone development app (isolated dev settings)
-make run-screensaver  # install, select, and start Asciine as the system screensaver
-make install          # install into ~/Library/Screen Savers/
-make dmg              # build distributable build/Asciine.dmg
-```
+![A clownfish among pink anemone tentacles in turquoise water](docs/media/aquarium.png)
 
-To build for both Apple Silicon and Intel, pass `ARCHS="arm64 x86_64"` to Make. Use `ARCHS=x86_64` for an Intel-only build.
+A clownfish weaves through a swaying sea anemone while bubbles and suspended particles drift upward. The water and lighting change with the time of day.
 
-`make run` (alias `make run-standalone`) runs the local working-tree saver in a resizable development window with a toggleable settings sidebar (`⌥⌘S`), simulation restart (`⌘R`), glyph-style cycling (`G`), and full-screen mode (`⌃⌘F`). It shares the production `AsciineView` and settings controls while keeping standalone host lifecycle and development preferences isolated from the installed system screensaver.
+https://github.com/user-attachments/assets/37f89e2e-f918-4566-8c65-a33375f24542
 
-Settings defaults by entry point:
+### Spheres
 
-- `make run` / `build/asciine-host` (interactive development app): `development` settings (override with `--env production` or `--settings PATH`).
-- `Tools/asciine config` / `Tools/asciine options` / installed screensaver: `production` settings (override CLI with `--env development` or `--settings PATH`).
-- `build/asciine-host` automated and diagnostic modes (`--frames`, `--preview`, `--layout`, `--options`): isolated ephemeral settings cleaned up on exit unless `--env` or `--settings` is passed (`--fps-trial` requires an isolated `CFFIXED_USER_HOME`).
+![Orange, blue, and yellow spheres reflected in a dark dotted floor](docs/media/spheres.png)
 
-For the installed production screensaver, choose **Asciine** in System Settings → Screen Saver. Open Options to see a live preview while choosing the scene, rendering backend, character size, frame limit, scene status and performance statistics. Use `make uninstall` to remove the installed bundle.
+Three slowly drifting spheres make it easy to see what path tracing adds. Look for their reflections in one another and in the dotted floor.
 
-## Terminal controls
+https://github.com/user-attachments/assets/d203f885-42fa-40ae-8ecb-ce5b3e8c7dfb
 
-```sh
-Tools/asciine help
-Tools/asciine use
-Tools/asciine config show
-Tools/asciine config show --env development
-Tools/asciine config set --scene spheres --backend gpu --cell-scale 0.5 --fps 60 --hud on
-Tools/asciine start
-```
+### Ocean Drive
 
-The selection command updates the macOS wallpaper store and saves a backup beside it. The configuration command prints the settings file path and targets the production system screensaver by default (`--env production`). Pass `--env development` to inspect or update the standalone development app's isolated preferences, or `--settings PATH` for a custom plist.
+![Neon Art Deco hotels and palm silhouettes beneath a violet sky](docs/media/ocean-drive.png)
 
-Production preferences live under `Application Support/io.github.alexesprit.asciine/settings.plist` in the host's Library (inside the `legacyScreenSaver` container on macOS 14+). Development preferences live under `~/Library/Application Support/io.github.alexesprit.asciine/development/settings.plist`. Asciine starts with Aquarium, CPU rendering and 30 FPS.
+Traffic passes a row of palm-lined Art Deco hotels. The clip starts at dusk and cuts to a midnight downpour, when neon, street lamps, and headlights catch on the wet road.
 
-`--cell-scale` takes `1` (Normal), `0.75`, `0.5` (Denser), or `0.25`. Smaller characters show more detail. Actual grid dimensions depend on the viewport and pixel rounding. Existing `--density normal` and `--density denser` commands still work.
+https://github.com/user-attachments/assets/88a5b8a9-e4a4-4691-92bb-478a9cf8bbbe
 
-## Author Blender assets
+## Rendering and display
 
-Ocean Drive ships generated JSON meshes. Edit the Blender sources and regenerate the runtime files using the [asset authoring workflow](docs/scenes/ocean-drive.md#edit-ocean-drive-models-in-blender). Blender is optional for ordinary builds, tests, and code-quality checks.
+All three scenes support CPU software rasterization, Metal GPU rasterization, and hardware-accelerated Metal path tracing on supported Macs. Each renderer works at character-grid resolution before Asciine draws the glyphs and glow. Path tracing requires macOS 14 or later and a GPU with Metal ray tracing and Apple family 9 support, such as the M3. [Metal path-tracing requirements](docs/scene-rendering.md#select-metal-path-tracing)
 
-## Development and validation
+Each display can run its own view. Spheres also has a **Span displays** mode that shares one world across participating displays. Options let you adjust character size and the frame-rate limit. Aquarium and Ocean Drive have time-of-day controls, and Ocean Drive adds animated weather and traffic.
 
-Run `swift test` or `make test` for headless checks, `make test-metal` for offscreen Metal tests, and `make test-host` for graphical and packaged saver tests. Use `make test-all` to run all three, `make lint`, `make format`, and `make typecheck` for Swift and Python quality checks, and `make ci` for full verification. The [testing guide](docs/testing.md) covers the full Xcode toolchain, scene filters, fixtures, and reference requirements. Optional Git hooks use Lefthook (`make hooks`).
+Ocean Drive's buildings, vehicles, and street assets can be edited in Blender, exported, and previewed in Asciine as you work. [Blender asset workflow](docs/scenes/ocean-drive.md#edit-ocean-drive-models-in-blender)
+
+## Install on macOS
+
+The screensaver targets macOS 13 or later on Metal-capable Macs. The build supports Apple silicon (`arm64`) and Intel (`x86_64`). Packaged runtime checks were run on Apple silicon with macOS 26.6.2. [Compatibility details](docs/development.md#platform-compatibility)
+
+Prebuilt releases are currently unavailable. Build from source with full Xcode and its Metal toolchain installed.
 
 ```sh
-make frame
-make build/asciine-render
-build/asciine-render --scene aquarium --compare
-build/asciine-render --scene spheres --backend gpu --times 7.25 --out build/spheres.png
-make check-spheres
-make check-visual
+git clone https://github.com/alexesprit/asciine.git
+cd asciine
+make install ARCHS="$(uname -m)"
 ```
 
-For deterministic CPU/GPU captures, fixture thresholds and the owner-managed reference workflow, see [visual regression](docs/visual-regression.md). The [scene guide](docs/scene-rendering.md) describes both backends.
+In **System Settings**, open **Screen Saver**. On macOS 26 and later, go to **Wallpaper → Screen Saver → Custom**. Select **Asciine** under **Other**, then open **Options** to choose a scene, renderer, character size, and frame-rate limit. To try it in a resizable standalone window, use `make run ARCHS="$(uname -m)"`. [Build and run guide](docs/development.md)
 
-Use `make fps-snapshot` before a performance change and `make check-fps FPS_REFERENCE=path/to/Asciine.saver` afterward to compare local throughput. See the [development instructions](AGENTS.md) for measurement conditions. Run `make benchmark-tool` to build the separate energy benchmark, or `make check-benchmark` for its offline tests. The [benchmark guide](docs/energy-benchmark.md) covers instrumented builds, hardware requirements and report interpretation.
+## Project status
+
+Asciine began with an effort to improve the ASCII Reef aquarium screensaver and grew into a place to experiment with computer graphics, GPU programming, and what animated ASCII can look like. The native screensaver is usable today, and the scenes and rendering techniques are still evolving.
+
+## Contribute
+
+We're looking for people who want to help shape Asciine's visual identity. Much of the work so far has gone into the renderer. We'd like help designing environments, composing scenes, choosing lighting and color palettes, and making ASCII glyphs expressive and readable.
+
+You don't need to program to contribute. Concept sketches, visual references, paintovers, stylized low-poly Blender assets, ideas for new animated scenes, and thoughtful critiques are all welcome. Graphics programming, rendering experiments, and testing or compatibility reports are welcome too.
+
+Start by sharing an idea, a sketch, or something you noticed in a [GitHub issue](https://github.com/alexesprit/asciine/issues/new).
+
+## Development
+
+- [Build, run, and configure Asciine](docs/development.md)
+- [Scene organization](docs/scene-organization.md) and [rendering and capture](docs/scene-rendering.md)
+- [Blender asset authoring and live preview](docs/scenes/ocean-drive.md#edit-ocean-drive-models-in-blender)
+- [Testing](docs/testing.md) and [visual regression](docs/visual-regression.md)
+- [Throughput comparisons](AGENTS.md#fps-comparisons) and [energy benchmarking](docs/energy-benchmark.md)
+
+## Credits and license
+
+Asciine grew out of [ASCII Reef by a0s](https://github.com/a0s/ascii-reef). It is distributed under the [MIT license](LICENSE).

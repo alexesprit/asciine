@@ -37,7 +37,7 @@ The standalone window manages sidebar visibility and refresh through its section
 
 ## Select and capture a scene
 
-Aquarium is the default. For local interactive development, run `make run` to open the standalone development app with isolated development settings and live controls. For the installed production screensaver, select options in System Settings → Screen Saver → Options or use the configuration CLI (pass `--env development` to target the development app's settings).
+Aquarium is the default. For local interactive development, run `make run` to open the standalone development app with isolated development settings and live controls. For the installed screensaver, open **Options** from [Screen Saver settings](development.md#run-the-screensaver-or-standalone-host) or use the configuration CLI (pass `--env development` to target the development app's settings).
 
 ```sh
 Tools/asciine config set --scene spheres --backend gpu
@@ -57,6 +57,20 @@ For a tighter character grid, add `--cell-scale 0.75`, `0.5`, or `0.25` to a sin
 Snapshot capture requires a new directory and writes both backends' intermediate stages and composites at three fixed ticks. Use a fixed seed and explicit simulation time to repeat a capture. See the [visual regression guide](visual-regression.md) for fixture settings and tolerances.
 
 ![Spheres on the GPU at simulation tick 435](../Tests/visual/spheres/gpu-spheres-435.png)
+
+### Record an offscreen clip
+
+`--video START,DURATION,FPS` advances the simulation to the start time in seconds, then streams raw BGRA frames. Pipe those frames into FFmpeg to encode a clip. Match FFmpeg's input size to the render size multiplied by the backing scale, and match its input frame rate to the capture rate.
+
+```sh
+set -o pipefail
+build/asciine-render --scene spheres --backend gpu --technique path-tracing \
+  --size 1280x720 --scale 1 --cell-scale 1 --glyph-style classic --seed 7 --no-hud --video 3,8,30 |
+  ffmpeg -f rawvideo -pixel_format bgra -video_size 1280x720 -framerate 30 -i pipe:0 \
+    -c:v libx264 -preset slow -crf 19 -pix_fmt yuv420p -movflags +faststart build/spheres.mp4
+```
+
+For a lossless preview of the same capture, save a raw frame as PNG before video encoding. FFmpeg is only needed for encoding recordings.
 
 ## Display modes
 
