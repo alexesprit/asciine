@@ -3,12 +3,14 @@ import Foundation
 enum ReefDiagnosticPayload {
     static var defaults: NSDictionary {
         let authored = ReefRenderParameters()
+        // Use the Float's shortest decimal spelling so AppKit receives the authored slider value.
+        func sliderValue(_ value: Float) -> Double { Double(String(value)) ?? Double(value) }
         return [
-            "directional": Double(authored.directional), "sky": ReefCalibration.sky,
-            "waterPalette": ReefCalibration.waterPalette, "anemoneBody": ReefCalibration.anemoneBody,
-            "sand": ReefCalibration.sand, "sandWarmth": ReefCalibration.sandWarmth, "keySide": ReefCalibration.keySide,
-            "exposure": ReefCalibration.exposure, "sandRamp": authored.sandRamp ? 1.0 : 0.0,
-            "waterOptics": authored.waterOptics ? 1.0 : 0.0,
+            "directional": sliderValue(authored.directional), "sky": sliderValue(authored.sky),
+            "waterPalette": sliderValue(authored.waterPalette), "anemoneBody": sliderValue(authored.anemoneBody),
+            "sand": sliderValue(authored.sand), "sandWarmth": sliderValue(authored.sandWarmth),
+            "keySide": sliderValue(authored.keySide), "exposure": sliderValue(authored.exposure),
+            "sandRamp": authored.sandRamp ? 1.0 : 0.0, "waterOptics": authored.waterOptics ? 1.0 : 0.0,
         ]
     }
 

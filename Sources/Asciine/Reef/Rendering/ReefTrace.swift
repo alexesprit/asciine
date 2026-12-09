@@ -1,6 +1,16 @@
 import Metal
 import simd
 
+struct ReefTraceOptions {
+    var showsTransportBackdrop = true
+    var absorption: V3?
+    var exposure: Float?
+    var scattering: Float?
+    var keySide: Float?
+    var fill: Float = 1
+    var pigments: ReefTracePigments?
+}
+
 extension ReefScene: PathTracingScene {
     var pathTracing: PathTracingScene? { self }
 
@@ -9,7 +19,7 @@ extension ReefScene: PathTracingScene {
     }
 
     func makeTraceInput(
-        device: MTLDevice, pass: PathTracingSettings.Pass, inspection: ReefTraceInspection? = nil
+        device: MTLDevice, pass: PathTracingSettings.Pass, options: ReefTraceOptions = ReefTraceOptions()
     ) throws -> TraceScene {
         let sunlit = pass == .transport
         let waterOptics = !sunlit || diagnostics.waterOptics
@@ -39,7 +49,7 @@ extension ReefScene: PathTracingScene {
 
         let backdrop = TraceOverlay(
             pipeline: try library.computePipeline("reef_trace_backdrop"),
-            active: { !sunlit || (waterOptics && inspection == nil && self.diagnostics.scattering != 0) },
+            active: { !sunlit || (waterOptics && options.showsTransportBackdrop && self.diagnostics.scattering != 0) },
             bind: { encoder in
                 var time = SIMD2(self.cam.cy, self.world.time)
                 var light = self.world.palette.light * self.environment.rasterGain
@@ -66,7 +76,7 @@ extension ReefScene: PathTracingScene {
         var meshes = originalMeshes
         meshes[1] = TraceMesh(
             vertices: sand.vertices, indices: sand.indices, faces: sandFaces(sunlit && diagnostics.sandRamp))
-        let baseMaterials = inspection?.pigments.apply(to: materials, meshes: originalMeshes) ?? materials
+        let baseMaterials = options.pigments?.apply(to: materials, meshes: originalMeshes) ?? materials
         func calibratedMaterials() -> [TraceMaterial] {
             let values = self.diagnostics
             let pigments = ReefTracePigments(
@@ -80,8 +90,8 @@ extension ReefScene: PathTracingScene {
             }
             return result
         }
-        let exposure = inspection?.exposure ?? diagnostics.exposure
-        let scattering = inspection?.scattering ?? diagnostics.scattering
+        let exposure = options.exposure ?? diagnostics.exposure
+        let scattering = options.scattering ?? diagnostics.scattering
         return TraceScene(
             meshes: meshes, materials: sunlit ? calibratedMaterials() : materials,
             instanceCapacity: 5 + initialSnowCount + 48, deformation: motion.deformation, overlay: backdrop,
@@ -118,7 +128,7 @@ extension ReefScene: PathTracingScene {
                     }) : nil,
             medium: waterOptics
                 ? TraceMedium(
-                    absorption: inspection?.absorption ?? ReefSunlit.absorption,
+                    absorption: options.absorption ?? ReefSunlit.absorption,
                     boundaryY: world.waterSurfaceY, distantLightDistance: 8,
                     refractiveIndex: 1.333, scattering: ReefSunlit.scattering * scattering)
                 : nil,
@@ -132,7 +142,7 @@ extension ReefScene: PathTracingScene {
                     sunlit
                     ? ReefSunlit.light(for: environment, diagnostics: self.diagnostics)
                     : (direction: environment.direction, low: .zero, high: .zero, key: environment.traceKey)
-                let side = inspection?.keySide ?? self.diagnostics.keySide
+                let side = options.keySide ?? self.diagnostics.keySide
                 return TraceLighting(
                     direction: side == 1 ? light.direction : norm(light.direction + V3(side - 1, 0, 0)),
                     skyLow: light.low, skyHigh: light.high, directional: light.key,
@@ -142,7 +152,7 @@ extension ReefScene: PathTracingScene {
                             positionAndRange: SIMD4(shellFill, 4),
                             directionAndOuterCos: SIMD4(norm(V3(0.12, -0.04, -1)), 0.80),
                             intensityAndInnerCos: SIMD4(
-                                V3(0.72, 0.79, 0.94) * environment.fillGain * (inspection?.fill ?? 1), 0.95))
+                                V3(0.72, 0.79, 0.94) * environment.fillGain * options.fill, 0.95))
                     ], toneCompression: sunlit ? 0.16 : 0.12)
             })
     }

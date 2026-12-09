@@ -111,7 +111,7 @@ struct RaytraceOptions {
     var requireAssets = false
     var diagnostics: String?
     var aquariumDiagnostics: NSDictionary?
-    var aquariumInspection: ReefTraceInspection?
+    var aquariumTraceOptions: ReefTraceOptions?
     var benchmark = false
     var benchmarkFrames: Int?
     var benchmarkLayer = false
@@ -377,7 +377,7 @@ struct RaytraceOptions {
                         throw offscreenFailure(
                             "Expected Aquarium capture-only transport multipliers in 0...2 (exposure > 0).")
                     }
-                    aquariumInspection = ReefTraceInspection(fields)
+                    aquariumTraceOptions = ReefTraceInspection.decode(fields)
                 case "--samples", "--bounces", "--seed", "--trace-seed", "--sample-seed", "--accumulate",
                     "--reference-spp",
                     "--sequence",
@@ -643,7 +643,7 @@ final class RaytraceExperiment {
             phase: options.moonPhase.map(Double.init),
             angle: options.moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
         scene.advance(options.time)
-        if options.aquariumInspection != nil && (options.scene != .aquarium || options.mode != .rt4) {
+        if options.aquariumTraceOptions != nil && (options.scene != .aquarium || options.mode != .rt4) {
             throw offscreenFailure("--aquarium-inspection requires Aquarium RT4.")
         }
         if let fields = options.aquariumDiagnostics {
@@ -676,7 +676,8 @@ final class RaytraceExperiment {
                 input = try ocean.makeTraceInput(device: device, options: options.oceanTraceOptions)
             } else if let reef = scene as? ReefScene {
                 input = try reef.makeTraceInput(
-                    device: device, pass: options.mode.pass, inspection: options.aquariumInspection)
+                    device: device, pass: options.mode.pass,
+                    options: options.aquariumTraceOptions ?? ReefTraceOptions())
             } else if let adapter = scene.pathTracing {
                 input = try adapter.makeTraceInput(device: device)
             } else {

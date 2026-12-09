@@ -159,7 +159,7 @@ struct PathTracingTests {
         let original = try reef.makeTraceInput(device: device)
         let probe = try reef.makeTraceInput(
             device: device, pass: .transport,
-            inspection: ReefTraceInspection([
+            options: ReefTraceInspection.decode([
                 "anemone": 0.5, "absorptionRed": 0.5, "scattering": 0.5, "exposure": 0.8,
             ]))
         #expect(probe.medium?.absorption.x == ReefSunlit.absorption.x * 0.5)
@@ -171,6 +171,9 @@ struct PathTracingTests {
         #expect(probe.lighting() == original.lighting())
         #expect(probe.overlay?.active() == false)
         #expect(original.overlay?.active() == true)
+        let emptyInspection = try reef.makeTraceInput(
+            device: device, pass: .transport, options: ReefTraceInspection.decode([:]))
+        #expect(emptyInspection.overlay?.active() == false)
         for (before, after) in zip(original.meshes, probe.meshes) {
             #expect(before.indices == after.indices)
             #expect(before.vertices.map(\.position) == after.vertices.map(\.position))
@@ -189,7 +192,7 @@ struct PathTracingTests {
         reef.configureDiagnostics(ReefDiagnosticPayload.decode(["keySide": 0.5]))
         let side = try reef.makeTraceInput(device: device)
         let optics = try reef.makeTraceInput(
-            device: device, pass: .transport, inspection: ReefTraceInspection(["absorptionRed": 0.5]))
+            device: device, pass: .transport, options: ReefTraceInspection.decode(["absorptionRed": 0.5]))
         #expect(side.lighting().direction == optics.lighting().direction)
 
         reef.configureDiagnostics(ReefDiagnosticPayload.decode(["keySide": 0.5, "waterOptics": false]))

@@ -57,7 +57,7 @@ func runAquariumColorAudit(_ output: String) throws {
                         reef.configureDiagnostics(diagnostics)
                         let input = try reef.makeTraceInput(
                             device: device, pass: .transport,
-                            inspection: matched ? nil : ReefTraceInspection(fields))
+                            options: matched ? ReefTraceOptions() : ReefTraceInspection.decode(fields))
                         let tracer = try renderer.makePathTracer(
                             input: input,
                             settings: PathTracingSettings(
