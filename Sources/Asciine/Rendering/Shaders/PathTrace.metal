@@ -41,6 +41,7 @@ struct Material {
     float3 pigment;
     float reflectivity;
     uchar glyph, emissionChannel, instanceEmission, twoSided, variableGloss, highlightGlyph;
+    float4 emissionTangent, emissionLobe;
 };
 
 struct Lighting {
@@ -56,7 +57,7 @@ struct Lighting {
     float3 secondaryDirection, secondaryDirectional;
 };
 
-static_assert(sizeof(Material) == 32 && sizeof(Lighting) == 160, "Match the Swift trace uniforms");
+static_assert(sizeof(Material) == 64 && sizeof(Lighting) == 160, "Match the Swift trace uniforms");
 static_assert(__builtin_offsetof(Lighting, lightBins) == 124, "Match the Swift light CDF size");
 static_assert(__builtin_offsetof(Lighting, exportedSpotlightCount) == 120, "Match the Swift spotlight export count");
 static_assert(__builtin_offsetof(Lighting, secondaryDirection) == 128, "Match the Swift secondary light direction");
@@ -69,14 +70,16 @@ struct Atmosphere {
 static_assert(sizeof(Atmosphere) == 32, "Match the Swift trace atmosphere uniforms");
 
 struct SpotLight { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
-struct AreaLight { float3 a, b, c; float area; uint material; float gain; uint cumulative; };
-static_assert(sizeof(AreaLight) == 64 && __builtin_offsetof(AreaLight, cumulative) == 60,
+struct AreaLight { float3 a, b, c; float area; uint material; float gain; uint cumulative; float3 emissionTangent; };
+static_assert(sizeof(AreaLight) == 80 && __builtin_offsetof(AreaLight, cumulative) == 60,
               "Match the Swift area light");
 constant uint randomLightPick = 0xffffffffu;
 
 struct Face { uint tag, material, areaLightIndex; };
-struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; };
-static_assert(sizeof(Geometry) == 96, "Match the Swift trace geometry");
+struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; float3x3 linear; };
+static_assert(__builtin_offsetof(Material, emissionTangent) == 32, "Match directional emission uniforms");
+static_assert(__builtin_offsetof(Geometry, linear) == 96, "Match directional emission instance transform");
+static_assert(sizeof(Geometry) == 144, "Match the Swift trace geometry");
 struct Meshes {
     const device Vertex *vertices;
     const device uint *indices;
@@ -298,10 +301,31 @@ static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant S
     return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
 
-static float3 emission(Material material, constant Lighting &lighting, float2 instanceGains = float2(1.0f)) {
+// This factor modulates radiance, not intensity. Geometric cosines stay in transport/PDFs.
+static float angularEmission(Material material, float3 normal, float3 tangent, float3 outgoing) {
+    if (dot(normal, outgoing) <= 0.0f) return 0.0f;
+    tangent = normalize(tangent - normal * dot(normal, tangent));
+    float4 lobe = material.emissionLobe;
+    float3 axis = lobe.x * normal + lobe.y * tangent;
+    float3 transverse = lobe.x * tangent - lobe.y * normal;
+    float alignment = max(0.0f, dot(outgoing, axis));
+    float across = dot(outgoing, transverse);
+    return material.emissionTangent.w * pow(alignment, lobe.z) * exp(-lobe.w * across * across);
+}
+
+static float3 emission(Material material, constant Lighting &lighting, float2 instanceGains,
+                       float3 normal, float3 tangent, float3 outgoing) {
     if (!material.emissionChannel) return float3(0.0f);
     float3 emitted = material.pigment * lighting.emissionScale[material.emissionChannel - 1];
-    return material.instanceEmission ? emitted * instanceGains[material.instanceEmission - 1] : emitted;
+    if (material.instanceEmission) emitted *= instanceGains[material.instanceEmission - 1];
+    return material.emissionTangent.w > 0.0f ? emitted * angularEmission(material, normal, tangent, outgoing) : emitted;
+}
+
+static float3 hitEmission(Hit hit, ray incoming, constant Lighting &lighting, Meshes meshes) {
+    Material material = meshes.materials[hit.material];
+    Geometry instance = meshes.instances[hit.slot];
+    return emission(material, lighting, instance.emissionGains, hit.geometricNormal,
+                    instance.linear * material.emissionTangent.xyz, -incoming.direction);
 }
 
 static uint lightMass(const device AreaLight *lights, uint index) {
@@ -368,7 +392,8 @@ static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene,
     if (!visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount)) return float3(0.0f);
     Material material = meshes.materials[hit.material];
     uint mass = lightMass(meshes.lights, lo);
-    float3 emitted = emission(emitter, lighting, float2(light.gain));
+    float3 emitted = emission(emitter, lighting, float2(light.gain),
+                              normalize(cross(light.b - light.a, light.c - light.a)), light.emissionTangent, -direction);
     float3 pigment = diffusePigment(material, lighting);
     if (multipleImportance) {
         float pdf = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
@@ -443,7 +468,7 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         if (lighting.emissionTransport && material.emissionChannel) {
             float weight = emitterHitWeight(hit, previous, incoming, r, specular, lighting, meshes);
             total += weight * throughput
-                * emission(material, lighting, meshes.instances[hit.slot].emissionGains);
+                * hitEmission(hit, r, lighting, meshes);
         }
         uint occluder1 = 0, occluder2 = 0;
         float3 unusedIrradiance = 0.0f;
@@ -511,7 +536,7 @@ kernel void path_trace_v3(
         float3 pigment = meshes.materials[hit.material].pigment;
         float3 directSurface = pathDirect(hit, primary, lighting, sky, scene, meshes, occluder, occluder2,
                                           primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance);
-        float3 emitted = emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains);
+        float3 emitted = hitEmission(hit, primary, lighting, meshes);
         float hazeDensity = atmosphere.hazeColorAndDensity.w;
         float hazeMax = atmosphere.hazeMaxAndEmissionKeep.x;
         float haze = (hazeDensity > 0.0f && hazeMax > 0.0f)
@@ -557,7 +582,7 @@ kernel void path_trace_v3(
         float illumination = direct(hit, primary, lighting, scene, meshes, occluder, shadowRay);
         value = float4(pigment, illumination);
         if (meshes.materials[hit.material].emissionChannel)
-            value = resolveInput(emission(meshes.materials[hit.material], lighting, instances[hit.slot].emissionGains), pigment);
+            value = resolveInput(hitEmission(hit, primary, lighting, meshes), pigment);
         float specular = reflectionProbability(meshes.materials[hit.material], hit, primary, lighting);
         if (mode == 3 && specular > 0.0f) {
             float3 direction = mirrorDirection(hit, primary.direction);
@@ -569,7 +594,7 @@ kernel void path_trace_v3(
                 uint blockerObject;
                 reflected = meshes.materials[reflection.material].pigment
                     * direct(reflection, bounce, lighting, scene, meshes, blockerObject, reflectionShadow);
-                reflected += emission(meshes.materials[reflection.material], lighting, instances[reflection.slot].emissionGains);
+                reflected += hitEmission(reflection, bounce, lighting, meshes);
             }
             value = resolveInput(mix(pigment * illumination, reflected, specular), pigment);
         }

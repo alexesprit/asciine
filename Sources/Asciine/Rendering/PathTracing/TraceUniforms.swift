@@ -19,7 +19,16 @@ struct TraceMaterialUniforms {
     // periphery:ignore - Read by the Metal path tracing kernels.
     let highlightGlyph: UInt8
 
+    // xyz: mesh-local tangent; w: power normalization (zero selects Lambertian).
+    // periphery:ignore - Read by the Metal emission helper.
+    let emissionTangent: SIMD4<Float>
+    // periphery:ignore - Read by the Metal emission helper.
+    let emissionLobe: SIMD4<Float>
+
     init(_ material: TraceMaterial) {
+        let angular = material.emission?.angular
+        emissionTangent = SIMD4(angular?.tangent ?? .zero, angular?.normalization ?? 0)
+        emissionLobe = angular?.lobe ?? .zero
         pigment = material.pigment
         switch material.reflection {
         case .mirror(let probability):

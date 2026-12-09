@@ -19,6 +19,19 @@ final class SceneRenderer {
     private var gpuLibrary: MTLLibrary?
     private var gpuSetupFailed = false
     private(set) var pathTracer: PathTracer?
+    private(set) var pathTracingSelection = PathTracingSettings.saverPreset.resolvingTemporal()
+
+    func selectPathTracingSettings(_ requested: PathTracingSettings) {
+        let next = requested.resolvingTemporal()
+        let changed = pathTracingSelection.effective != next.effective
+        pathTracingSelection = next
+        guard changed else { return }
+        if let previous = lastCommand, previous.status.rawValue < MTLCommandBufferStatus.completed.rawValue {
+            previous.waitUntilCompleted()
+        }
+        discardPathTracing()
+    }
+
     private weak var tracedScene: RenderScene?
     private(set) var traceSetupFailure: String?
     private var sceneSupportsPathTracing = false
@@ -314,7 +327,7 @@ final class SceneRenderer {
         if pathTracer == nil {
             do {
                 pathTracer = try makePathTracer(
-                    input: adapter.makeTraceInput(device: device), settings: PathTracingSettings(temporal: .bounded))
+                    input: adapter.makeTraceInput(device: device), settings: pathTracingSelection.effective)
             } catch {
                 traceSetupFailure = error.localizedDescription
                 NSLog("Asciine: Path tracing setup failed: %@", error.localizedDescription)

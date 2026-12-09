@@ -88,9 +88,12 @@ struct PathTracingTests {
     }
 
     @Test func shaderUploadLayoutsMatch() {
-        #expect(MemoryLayout<TraceMaterialUniforms>.stride == 32)
+        #expect(MemoryLayout<TraceMaterialUniforms>.stride == 64)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.reflectivity) == 16)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionChannel) == 21)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionTangent) == 32)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionLobe) == 48)
+        #expect(MemoryLayout<TraceAreaLight>.offset(of: \.emissionTangent) == 64)
         #expect(MemoryLayout<TraceFrameUniforms>.stride == 160)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.emissionScale) == 64)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.lightCount) == 88)
@@ -101,7 +104,7 @@ struct PathTracingTests {
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.lightBins) == 124)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirection) == 128)
         #expect(MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirectional) == 144)
-        #expect(MemoryLayout<TraceAreaLight>.stride == 64)
+        #expect(MemoryLayout<TraceAreaLight>.stride == 80)
         #expect(MemoryLayout<TraceAreaLight>.offset(of: \.area) == 48)
         #expect(MemoryLayout<TraceAreaLight>.offset(of: \.cumulative) == 60)
         #expect(MemoryLayout<TraceFace>.offset(of: \.areaLightIndex) == 8)

@@ -513,6 +513,12 @@ struct RaytraceCaptureCLITests {
     }
 
     private func checkStreetLamp(in root: URL) throws {
+        for profile in ["35,typo,2,0", "35,,2,0", "35,2", "80,2,0", "35,2,-1"] {
+            let rejected = try RenderCLIHelper.run([
+                "raytrace", "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-emission", profile,
+            ])
+            #expect(rejected.status != 0)
+        }
         let common = [
             "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-close",
             "--ocean-time", "00:00", "--time", "8.6", "--wetness", "0",
@@ -527,6 +533,14 @@ struct RaytraceCaptureCLITests {
         }
         let zero = try capture(root, "lamp-zero", common + ["--street-lamp", "area", "--street-lamp-intensity", "0"])
         let lit = try capture(root, "lamp-lit", common + ["--street-lamp", "area"])
+        let asymmetric = try capture(
+            root, "lamp-asymmetric",
+            common + [
+                "--street-lamp", "area", "--street-lamp-emission", "20,2,10",
+            ])
+        #expect(
+            try Data(contentsOf: lit.appendingPathComponent("raw-attributes.f32"))
+                == Data(contentsOf: asymmetric.appendingPathComponent("raw-attributes.f32")))
         let tags = try RenderCLIHelper.readU32Words(zero.appendingPathComponent("tags.u32"))
         #expect(try tags == RenderCLIHelper.readU32Words(lit.appendingPathComponent("tags.u32")))
         let offTags = try RenderCLIHelper.readU32Words(off.appendingPathComponent("tags.u32"))

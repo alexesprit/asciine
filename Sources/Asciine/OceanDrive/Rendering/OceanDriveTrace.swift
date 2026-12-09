@@ -5,6 +5,20 @@ struct OceanDriveTraceOptions {
     enum Emission: String { case off, visible, transport }
     enum RoadGlyph: String { case fixed, radiance, highlight }
     enum LampMode: String { case off, dark, bsdf, area }
+    enum LampEmission {
+        case lambertian, asymmetric
+        case custom(TraceAngularEmission)
+
+        func profile() throws -> TraceAngularEmission? {
+            switch self {
+            case .lambertian: return nil
+            case .asymmetric:
+                return try TraceAngularEmission(
+                    tangent: V3(0, 0, 1), aimDegrees: 20, exponent: 2, transverseSharpness: 10)
+            case .custom(let profile): return profile
+            }
+        }
+    }
 
     struct LampDiagnostic {
         var mode = LampMode.off
@@ -23,6 +37,7 @@ struct OceanDriveTraceOptions {
     var frozen = false
     var visibleRain = true
     var lampDiagnostic: LampDiagnostic?
+    var lampEmission: LampEmission = .asymmetric
     var nightSkyFill: Float = 0
 }
 
@@ -40,6 +55,7 @@ extension OceanDriveScene: PathTracingScene {
         let library = try ShaderLibrary.load("OceanDriveTrace", device: device)
         let geometry = scene.geometry
         let emission = options.emission
+        let lampAngular = try options.lampEmission.profile()
         let source = geometry.mesh
         var posedVertices: [Int: OceanDriveIndexedMesh.Vertex] = [:]
         if options.cpuPalms { scene.posePalms { posedVertices[$0] = $1 } }
@@ -175,7 +191,8 @@ extension OceanDriveScene: PathTracingScene {
                 scenery.append(
                     traceStreetLamp(
                         vertices: fixture.vertices[...], triangles: fixture.triangles[...], lamp: diagnostic.lamp,
-                        mode: diagnostic.mode, emission: emission, materials: &materials))
+                        mode: diagnostic.mode, emission: emission, angular: lampAngular,
+                        materials: &materials))
                 lampGains.append(streetLampTraceGain(diagnostic.lamp))
             }
         } else {
@@ -183,7 +200,8 @@ extension OceanDriveScene: PathTracingScene {
                 let firstMaterial = materials.count
                 let lamp = traceStreetLamp(
                     vertices: source.vertices[fixture.vertices], triangles: source.triangles[fixture.triangles],
-                    lamp: fixture.lamp, mode: .area, emission: emission, materials: &materials)
+                    lamp: fixture.lamp, mode: .area, emission: emission, angular: lampAngular,
+                    materials: &materials)
                 for index in firstMaterial..<materials.count where materials[index].emission != nil {
                     var lens = materials[index]
                     lens.emission = nil
@@ -425,15 +443,18 @@ private func streetLampTraceGain(_ lamp: OceanDriveStreetLamp) -> Float {
 private func traceStreetLamp(
     vertices: ArraySlice<OceanDriveIndexedMesh.Vertex>, triangles: ArraySlice<OceanDriveIndexedMesh.Triangle>,
     lamp: OceanDriveStreetLamp, mode: OceanDriveTraceOptions.LampMode, emission: OceanDriveTraceOptions.Emission,
-    materials: inout [TraceMaterial]
+    angular: TraceAngularEmission?, materials: inout [TraceMaterial]
 ) -> TraceMesh {
     var indices: [UInt32] = []
     var faces: [TraceFace] = []
     var bodyMaterials: [V3: UInt32] = [:]
     var lensMaterials: [V3: UInt32] = [:]
+    let orientation =
+        simd_quatf(angle: lamp.yaw * .pi / 180, axis: V3(0, 1, 0))
+        * simd_quatf(angle: -lamp.tilt * .pi / 180, axis: V3(1, 0, 0))
     let light =
         mode == .dark || emission == .off
-        ? nil : TraceEmission(channel: 3, instanceGain: .primary)
+        ? nil : TraceEmission(channel: 3, instanceGain: .primary, angular: angular?.rotated(orientation))
     let base = UInt32(vertices.startIndex)
     for triangle in triangles {
         let isLens = triangle.lamp == .canopy

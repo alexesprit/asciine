@@ -29,6 +29,7 @@ struct TraceEmission {
 
     let channel: UInt8
     var instanceGain: InstanceGain?
+    var angular: TraceAngularEmission?
 }
 
 enum TraceGlyph {

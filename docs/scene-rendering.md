@@ -29,6 +29,8 @@ Each saver activation snapshots its settings when animation starts and uses that
 
 The standalone window's Playback section applies a session-only renderer override, pause, and speed to the independent preview across scene changes. The Saved renderer choice restores the requested settings and the usual capability fallback. Ocean Drive's diagnostic controls apply its civil-time, weather, and celestial overrides when Ocean Drive is active. Playback controls require a standalone host and saver bundle from matching builds.
 
+**Trace Samples** selects 1, 2, 4, 8 or 16 fresh samples per cell without changing saved preferences. It applies only to path tracing; rasterization reports the request as inactive. The sidebar and trace HUD show effective spp and temporal mode. Requested bounded history resolves explicitly to off at 8/16 spp, with the reason displayed. Returning to 1/2/4 restores bounded history. A changed effective configuration waits for pending GPU work and recreates only the tracer/history, preserving the scene and camera. Re-selecting the same configuration preserves history. **Reset Playback** restores the four-spp preset.
+
 ## Select and capture a scene
 
 Aquarium is the default. For local interactive development, run `make run` to open the standalone development app with isolated development settings and live controls. For the installed production screensaver, select options in System Settings → Screen Saver → Options or use the configuration CLI (pass `--env development` to target the development app's settings).
@@ -115,6 +117,8 @@ behavior, diagnostic captures, benchmarks, and verification.
 ### Static area lights
 
 The scene supplies placed geometry, material semantics, and lighting schedules. Its path tracing adapter converts those materials, applies the schedule to emission, and marks meshes for explicit light sampling with `TraceMesh.samplesEmission`. Each marked mesh requires one static instance with a positive-determinant transform. The shared tracer validates the instance and builds the area-light distribution from the emissive faces, weighted by emitting area and luminance in the default mode.
+
+`TraceEmission.angular` optionally modulates emitted radiance with a normalized directional lobe; absent profiles remain Lambertian. A mesh-local preferred tangent and the actual geometric normal define the emission frame. Explicit samples cache the world tangent; surface hits use the current instance transform. All emission paths use the same angular evaluation. The projected hemisphere integral remains pi, so fixed area and base radiance preserve total emitted power without changing the global light CDF, area-to-solid-angle PDF or MIS. Directional profiles currently require one-sided, non-deforming, positive-determinant geometry and a nondegenerate tangent on each emitting face. Invalid parameters or frames are rejected during preparation/update.
 
 An appearance update can change which faces emit and refresh the light distribution without rebuilding geometry. Emissive faces on unregistered meshes can still contribute when a path hits them. Run `make check-raytrace` to verify the area-light fixtures.
 

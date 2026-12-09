@@ -115,11 +115,13 @@ public final class AsciineView: ScreenSaverView {
     private var glyphFallback: String?
     private var oceanDiagnostics: OceanDiagnosticOverrides?
     private var developmentPlayback = DevelopmentPlaybackOverrides()
+    private var developmentPlaybackError: String?
 
     private struct DevelopmentPlaybackOverrides {
         var paused = false
         var speed: Float = 1
         var renderConfiguration: RenderConfiguration?
+        var pathTracingSettings = PathTracingSettings.saverPreset
     }
 
     private struct OceanDiagnosticOverrides {
@@ -147,6 +149,16 @@ public final class AsciineView: ScreenSaverView {
         guard Self.activeHostLifecycle == .standalone, !isPreview, virtualLayout == nil else { return }
         let fields = payload as? [String: Any] ?? [:]
         var playback = DevelopmentPlaybackOverrides()
+        if let raw = fields["pathTracingSamples"] {
+            guard let number = raw as? NSNumber, let samples = UInt32(exactly: number.doubleValue),
+                PathTracingSettings.diagnosticSamples.contains(samples)
+            else {
+                developmentPlaybackError = "Samples per cell must be 1, 2, 4, 8, or 16."
+                return
+            }
+            playback.pathTracingSettings.sampling.samples = samples
+        }
+        developmentPlaybackError = nil
         playback.paused = (fields["paused"] as? NSNumber)?.boolValue ?? false
         if let speed = (fields["simulationSpeed"] as? NSNumber)?.floatValue, speed.isFinite, speed > 0 {
             playback.speed = clampf(speed, 0.05, 16)
@@ -163,7 +175,39 @@ public final class AsciineView: ScreenSaverView {
             lastFrame = CACurrentMediaTime()
         }
         developmentPlayback = playback
+        applyDevelopmentPathTracingSettings()
         renderer?.selectConfiguration(effectiveRenderConfiguration, sceneSupportsPathTracing: scene?.pathTracing != nil)
+    }
+
+    private func applyDevelopmentPathTracingSettings() {
+        renderer?.selectPathTracingSettings(developmentPlayback.pathTracingSettings)
+    }
+
+    @objc public func developmentPathTracingDiagnostics() -> NSDictionary {
+        let selection = renderer?.pathTracingSelection ?? developmentPlayback.pathTracingSettings.resolvingTemporal()
+        var summary = selection.summary
+        if let error = developmentPlaybackError {
+            summary = error + "\n" + summary
+        } else if let renderer {
+            if renderer.technique != .pathTracing {
+                summary += "\nInactive: rasterization"
+            } else if let failure = renderer.traceSetupFailure {
+                summary += "\nSetup failed: " + failure
+            } else if renderer.pathTracer == nil {
+                summary += "\nAwaiting first frame"
+            }
+        } else {
+            summary += "\nRenderer has not started"
+        }
+        return [
+            "choices": PathTracingSettings.diagnosticSamples.map(NSNumber.init(value:)),
+            "defaultSamples": NSNumber(value: PathTracingSettings.saverPreset.sampling.samples),
+            "requestedSamples": NSNumber(value: selection.requested.sampling.samples),
+            "effectiveSamples": NSNumber(value: selection.effective.sampling.samples),
+            "requestedTemporal": selection.requested.temporal.rawValue,
+            "effectiveTemporal": selection.effective.temporal.rawValue,
+            "reason": selection.reason ?? "", "summary": summary,
+        ]
     }
 
     private func applyOceanRuntimeDiagnostics(to targetScene: RenderScene?) {
@@ -602,6 +646,7 @@ public final class AsciineView: ScreenSaverView {
         canvas = cv
         self.device = device
         renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
+        applyDevelopmentPathTracingSettings()
         renderer?.hud.showStatus = false
 
         switch Self.activeHostLifecycle {
@@ -1091,7 +1136,7 @@ public final class AsciineView: ScreenSaverView {
             if let fallback = renderer.selection.fallbackReason {
                 status = "Rasterization · \(renderer.backend.title)\n\(fallback.message)"
             } else if renderer.technique == .pathTracing {
-                status = "Path tracing · \(renderer.backend.title)"
+                status = "Path tracing · \(renderer.backend.title)\n\(renderer.pathTracingSelection.summary)"
             }
         }
         if let glyphFallback {

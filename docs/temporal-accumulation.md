@@ -1,5 +1,13 @@
 # Temporal accumulation
 
+## Interactive sample diagnostics
+
+Run `make run`, select GPU path tracing, and use **Playback → Trace Samples** for 1, 2, 4, 8 or 16 fresh spp. This is a standalone session override, not a saved screen-saver preference. The default remains four fresh spp with bounded history. At 8/16 the sidebar and HUD show `Temporal bounded → off` and the compatibility reason; samples are neither clamped nor silently changed. Returning to a supported count reconstructs the tracer with clean bounded history. Rasterization keeps its own resources and reports the sampling request as inactive.
+
+`PathTracingSettings.temporalCompatibilityIssue` is shared by strict tracer/CLI validation and interactive resolution. Existing CLI requests such as `raytrace --mode rt4 --samples 8 --temporal bounded` remain errors; use explicit `--temporal off` for a high-spp CLI experiment. The interactive host records requested and effective settings and reports the fallback. No temporal algorithm support is added.
+
+## Bounded history
+
 The [Metal path-tracing preset](scene-rendering.md#select-metal-path-tracing)
 uses bounded history. The standalone `raytrace` subcommand uses fresh
 sampling by default. Select `--mode rt4 --temporal bounded` with 1, 2, or 4

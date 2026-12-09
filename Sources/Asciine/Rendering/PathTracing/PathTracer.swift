@@ -2,7 +2,7 @@ import Metal
 import QuartzCore
 import simd
 
-struct RaytraceSampling {
+struct RaytraceSampling: Equatable {
     var samples: UInt32 = 1
     var bounces: UInt32 = 2
     var seed: UInt32 = 7
@@ -145,13 +145,7 @@ final class PathTracer {
         adaptiveGlyphs = settings.denoise == .adaptive
         let usesTemporal = settings.temporal == .bounded
         precondition(MemoryLayout<RaytraceSampling>.stride == 20)
-        guard
-            !usesTemporal
-                || (settings.pass == .transport && !settings.accumulate && [1, 2, 4].contains(sampling.samples))
-        else {
-            throw PathTracingError(
-                "Bounded temporal accumulation requires fixed 1, 2, or 4 spp without progressive accumulation.")
-        }
+        if let issue = settings.temporalCompatibilityIssue { throw PathTracingError(issue) }
         guard !settings.freshOnly || usesTemporal
         else { throw PathTracingError("Fresh-only output requires bounded temporal accumulation.") }
         if settings.accumulate {

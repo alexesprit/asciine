@@ -63,6 +63,66 @@ struct NativeHostTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
         #expect(world.tick == stopped)
     }
+    @Test func diagnosticSamplesReportResolutionAndRecreateOnlyTraceHistory() throws {
+        let original = Settings.environment
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            _ = try? Settings.configure(original)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Settings.configure(.custom(directory.appendingPathComponent("settings.plist")))
+        try #require(AsciineView.configureHostLifecycle(.standalone))
+        Settings.apply(["scene": "spheres", "backend": "gpu", "technique": "path-tracing", "frameLimit": 30])
+        let settingsFile = try #require(Settings.file)
+        let storedSettings = try Data(contentsOf: settingsFile)
+        let rect = NSRect(x: 0, y: 0, width: 480, height: 300)
+        let view = try #require(AsciineView(frame: rect, isPreview: false))
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.startAnimation()
+        defer { view.stopAnimation(); window.close() }
+        func select(_ samples: NSNumber, technique: String = "path-tracing") {
+            view.applyDevelopmentPlayback(["paused": true, "renderTechnique": technique, "pathTracingSamples": samples])
+            view.animateOneFrame()
+        }
+        select(4)
+        let renderer = try #require(view.renderer)
+        let first = try #require(renderer.pathTracer)
+        let scene = try #require(Mirror(reflecting: view).children.first { $0.label == "scene" }?.value as? RenderScene)
+        select(8)
+        let eight = try #require(renderer.pathTracer)
+        #expect(eight !== first)
+        let diagnostics = view.developmentPathTracingDiagnostics()
+        #expect(diagnostics["requestedSamples"] as? NSNumber == 8)
+        #expect(diagnostics["effectiveSamples"] as? NSNumber == 8)
+        #expect(diagnostics["requestedTemporal"] as? String == "bounded")
+        #expect(diagnostics["effectiveTemporal"] as? String == "off")
+        #expect((diagnostics["reason"] as? String)?.isEmpty == false)
+        select(8)
+        #expect(renderer.pathTracer === eight)
+        select(3)
+        #expect(renderer.pathTracer === eight)
+        #expect((view.developmentPathTracingDiagnostics()["summary"] as? String)?.contains("must be") == true)
+        select(4)
+        #expect(try #require(renderer.pathTracer) !== eight)
+        #expect(view.developmentPathTracingDiagnostics()["effectiveTemporal"] as? String == "bounded")
+        select(8, technique: "raster")
+        let rasterAttributes = try #require(renderer.rasterTextures?.attributes)
+        select(16, technique: "raster")
+        #expect(renderer.pathTracer == nil)
+        #expect(renderer.rasterTextures?.attributes === rasterAttributes)
+        #expect((view.developmentPathTracingDiagnostics()["summary"] as? String)?.contains("Inactive") == true)
+        select(16)
+        #expect(renderer.pathTracer != nil)
+        #expect(view.developmentPathTracingDiagnostics()["effectiveSamples"] as? NSNumber == 16)
+        #expect(view.developmentPathTracingDiagnostics()["effectiveTemporal"] as? String == "off")
+        #expect(Mirror(reflecting: view).children.first { $0.label == "scene" }?.value as? RenderScene === scene)
+        #expect(Settings.values.technique == .pathTracing)
+        #expect(try Data(contentsOf: settingsFile) == storedSettings)
+    }
+
     @Test func developmentPlaybackIsIndependentOfOceanDiagnostics() throws {
         let original = Settings.environment
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

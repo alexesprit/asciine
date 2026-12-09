@@ -8,6 +8,10 @@ private final class FlippedClipView: NSView {
 
 private final class DevelopmentPlaybackSection: NSObject {
     private static let applySelector = NSSelectorFromString("applyDevelopmentPlayback:")
+    private static let diagnosticsSelector = NSSelectorFromString("developmentPathTracingDiagnostics")
+    private let samples = NSPopUpButton()
+    private let traceSummary = NSTextField(wrappingLabelWithString: "")
+    private var pollTimer: Timer?
     private weak var saverView: ScreenSaverView?
     private var paused = false
     private let pauseButton = NSButton(title: "Pause", target: nil, action: nil)
@@ -49,6 +53,29 @@ private final class DevelopmentPlaybackSection: NSObject {
         let rendererRow = NSStackView(views: [pauseButton, technique])
         rendererRow.orientation = .horizontal
         rendererRow.spacing = 6
+        let sampleLabel = NSTextField(labelWithString: "Trace Samples")
+        sampleLabel.font = .systemFont(ofSize: 11)
+        samples.controlSize = .small
+        samples.setAccessibilityLabel("Path tracing samples per cell")
+        samples.target = self
+        samples.action = #selector(updatePlayback)
+        let sampleRow = NSStackView(views: [sampleLabel, samples])
+        sampleRow.spacing = 8
+        traceSummary.font = .systemFont(ofSize: 10)
+        traceSummary.textColor = .secondaryLabelColor
+        traceSummary.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        if let values = diagnostics(), let choices = values["choices"] as? [NSNumber] {
+            for choice in choices {
+                samples.addItem(withTitle: "\(choice) spp")
+                samples.lastItem?.representedObject = choice
+            }
+            if let selected = values["defaultSamples"] as? NSNumber {
+                samples.selectItem(withTitle: "\(selected) spp")
+            }
+        } else {
+            sampleRow.isHidden = true
+            traceSummary.isHidden = true
+        }
         let reset = NSButton(title: "Reset Playback", target: self, action: #selector(resetPlayback))
         reset.controlSize = .small
 
@@ -56,10 +83,33 @@ private final class DevelopmentPlaybackSection: NSObject {
         containerView.alignment = .leading
         containerView.spacing = 6
         containerView.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        for row in [heading, rendererRow, speedRow, reset] as [NSView] {
+        for row in [heading, rendererRow, speedRow, sampleRow, traceSummary, reset] as [NSView] {
             containerView.addArrangedSubview(row)
         }
         containerView.isHidden = !saverView.responds(to: Self.applySelector)
+        refreshDiagnostics()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.refreshDiagnostics()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    deinit { pollTimer?.invalidate() }
+
+    func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func diagnostics() -> [String: Any]? {
+        guard let saverView, saverView.responds(to: Self.diagnosticsSelector) else { return nil }
+        return saverView.perform(Self.diagnosticsSelector)?.takeUnretainedValue() as? [String: Any]
+    }
+
+    private func refreshDiagnostics() {
+        guard let values = diagnostics() else { return }
+        traceSummary.stringValue = values["summary"] as? String ?? ""
     }
 
     @objc func togglePause() {
@@ -72,6 +122,9 @@ private final class DevelopmentPlaybackSection: NSObject {
         paused = false
         technique.selectedSegment = 0
         speed.doubleValue = 1
+        if let value = diagnostics()?["defaultSamples"] as? NSNumber {
+            samples.selectItem(withTitle: "\(value) spp")
+        }
         updatePlayback()
     }
 
@@ -79,6 +132,9 @@ private final class DevelopmentPlaybackSection: NSObject {
         pauseButton.title = paused ? "Resume" : "Pause"
         speedValue.stringValue = String(format: "%.1f×", speed.doubleValue)
         var payload: [String: Any] = ["paused": paused]
+        if let value = samples.selectedItem?.representedObject as? NSNumber {
+            payload["pathTracingSamples"] = value
+        }
         if abs(speed.doubleValue - 1) > 0.02 {
             payload["simulationSpeed"] = speed.doubleValue
         }
@@ -89,6 +145,7 @@ private final class DevelopmentPlaybackSection: NSObject {
         }
         guard let saverView, saverView.responds(to: Self.applySelector) else { return }
         _ = saverView.perform(Self.applySelector, with: payload as NSDictionary)
+        refreshDiagnostics()
     }
 }
 
@@ -460,6 +517,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
 
     package func windowWillClose(_: Notification) {
         isClosing = true
+        playback.stopPolling()
         oceanDiagnostics.stopPolling()
         if saverView.isAnimating { saverView.stopAnimation() }
         if terminateOnClose { NSApp.terminate(nil) }
@@ -477,6 +535,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
 
     package func applicationWillTerminate(_: Notification) {
         isClosing = true
+        playback.stopPolling()
         oceanDiagnostics.stopPolling()
         if saverView.isAnimating { saverView.stopAnimation() }
     }

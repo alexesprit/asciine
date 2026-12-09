@@ -11,6 +11,8 @@ final class TraceAcceleration {
         // periphery:ignore - Read by the trace and resolve kernels.
         let identity: SIMD4<UInt32>
         let emissionGains: SIMD2<Float>
+        // Transforms directional-emission tangents in Metal.
+        let linear: simd_float3x3
     }
 
     private struct Deformer {
@@ -57,6 +59,7 @@ final class TraceAcceleration {
     private var faces: MTLBuffer
     private(set) var areaLights: TraceAreaLights
     private let areaSampling: PathTracingSettings.AreaSampling
+    private let validateAngular: (([TraceInstance], UnsafeBufferPointer<TraceFace>) throws -> Void)?
     private let emitterInstances: [Int: TraceInstance]
     private let primitives: [MTLAccelerationStructure]
     private let instances: MTLInstanceAccelerationStructureDescriptor
@@ -84,9 +87,10 @@ final class TraceAcceleration {
     ) throws {
         let start = CACurrentMediaTime()
         precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
-        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 32 && MemoryLayout<Geometry>.stride == 96)
+        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 64 && MemoryLayout<Geometry>.stride == 144)
         precondition(MemoryLayout<Geometry>.offset(of: \.emissionGains) == 80)
-        precondition(MemoryLayout<TraceAreaLight>.stride == 64)
+        precondition(MemoryLayout<TraceAreaLight>.stride == 80)
+        precondition(MemoryLayout<Geometry>.offset(of: \.linear) == 96)
         let initial = scene.instances()
         let capacity = scene.instanceCapacity ?? initial.count
         let materialCount = scene.materials.count
@@ -118,7 +122,16 @@ final class TraceAcceleration {
         else { throw PathTracingError("Missing static area emitter instance.") }
         self.emitterInstances = emitterInstances
         self.areaSampling = areaSampling
+        let validation: (([TraceInstance], UnsafeBufferPointer<TraceFace>) throws -> Void)? =
+            scene.materials.contains(where: { $0.emission?.angular != nil })
+            ? { instances, faces in
+                try TraceAngularEmission.validate(
+                    instances, meshes: scene.meshes, materials: scene.materials, faces: faces,
+                    deformingMesh: scene.deformation?.mesh)
+            } : nil
+        validateAngular = validation
         var faceRecords = scene.meshes.flatMap(\.faces)
+        try faceRecords.withUnsafeBufferPointer { try validation?(initial, $0) }
         areaLights = try TraceAreaLights(
             device: device, meshes: scene.meshes, materials: scene.materials, registered: emitterInstances,
             sampling: areaSampling, faces: &faceRecords)
@@ -287,6 +300,7 @@ final class TraceAcceleration {
         else { throw PathTracingError("Invalid path tracing appearance materials.") }
         // Older commands retain the buffers they encoded. Publish the replacement pair together.
         var faceRecords = appearance.faces
+        try faceRecords.withUnsafeBufferPointer { try validateAngular?(next, $0) }
         let nextLights = try TraceAreaLights(
             device: device, meshes: scene.meshes, materials: scene.materials, registered: emitterInstances,
             sampling: areaSampling, faces: &faceRecords)
@@ -335,7 +349,7 @@ final class TraceAcceleration {
                 identity: SIMD4(
                     instance.tag, UInt32(truncatingIfNeeded: instance.id),
                     UInt32(instance.id >> 32), 0),
-                emissionGains: instance.emissionGains)
+                emissionGains: instance.emissionGains, linear: instance.linear)
         }
     }
 
@@ -351,13 +365,28 @@ final class TraceAcceleration {
                 next, capacity: capacity, materialCount: materialCount, limits: meshMaterialLimits,
                 needsTag: needsInstanceTag)
         else { throw PathTracingError("Invalid path tracing instance update.") }
+        let sameMembership = next.count == current.count && zip(next, current).allSatisfy { $0.sameMember(as: $1) }
+        if let validateAngular {
+            func sameFrame(_ a: TraceInstance, _ b: TraceInstance) -> Bool {
+                a.sameMember(as: b) && a.linear == b.linear && a.normal == b.normal && a.materialBase == b.materialBase
+            }
+            let changedFrames =
+                sameMembership
+                ? zip(next, current).filter { !sameFrame($0, $1) }.map { $0.0 }
+                : next.filter { instance in !current.contains { sameFrame($0, instance) } }
+            if !changedFrames.isEmpty {
+                try validateAngular(
+                    changedFrames,
+                    UnsafeBufferPointer(
+                        start: faces.contents().assumingMemoryBound(to: TraceFace.self), count: triangleCount))
+            }
+        }
         if !emitterInstances.isEmpty {
             let registered = next.filter { emitterInstances[$0.mesh] != nil }
             guard registered.count == emitterInstances.count,
                 registered.allSatisfy({ emitterInstances[$0.mesh] == $0 })
             else { throw PathTracingError("Registered area emitter instances must remain static.") }
         }
-        let sameMembership = next.count == current.count && zip(next, current).allSatisfy { $0.sameMember(as: $1) }
         let moved =
             !sameMembership
             || zip(next, current).contains {

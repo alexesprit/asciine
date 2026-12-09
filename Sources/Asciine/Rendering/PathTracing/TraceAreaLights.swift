@@ -17,6 +17,8 @@ struct TraceAreaLight {
     let gain: Float
     // periphery:ignore - Read by path_trace.
     var cumulative: UInt32 = 0
+    // World-space profile tangent, independent of reorderable instance slots.
+    var emissionTangent = V3.zero
 }
 
 final class TraceAreaLights {
@@ -60,7 +62,10 @@ final class TraceAreaLights {
                 guard lights.count < 1 << 20 else {
                     throw PathTracingError("Path tracing supports up to 1048576 area emitter triangles.")
                 }
-                lights.append(TraceAreaLight(a: a, b: b, c: c, area: area, material: materialIndex, gain: gain))
+                lights.append(
+                    TraceAreaLight(
+                        a: a, b: b, c: c, area: area, material: materialIndex, gain: gain,
+                        emissionTangent: material.emission?.angular.map { instance.linear * $0.tangent } ?? .zero))
                 sources.append((Double(area) * (material.twoSided ? 2 : 1), luminance, Int(emission.channel) - 1))
                 faces[faceOffset + faceIndex].areaLightIndex = UInt32(lights.count)
             }

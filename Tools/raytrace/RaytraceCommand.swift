@@ -74,6 +74,8 @@ struct RaytraceOptions {
     var areaSampling = PathTracingSettings.AreaSampling.stratified
     var multipleImportance = true
     var suppressIsolated = true
+    var lampEmission = OceanDriveTraceOptions.LampEmission.asymmetric
+    private var hasLampEmissionOverride = false
     var streetLampClose = false
     var nightSkyFill: Float?
     var cpuPalms = false
@@ -130,6 +132,7 @@ struct RaytraceOptions {
             cpuPalms: cpuPalms, wind: wind, frozen: frozen && !productionLighting,
             visibleRain: visibleRain || productionLighting,
             lampDiagnostic: lampMode.map { .init(mode: $0, lamp: streetLamp) },
+            lampEmission: lampEmission,
             nightSkyFill: nightSkyFill ?? (productionLighting ? OceanDriveTraceOptions.productionNightSkyFill : 0))
     }
 
@@ -184,6 +187,23 @@ struct RaytraceOptions {
                     else { throw offscreenFailure("Expected --area-sampling area|power|stratified.") }
                     areaSampling = mode
                     hasSamplingOptions = true
+                case "--street-lamp-emission":
+                    hasLampEmissionOverride = true
+                    if value == "lambertian" {
+                        lampEmission = .lambertian
+                    } else {
+                        let components = value.split(separator: ",", omittingEmptySubsequences: false)
+                        let fields = components.compactMap { Float($0) }
+                        guard components.count == 3, fields.count == 3 else {
+                            throw offscreenFailure(
+                                "Expected --street-lamp-emission lambertian|aim,exponent,transverse.")
+                        }
+                        lampEmission = .custom(
+                            try TraceAngularEmission(
+                                tangent: V3(0, 0, 1), aimDegrees: fields[0], exponent: fields[1],
+                                transverseSharpness: fields[2]))
+                    }
+                    oceanOptions = true
                 case "--street-lamp":
                     guard let lampMode = OceanDriveTraceOptions.LampMode(rawValue: value)
                     else {
@@ -381,6 +401,9 @@ struct RaytraceOptions {
         guard !oceanOptions || scene == .oceanDrive else {
             throw offscreenFailure("Ocean time and rain require --scene ocean-drive.")
         }
+        guard !hasLampEmissionOverride || (mode.rasterBackend == nil && asset == nil) else {
+            throw offscreenFailure("Directional street lamp emission requires ray tracing without --asset.")
+        }
         guard !lampOptions || (scene == .oceanDrive && mode == .rt4 && asset == nil) else {
             throw offscreenFailure("Street lamp controls require the full Ocean Drive scene in RT4.")
         }
@@ -466,15 +489,8 @@ struct RaytraceOptions {
         if benchmarkLayer && !benchmark {
             throw offscreenFailure("--benchmark-layer requires --benchmark.")
         }
-        if temporal != .off {
-            guard mode == .rt4, !progressive, accumulate == nil, referenceSamples == nil,
-                [1, 2, 4].contains(sampling.samples)
-            else {
-                throw offscreenFailure(
-                    "Bounded temporal accumulation requires fixed 1, 2, or 4 spp in RT4 without progressive accumulation."
-                )
-            }
-        } else if freshOnly {
+        if let issue = pathSettings.temporalCompatibilityIssue { throw offscreenFailure(issue) }
+        if temporal == .off && freshOnly {
             throw offscreenFailure("--fresh-only requires --temporal bounded.")
         }
         if dayAt != nil || rainAt != nil {
@@ -715,6 +731,7 @@ func runRaytrace(_ arguments: [String]) throws {
               RT4 sequence: [--motion-stress fast|camera|combined|cut]
               RT4 accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
               RT4 reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
+              Lamp emission: [--street-lamp-emission lambertian|AIM_DEGREES,EXPONENT,TRANSVERSE_SHARPNESS]
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
               RT4 temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
               Ocean Drive transitions: [--day-at FRAME] [--rain-at FRAME] [--sequence-step SECONDS]
