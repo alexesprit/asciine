@@ -23,6 +23,7 @@ struct ReefTracePigments {
                     arms.insert(slot)
                 }
                 if index == 0 && (20..<100).contains(owner) { scales[slot] = coral }
+                if index == 7 && owner == 99 { scales[slot] = anemone * anemoneBody }
                 if index == 1 {
                     scales[slot] = sandScale
                     sand.insert(slot)

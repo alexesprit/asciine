@@ -57,7 +57,17 @@ extension ReefScene: PathTracingScene {
                 encoder.setBytes(&light, length: MemoryLayout<V3>.stride, index: 1)
             }, compositesOverVolume: false)
         var revision = environmentRevision
-        let originalMeshes = [motion.mesh, sand, lower, upper, mantle, particle, bubbleMesh]
+        let base = world.anemone.base
+        let baseMaterial = material(TraceMaterial(pigment: world.palette.anemone * 0.67))
+        let rockMaterial = material(TraceMaterial(pigment: world.palette.crevice * 0.50))
+        let rocks = world.anemone.crevice
+        let rockTag = UInt32(AnemoneCrevice.owner) << 8 | 2
+        let baseMesh = TraceMesh(
+            vertices: (base.vertices + rocks).map { TraceVertex(position: $0.position, normal: $0.normal) },
+            indices: base.indices + rocks.indices.map { UInt32(base.vertices.count + $0) },
+            faces: Array(repeating: TraceFace(tag: 0x6302, material: baseMaterial), count: base.indices.count / 3)
+                + Array(repeating: TraceFace(tag: rockTag, material: rockMaterial), count: rocks.count / 3))
+        let originalMeshes = [motion.mesh, sand, lower, upper, mantle, particle, bubbleMesh, baseMesh]
         var sandAlternates: [UInt32: UInt32] = [:]
         if sunlit {
             for slot in Set(sand.faces.map(\.material)).sorted() {
@@ -94,7 +104,7 @@ extension ReefScene: PathTracingScene {
         let scattering = options.scattering ?? diagnostics.scattering
         return TraceScene(
             meshes: meshes, materials: sunlit ? calibratedMaterials() : materials,
-            instanceCapacity: 5 + initialSnowCount + 48, deformation: motion.deformation, overlay: backdrop,
+            instanceCapacity: 6 + initialSnowCount + 48, deformation: motion.deformation, overlay: backdrop,
             compositeStyle: {
                 sunlit
                     ? ReefSunlit.style(
@@ -187,7 +197,11 @@ extension ReefScene: PathTracingScene {
                 mesh: 4, tag: 0x602, materialBase: 0, translation: mantle,
                 linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 4),
         ]
-        instances.reserveCapacity(5 + snowCount + min(world.bubbles.count, 48))
+        instances.append(
+            TraceInstance(
+                mesh: 7, tag: 0, materialBase: 0, translation: .zero,
+                linear: matrix_identity_float3x3, normal: matrix_identity_float3x3, id: 5))
+        instances.reserveCapacity(6 + snowCount + min(world.bubbles.count, 48))
 
         func particle(_ position: V3, radius: Float, mesh: Int, material: UInt32, tag: UInt32, id: UInt64)
             -> TraceInstance
@@ -202,13 +216,13 @@ extension ReefScene: PathTracingScene {
             let flake = world.snow[index]
             let radius = 0.012 + 0.006 * sin(world.time * flake.sp + flake.ph)
             instances.append(
-                particle(flake.p, radius: radius, mesh: 5, material: snowMaterial, tag: 0x702, id: UInt64(i) + 5))
+                particle(flake.p, radius: radius, mesh: 5, material: snowMaterial, tag: 0x702, id: UInt64(i) + 6))
         }
         for bubble in world.bubbles.lazy.filter({ $0.delay <= 0 }).prefix(48) {
             instances.append(
                 particle(
                     bubble.p, radius: 0.011 + min(bubble.size, 1) * 0.022, mesh: 6, material: bubbleMaterial,
-                    tag: 0x802, id: bubble.id + 5 + UInt64(snowCount)))
+                    tag: 0x802, id: bubble.id + 6 + UInt64(snowCount)))
         }
         return instances
     }

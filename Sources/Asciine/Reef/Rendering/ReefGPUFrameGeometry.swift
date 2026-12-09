@@ -4,7 +4,6 @@ import Metal
 final class ReefGPUFrameGeometry {
     private static let fishRings = 34
     private static let fishSides = 22
-    private static let armSides = 8
     private static let fishVertices = fishRings * fishSides
     // Two eyes and up to 72 dorsal, 72 anal, 32 paired-fin and 21 tail rays.
     private static let maxFishRays = 72 + 72 + 32 + 21
@@ -61,7 +60,8 @@ final class ReefGPUFrameGeometry {
         MemoryLayout<Frame>.stride == 112 && MemoryLayout<Frame>.offset(of: \.counts) == 80
             && MemoryLayout<Frame>.offset(of: \.bubbleCount) == 96 && MemoryLayout<CoralStroke>.stride == 48
             && MemoryLayout<Particle>.stride == 32 && MemoryLayout<Particle>.offset(of: \.speedOrDelay) == 16
-            && Anemone.nodes == 12
+            && MemoryLayout<SIMD2<Float>>.stride == 8
+            && Anemone.nodes == 12 && Anemone.sides == 8 && Anemone.tipLength == 1.08
     }
 
     init?(device: MTLDevice) {
@@ -105,7 +105,7 @@ final class ReefGPUFrameGeometry {
             base += rings * sides + (capped ? 1 : 0)
         }
 
-        for _ in scene.anemone.arms { tube(rings: Anemone.nodes + 1, sides: Self.armSides, capped: true) }
+        for _ in scene.anemone.arms { tube(rings: Anemone.nodes + 1, sides: Anemone.sides, capped: true) }
         tube(rings: Self.fishRings, sides: Self.fishSides, capped: false)
 
         var corals: [CoralStroke] = []
@@ -124,11 +124,11 @@ final class ReefGPUFrameGeometry {
                         bAndGlyph: vector(tip, Float(i % 3 == 0 ? ch("o") : ch("*"))), tint: tint))
             }
         }
-        let armParams = scene.anemone.arms.map { SIMD2($0.rad, $0.bright) }
+        let armProfiles = scene.anemone.arms.flatMap(\.profile)
         guard let indexBuffer = input(indices),
-            let coralBuffer = input(corals), let armBuffer = input(armParams),
+            let coralBuffer = input(corals), let armBuffer = input(armProfiles),
             let nodes = device.makeBuffer(
-                length: max(1, armParams.count * Anemone.nodes) * MemoryLayout<V3>.stride,
+                length: max(1, armProfiles.count) * MemoryLayout<V3>.stride,
                 options: [.storageModeShared, .cpuCacheModeWriteCombined]),
             let surfaces = device.makeBuffer(length: base * 32, options: .storageModePrivate)
         else { return nil }

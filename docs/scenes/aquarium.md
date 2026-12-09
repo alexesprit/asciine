@@ -4,8 +4,8 @@ Aquarium is the public scene name and `aquarium` is its CLI identifier.
 The implementation lives in [Reef](../../Sources/Asciine/Reef). `ReefScene`
 owns per-view framing and publishes scene data to the rendering adapters.
 `ReefWorld` advances fish, fins, clam, tentacles, bubbles, and marine snow
-on the simulation clock. The fixed scene geometry includes the sand and
-coral.
+on the simulation clock. The fixed scene geometry includes the sand,
+coral, and anemone base.
 
 ## Geometry and materials
 
@@ -15,6 +15,20 @@ points. Trace fish bodies and fins have indexed surfaces with rest-pose
 materials. The body uses fish pigment and material detail from the rest pose.
 Fin pigment tints light from both sides. In transport, a fin splits its
 diffuse contribution between reflection and thin-surface transmission.
+
+`AnemoneBase` supplies a single static body to CPU raster, Metal raster, and
+path tracing. Its buried foot flares into an asymmetric, folded oral disc.
+Two low rock surfaces conceal part of the foot while leaving space below the
+forward-facing roots. Tentacle roots sit just inside triangles sampled on the
+disc. The slender chains vary from upright to outward-facing and have
+elongated swellings near their tips.
+The same radius samples drive rendered geometry, fish clearance, and sand
+constraints. The body pigment follows the anemone body controls.
+
+Tentacle nodes follow their current and bend targets with two exponential
+decays. Contact-induced bends fade separately. The scene projects each
+updated node back to its link length and applies fish and sand constraints
+before rendering.
 
 `ReefTrace` puts fish, coral, and tentacles in a world-space deforming mesh.
 Metal evaluates the uploaded fish pose and tentacle nodes into positions and

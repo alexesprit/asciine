@@ -21,8 +21,8 @@ func compareBackends(device: MTLDevice) throws {
     var totalCells = 0
     var glyphDifferences = 0, coverageDifferences = 0, ownerDifferences = 0
     var hudDigitDifferences = 0, rimNeighborDifferences = 0
-    var coverageByMaterial = [0, 0, 0, 0]
-    var exactOwnerGlyphDifferences = [0, 0, 0, 0]
+    var coverageByMaterial = Array(repeating: 0, count: Int(Mat.crevice) + 1)
+    var exactOwnerGlyphDifferences = Array(repeating: 0, count: Int(Mat.crevice) + 1)
     var channelDeltas = [0, 0, 0], channelCounts = [0, 0, 0]
     var maxima = [0, 0, 0]
     var maxDepthDelta: Float = 0, maxLightingDelta: Float = 0
@@ -174,7 +174,7 @@ func compareBackends(device: MTLDevice) throws {
                 for cell in 0..<cpu.count {
                     let tag = word(6, cell * 4)
                     let material = UInt8(truncatingIfNeeded: tag)
-                    guard material <= Mat.arm else { throw failure("Invalid GPU raster material \(material).") }
+                    guard material <= Mat.crevice else { throw failure("Invalid GPU raster material \(material).") }
                     let sameOwner = material == cpu.mat[cell] && UInt16(truncatingIfNeeded: tag >> 8) == cpu.oid[cell]
                     if !sameOwner { owners += 1 }
                     if (material == Mat.empty) != (cpu.mat[cell] == Mat.empty) {
@@ -260,7 +260,7 @@ func compareBackends(device: MTLDevice) throws {
     )
     print("Coverage by material: \(coverageByMaterial). HUD digit changes: \(hudDigitDifferences).")
     print("Same-owner body/arm glyph changes near an owner change: \(rimNeighborDifferences).")
-    print("Same-owner glyph changes by material (empty/direct/body/arm): \(exactOwnerGlyphDifferences).")
+    print("Same-owner glyph changes by material (empty/direct/body/arm/crevice): \(exactOwnerGlyphDifferences).")
     print("Worst frame rates (glyph/coverage): \(worstGlyphRate) / \(worstCoverageRate).")
     print(
         "Same-owner depth/light max error: \(maxDepthDelta) / \(maxLightingDelta); over 0.01: \(depthOutliers) / \(lightOutliers)."

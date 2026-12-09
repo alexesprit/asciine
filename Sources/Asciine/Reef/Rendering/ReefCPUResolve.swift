@@ -89,6 +89,13 @@ extension ReefCPU {
                         buf.color[i] = base * (0.36 + 0.7 * l)
                     }
 
+                case Mat.crevice:
+                    n += 1
+                    let light = buf.lum[i]
+                    let k = min(Int(light * armN), Anemone.ramp.count - 1)
+                    buf.glyph[i] = Anemone.ramp[k]
+                    buf.color[i] = buf.par[i] * (0.18 + 0.43 * light)
+
                 case Mat.arm:
                     let l = buf.lum[i]
                     let e = buf.rim(c, r)

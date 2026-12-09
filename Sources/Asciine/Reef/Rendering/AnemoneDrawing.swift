@@ -2,13 +2,42 @@ import Foundation
 import simd
 
 extension Anemone {
-    func draw(_ buf: CellBuffer, _ cam: Camera, light: V3) {
+    func draw(_ buf: CellBuffer, _ cam: Camera, light: V3, rockTint: V3) {
+        let vertices = base.vertices.map { vertex in
+            let projected = cam.project(vertex.position)
+            return Vtx(
+                s: projected,
+                lum: AnemoneBase.light(normal: vertex.normal, direction: light, depth: projected.z),
+                p: .zero)
+        }
+        buf.measureSubmission {
+            for i in stride(from: 0, to: base.indices.count, by: 3) {
+                buf.tri(
+                    vertices[Int(base.indices[i])], vertices[Int(base.indices[i + 1])],
+                    vertices[Int(base.indices[i + 2])], mat: Mat.arm, oid: 99)
+            }
+        }
+        let rocks = crevice.map { vertex in
+            let projected = cam.project(vertex.position)
+            return Vtx(
+                s: projected, lum: AnemoneCrevice.light(normal: vertex.normal, direction: light, depth: projected.z),
+                p: rockTint)
+        }
+        buf.measureSubmission {
+            for i in stride(from: 0, to: rocks.count, by: 3) {
+                buf.tri(rocks[i], rocks[i + 1], rocks[i + 2], mat: Mat.crevice, oid: AnemoneCrevice.owner)
+            }
+        }
         let n = Anemone.nodes
-        let K = 8
+        let K = Anemone.sides
         var ring = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: (n + 1) * K + 1)
         var sc = [V3](repeating: .zero, count: n)
         var cl = [Float](repeating: 0, count: n)
 
+        let circle = (0..<K).map { j in
+            let angle = Float(j) / Float(K) * TAU
+            return SIMD2(cos(angle), sin(angle))
+        }
         for a in 0..<arms.count {
             let arm = arms[a]
             let id = UInt16(100 + a)
@@ -16,6 +45,7 @@ extension Anemone {
 
             var tipDir = V3(0, 1, 0)
             var tipAxis = V3(0, 0, 0)
+            var tipLight: Float = 0
             for k in 0..<n {
                 let u = Float(k) / Float(n - 1)
                 let ka = max(k - 1, 0), kb = min(k + 1, n - 1)
@@ -28,40 +58,43 @@ extension Anemone {
                 let al = max((ax * ax + ay * ay).squareRoot(), 1e-4)
                 let axis = V3(u, ax / al, ay / al)
 
-                let bulb = 0.2 * exp(-pow((u - 0.9) / 0.09, 2))
-                let r = arm.rad * (1 - 0.28 * u + bulb)
-                let along = 0.08 + 0.92 * smooth(0.02, 0.72, u)
+                let r = arm.profile[k].x
+                let along = arm.profile[k].y
                 let f = armFog(sc[k].z)
-                cl[k] = along * arm.bright * f * 0.9
+                let slope =
+                    (arm.profile[kb].x - arm.profile[ka].x)
+                    / max(simd_distance(arm.pos[kb], arm.pos[ka]), 1e-4)
+                let normalScale = 1 / (1 + slope * slope).squareRoot()
+                cl[k] = along * f * 0.88
                 for j in 0..<K {
-                    let ang = Float(j) / Float(K) * TAU
-                    let nrm = e1 * cos(ang) + e2 * sin(ang)
+                    let radial = e1 * circle[j].x + e2 * circle[j].y
+                    let nrm = (radial - T * slope) * normalScale
                     let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, light))
                     ring[k * K + j] = Vtx(
-                        s: cam.project(arm.pos[k] + nrm * r),
-                        lum: min(along * shade * arm.bright * f, 1),
+                        s: cam.project(arm.pos[k] + radial * r),
+                        lum: min(along * shade * f, 1),
                         p: axis)
                 }
                 if k == n - 1 {
                     tipDir = T
                     tipAxis = axis
-                    // one more, smaller ring to round the tip off
+                    tipLight = along * (0.5 + 0.62 * max(0, simd_dot(T, light)))
                     for j in 0..<K {
-                        let ang = Float(j) / Float(K) * TAU
-                        let nrm = e1 * cos(ang) + e2 * sin(ang)
+                        let radial = e1 * circle[j].x + e2 * circle[j].y
+                        let nrm = radial * 0.72 + T * 0.694
+                        let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, light))
                         ring[n * K + j] = Vtx(
-                            s: cam.project(arm.pos[k] + T * (r * 0.7) + nrm * (r * 0.72)),
-                            lum: arm.bright * f * 0.9,
+                            s: cam.project(arm.pos[k] + T * (r * 0.7) + radial * (r * 0.72)),
+                            lum: min(along * shade * f, 1),
                             p: axis)
                     }
                 }
             }
 
-            let rTip = arm.rad * 0.92
-            let tip = arm.pos[n - 1] + tipDir * (rTip * 1.15)
+            let tip = arm.pos[n - 1] + tipDir * (arm.profile[n - 1].x * Anemone.tipLength)
             let apex = cam.project(tip)
             let apexIndex = (n + 1) * K
-            ring[apexIndex] = Vtx(s: apex, lum: arm.bright * armFog(apex.z), p: tipAxis)
+            ring[apexIndex] = Vtx(s: apex, lum: min(tipLight * armFog(apex.z), 1), p: tipAxis)
             buf.measureSubmission {
                 for k in 0..<n {
                     for j in 0..<K {
@@ -90,5 +123,17 @@ extension Anemone {
                 buf.measureSubmission { buf.filament(p0, p1, oid: id, lumA: lumA, lumB: lumB, par: par) }
             }
         }
+    }
+}
+
+extension AnemoneBase {
+    static func light(normal: V3, direction: V3, depth: Float) -> Float {
+        (0.19 + 0.22 * max(0, simd_dot(normal, direction))) * armFog(depth)
+    }
+}
+
+extension AnemoneCrevice {
+    static func light(normal: V3, direction: V3, depth: Float) -> Float {
+        (0.31 + 0.59 * max(0, simd_dot(normal, direction))) * armFog(depth)
     }
 }

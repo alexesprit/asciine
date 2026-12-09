@@ -30,6 +30,7 @@ struct Particle {
 constant float reefPi = 0x1.921fb4p+1f;
 constant uint fishRings = 34, fishSides = 22;
 constant uint armNodes = 12, armSides = 8;
+constant float armTipLength = 1.08f;
 constant uint armVertices = (armNodes + 1) * armSides + 1;
 constant uint pairedRays = 32, tailRays = 21;
 
@@ -109,39 +110,38 @@ kernel void reef_pose(constant ResolveUniforms &u [[buffer(0)]],
     pose[id] = {float4(world(body.position.xyz, f), body.position.w), body.local};
 }
 
-float armAlong(float t) { return 0.08f + 0.92f * reefSmooth(0.02f, 0.72f, t); }
-
-float armRadius(float radius, float along) {
-    float q = (along - 0.9f) / 0.09f;
-    return radius * (1.0f - 0.28f * along + 0.2f * precise::exp(-(q * q)));
-}
-
-Surface armVertex(uint id, const device float3 *nodes, const device float2 *arms, constant ResolveUniforms &u) {
+Surface armVertex(uint id, const device float3 *nodes, const device float2 *profiles, constant ResolveUniforms &u) {
     uint arm = id / armVertices, v = id % armVertices;
     uint k = min(v / armSides, armNodes - 1);
     const device float3 *spine = nodes + arm * armNodes;
-    float3 a = spine[max(k, 1u) - 1], b = spine[min(k + 1, armNodes - 1)], p = spine[k];
+    const device float2 *profile = profiles + arm * armNodes;
+    uint ka = max(k, 1u) - 1, kb = min(k + 1, armNodes - 1);
+    float3 a = spine[ka], b = spine[kb], p = spine[k];
     float3 t = reefNorm(b - a);
     float along = float(k) / float(armNodes - 1);
     float2 dir = strokeDirection(project(b, u).xy - project(a, u).xy);
     float4 parameters = float4(along, dir, float(3u | ((100u + arm) << 8)));
-    float2 armParams = arms[arm];
+    float r = profile[k].x, light = profile[k].y;
+    float3 sideLight = u.sideDirection.xyz;
     if (v == armVertices - 1) {
-        float3 tip = p + t * (armParams.x * 0.92f * 1.15f);
-        return {float4(tip, armParams.y * armFog(eyeDepth(tip, u))), parameters};
+        float3 tip = p + t * (r * armTipLength);
+        float shade = 0.5f + 0.62f * max(0.0f, dot(t, sideLight));
+        return {float4(tip, min(light * shade * armFog(eyeDepth(tip, u)), 1.0f)), parameters};
     }
     float3 e1 = reefNorm(cross(t, reefNorm(u.camera.xyz - p)), float3(1, 0, 0));
     float3 e2 = cross(e1, t);
     float angle = float(v % armSides) / float(armSides) * (2.0f * reefPi);
-    float3 n = e1 * precise::cos(angle) + e2 * precise::sin(angle);
-    float r = armRadius(armParams.x, along);
+    float3 radial = e1 * precise::cos(angle) + e2 * precise::sin(angle);
     float f = armFog(eyeDepth(p, u));
+    float3 point = p + radial * r;
+    float slope = (profile[kb].x - profile[ka].x) / max(distance(a, b), 1e-4f);
+    float3 normal = (radial - t * slope) * rsqrt(1.0f + slope * slope);
     if (v / armSides == armNodes) {
-        return {float4(p + t * (r * 0.7f) + n * (r * 0.72f), armParams.y * f * 0.9f), parameters};
+        point = p + t * (r * 0.7f) + radial * (r * 0.72f);
+        normal = radial * 0.72f + t * 0.694f;
     }
-    float3 sideLight = u.sideDirection.xyz;
-    float shade = 0.5f + 0.62f * max(0.0f, dot(n, sideLight));
-    return {float4(p + n * r, min(armAlong(along) * shade * armParams.y * f, 1.0f)), parameters};
+    float shade = 0.5f + 0.62f * max(0.0f, dot(normal, sideLight));
+    return {float4(point, min(light * shade * f, 1.0f)), parameters};
 }
 
 Surface fishVertex(uint id, const device FishVertex *pose, constant GeometryFrame &f,
@@ -180,9 +180,9 @@ Detail armFilament(uint id, const device float3 *nodes, const device float2 *arm
                    constant ResolveUniforms &u) {
     uint arm = id / (armNodes - 1), k = id % (armNodes - 1);
     float3 a = nodes[arm * armNodes + k], b = nodes[arm * armNodes + k + 1];
-    float ta = float(k) / float(armNodes - 1), tb = float(k + 1) / float(armNodes - 1);
-    float la = armAlong(ta) * arms[arm].y * armFog(eyeDepth(a, u)) * 0.9f;
-    float lb = armAlong(tb) * arms[arm].y * armFog(eyeDepth(b, u)) * 0.9f;
+    float ta = float(k) / float(armNodes - 1);
+    float la = arms[arm * armNodes + k].y * armFog(eyeDepth(a, u)) * 0.88f;
+    float lb = arms[arm * armNodes + k + 1].y * armFog(eyeDepth(b, u)) * 0.88f;
     return {float4(a, la), float4(b, lb), float4(ta, 0, 0, 0.01f), 3u | ((100u + arm) << 8)};
 }
 
@@ -411,18 +411,18 @@ float3 traceArmNode(const device float4 *nodes, uint i, float3 lastRing) {
     return i == armNodes ? lastRing : nodes[i].xyz;
 }
 
-ReefTraceVertex traceArm(const device float4 *nodes, float radius, int ring, float2 azimuth) {
+ReefTraceVertex traceArm(const device float4 *nodes, int ring, float2 azimuth) {
     if (ring == -1) return {nodes[0].xyz, reefNorm(nodes[0].xyz - nodes[1].xyz)};
     float3 tip = nodes[armNodes - 1].xyz;
     float3 tipDirection = reefNorm(tip - nodes[armNodes - 2].xyz);
-    if (ring == -2) return {tip + tipDirection * (radius * 0.92f * 1.15f), tipDirection};
-    float3 lastRing = tip + tipDirection * (armRadius(radius, 1.0f) * 0.7f);
+    float radius = nodes[armNodes - 1].w;
+    if (ring == -2) return {tip + tipDirection * (radius * armTipLength), tipDirection};
+    float3 lastRing = tip + tipDirection * (radius * 0.7f);
     uint i = uint(ring);
     float3 p = traceArmNode(nodes, i, lastRing);
     float3 a = traceArmNode(nodes, max(i, 1u) - 1, lastRing);
     float3 b = traceArmNode(nodes, min(i + 1, armNodes), lastRing);
-    float r = i == armNodes ? armRadius(radius, 1.0f) * 0.72f
-                            : armRadius(radius, float(i) / float(armNodes - 1));
+    float r = i == armNodes ? radius * 0.72f : nodes[i].w;
     return traceTubeRing(p, reefNorm(b - a), r, azimuth);
 }
 
@@ -468,7 +468,7 @@ kernel void reef_trace_deform(
     float4 start = parameters[shape], end = parameters[shape + 1];
     if (start.w == 0.0f) {
         const device float4 *nodes = parameters + uint(parameters[6].x) + uint(start.x);
-        posed[id] = traceArm(nodes, start.y, int(recipe.y), recipe.zw);
+        posed[id] = traceArm(nodes, int(recipe.y), recipe.zw);
     } else {
         posed[id] = traceCoral(start, end, position.xyz, velocity.xyz, velocity.w, int(recipe.y), recipe.zw);
     }

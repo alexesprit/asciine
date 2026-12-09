@@ -40,7 +40,7 @@ final class ReefCPU: CPURasterAdapter {
     var hudCounter: HUDCounter<UInt32>? { (ReefScene.countLabel, UInt32(charCount)) }
 
     private func drawGeometry(to buf: CellBuffer) {
-        world.anemone.draw(buf, cam, light: scene.environment.sideDirection)
+        world.anemone.draw(buf, cam, light: scene.environment.sideDirection, rockTint: world.palette.crevice)
         world.fish.draw(buf, cam, time: world.time, light: scene.environment.direction)
         drawCorals(buf)
         drawParticles(buf)

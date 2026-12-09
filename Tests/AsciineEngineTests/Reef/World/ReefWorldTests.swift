@@ -75,8 +75,8 @@ extension ReefWorldTests {
             for (arm, root) in zip(world.anemone.arms, roots) {
                 try #require(arm.pos.first == root)
                 try #require(
-                    zip(arm.pos, arm.pos.dropFirst()).allSatisfy {
-                        abs(simd_distance($0, $1) - arm.link) < 0.00001
+                    arm.links.indices.allSatisfy { k in
+                        abs(simd_distance(arm.pos[k], arm.pos[k + 1]) - arm.links[k]) < 0.00001
                     })
             }
         }

@@ -138,6 +138,9 @@ kernel void reef_resolve(
             case 1: cell = {uchar(tag >> 24), v.xyz}; break;
             case 2: cell = body(v.xyz, v.w, neighbors); break;
             case 3: cell = arm(v.xyz, v.w, neighbors.rim(), u); break;
+            case 4:
+                cell = {uchar(armRamp[min(int(v.w * 7.0f), 6)]), v.xyz * (0.18f + 0.43f * v.w)};
+                break;
         }
         cell.color *= u.colorGain.rgb;
         storeCell(cell, p, cells, glow, material == 1u && v.w > 0.0f ? atlasFlag : 0u);

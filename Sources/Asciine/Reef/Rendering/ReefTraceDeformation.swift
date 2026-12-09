@@ -27,11 +27,11 @@ struct ReefTraceDeformation {
         let armBands = (0..<8).map { i in
             material(TraceMaterial(pigment: lerp(palette.anemone * 0.67, palette.anemoneTip, pow(Float(i) / 7, 2.8))))
         }
-        for (i, arm) in world.anemone.arms.enumerated() {
+        for i in world.anemone.arms.indices {
             let rings = Anemone.nodes + 1
             let bands = (0..<rings).map { armBands[min(7, $0 * 8 / Anemone.nodes)] }
             tube(
-                start: SIMD4(Float(i * Anemone.nodes), arm.rad, 0, 0), end: .zero, rings: rings, sides: 8,
+                start: SIMD4(Float(i * Anemone.nodes), 0, 0, 0), end: .zero, rings: rings, sides: Anemone.sides,
                 tag: (UInt32(100 + i) << 8) | 2, materials: bands)
         }
         for (i, coral) in world.corals.enumerated() {
@@ -90,8 +90,8 @@ struct ReefTraceDeformation {
                 data[5] = SIMD4(fish.vel, world.time)
                 var node = data.advanced(by: nodesOffset)
                 for arm in world.anemone.arms {
-                    for position in arm.pos {
-                        node.pointee = SIMD4(position, 0)
+                    for k in arm.pos.indices {
+                        node.pointee = SIMD4(arm.pos[k], arm.profile[k].x)
                         node += 1
                     }
                 }

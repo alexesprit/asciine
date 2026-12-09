@@ -44,6 +44,15 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
     private let geometry: ReefGPUFrameGeometry
     private let statusCount: MTLBuffer
     private let clamStrokes: MTLBuffer
+    private let baseSurfaces, baseIndices: MTLBuffer
+
+    // Matches the scene shader's Surface layout.
+    private struct BaseSurface {
+        // periphery:ignore - Read by the Metal surface vertex shader.
+        let positionAndLight: SIMD4<Float>
+        // periphery:ignore - Read by the Metal surface vertex shader.
+        let parameterAndTag: SIMD4<Float>
+    }
     private(set) var scenePreparationTime: CFTimeInterval = 0
 
     // Metal reads this as the Reef detail vertex shader's Detail struct.
@@ -66,6 +75,8 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         raster.setRenderPipelineState(surfacePipeline)
         raster.setVertexBuffer(draws.surfaces, offset: 0, index: 1)
         raster.drawTriangles(indices: draws.indices, range: 0..<(draws.indices.length / MemoryLayout<UInt32>.stride))
+        raster.setVertexBuffer(baseSurfaces, offset: 0, index: 1)
+        raster.drawTriangles(indices: baseIndices, range: 0..<(baseIndices.length / MemoryLayout<UInt32>.stride))
         raster.setRenderPipelineState(detailPipeline)
         raster.setVertexBuffer(draws.details, offset: 0, index: 1)
         raster.drawPrimitives(type: .triangleStrip, indirectBuffer: draws.drawLayout, indirectBufferOffset: 0)
@@ -99,6 +110,20 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
                 length: ReefClamShape.strokeCount * MemoryLayout<ClamStroke>.stride,
                 options: [.storageModeShared, .cpuCacheModeWriteCombined])
         else { throw SetupError.allocationFailed }
+        let anemone = scene.world.anemone
+        let base = anemone.base
+        let vertexCount = base.vertices.count + anemone.crevice.count
+        let indices = base.indices + anemone.crevice.indices.map { UInt32(base.vertices.count + $0) }
+        guard
+            let baseSurfaces = device.makeBuffer(
+                length: vertexCount * MemoryLayout<BaseSurface>.stride,
+                options: [.storageModeShared, .cpuCacheModeWriteCombined]),
+            let baseIndices = indices.withUnsafeBytes({ bytes in
+                device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+            })
+        else { throw SetupError.allocationFailed }
+        self.baseSurfaces = baseSurfaces
+        self.baseIndices = baseIndices
         self.geometry = geometry
         self.statusCount = statusCount
         self.clamStrokes = clamStrokes
@@ -126,6 +151,24 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         let cam = scene.cam, palette = scene.world.palette, environment = scene.environment
         func vector(_ v: V3, _ w: Float = 0) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, w) }
         let strokes = clamStrokes.contents().bindMemory(to: ClamStroke.self, capacity: ReefClamShape.strokeCount)
+        let anemone = scene.world.anemone
+        let base = anemone.base
+        let surfaces = baseSurfaces.contents().bindMemory(
+            to: BaseSurface.self, capacity: base.vertices.count + anemone.crevice.count)
+        for (i, vertex) in base.vertices.enumerated() {
+            let light = AnemoneBase.light(
+                normal: vertex.normal, direction: environment.sideDirection, depth: cam.project(vertex.position).z)
+            surfaces[i] = BaseSurface(
+                positionAndLight: vector(vertex.position, light), parameterAndTag: SIMD4(0, 0, 0, Float((99 << 8) | 3)))
+        }
+        let rockTag = Float((UInt32(AnemoneCrevice.owner) << 8) | UInt32(Mat.crevice))
+        let rockTint = vector(palette.crevice, rockTag)
+        for (i, vertex) in anemone.crevice.enumerated() {
+            let light = AnemoneCrevice.light(
+                normal: vertex.normal, direction: environment.sideDirection, depth: cam.project(vertex.position).z)
+            surfaces[base.vertices.count + i] = BaseSurface(
+                positionAndLight: vector(vertex.position, light), parameterAndTag: rockTint)
+        }
         var stroke = 0
         ReefClamShape.draw(scene.world.clam) { a, b, color in
             strokes[stroke] = ClamStroke(a: vector(a), b: vector(b), colorAndBias: vector(color))

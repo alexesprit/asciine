@@ -8,10 +8,11 @@ final class ReefWorld {
     struct Palette {
         let light = V3(0.30, 0.37, 0.52)
         let sand = V3(0.56, 0.58, 0.68)
+        var crevice: V3 { sand * AnemoneCrevice.tintMultiplier }
         let coral = rgb(226, 62, 84)
         let coralTip = rgb(236, 96, 60)
-        let anemone = rgb(112, 100, 150)
-        let anemoneTip = rgb(218, 236, 255)
+        let anemone = rgb(142, 85, 124)
+        let anemoneTip = rgb(247, 177, 182)
     }
 
     let palette = Palette()
