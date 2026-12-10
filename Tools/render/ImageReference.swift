@@ -65,13 +65,14 @@ struct ReferenceImage {
             width: fitted.width, height: fitted.height)
     }
 
-    func sample(_ rect: CGRect, method: ReferenceSampling) -> SIMD3<Float> {
-        if method == .center {
-            let x = Int(floor(rect.midX)), y = Int(floor(rect.midY))
-            guard (0..<width).contains(x), (0..<height).contains(y) else { return .zero }
-            let color = pixels[y * width + x]
-            return SIMD3(color.x, color.y, color.z)
-        }
+    func sampleNearest(_ rect: CGRect) -> SIMD3<Float> {
+        let x = Int(floor(rect.midX)), y = Int(floor(rect.midY))
+        guard (0..<width).contains(x), (0..<height).contains(y) else { return .zero }
+        let color = pixels[y * width + x]
+        return SIMD3(color.x, color.y, color.z)
+    }
+
+    func sampleBox(_ rect: CGRect) -> SIMD3<Float> {
         // Exact box integration of piecewise-constant source pixels in linear light.
         // Divide by the full footprint, retaining black outside the fitted image.
         let x0 = max(0, Int(floor(rect.minX))), x1 = min(width, Int(ceil(rect.maxX)))
@@ -88,10 +89,6 @@ struct ReferenceImage {
         }
         return SIMD3<Float>(sum / Double(rect.width * rect.height))
     }
-}
-
-enum ReferenceSampling: String, CaseIterable {
-    case center, area
 }
 
 /// Maps image luminance to measured Classic atlas ink. The production scalar
