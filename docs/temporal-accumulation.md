@@ -109,6 +109,12 @@ Use `raytrace --benchmark` for performance measurements of a single configuratio
 or `Tools/raytrace/benchmark.sh` for the fixed raster and path tracing suite.
 Keep capture and measurement outputs under `build/`.
 
+The temporal runner reads each renderer's `raytrace --help` to select the
+path-tracing mode it accepts. This lets a current tool compare with older
+binaries. Scoring reads the original recorded arguments and artifact hashes.
+When adding a stage to a historical run with its original renderer build,
+the runner repeats the historical spelling from the completed stage.
+
 ### Read the scores
 
 Independent 512-spp references restart on each output frame and use

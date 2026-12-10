@@ -29,10 +29,27 @@ package enum TemporalCompare {
             "--scene ocean-drive --time-of-day 23:00 --rain-mode off --rain-at 8 --sequence-step 0.5 --require-assets",
     ]
 
-    // Keep the path-tracing alias for historical renderer binaries and exact command provenance.
     package static let commonArguments = [
-        "--mode", "rt4", "--size", "720x450", "--denser", "--time", "7.25", "--bounces", "2",
+        "--mode", "path-tracing", "--size", "720x450", "--denser", "--time", "7.25", "--bounces", "2",
     ]
+
+    private static let historicalRendererArguments: [String] = {
+        var arguments = commonArguments
+        arguments[1] = "rt4"
+        return arguments
+    }()
+
+    package static func rendererArguments(help: String) throws -> [String] {
+        let words = help.split(whereSeparator: \.isWhitespace)
+        if let mode = words.indices.first(where: { words[$0] == "[--mode" || words[$0] == "--mode" }),
+            words.indices.contains(mode + 1)
+        {
+            let choices = words[mode + 1].split(whereSeparator: { $0 == "|" || $0 == "]" })
+            if choices.contains("path-tracing") { return commonArguments }
+            if choices.contains("rt4") { return historicalRendererArguments }
+        }
+        throw DiagnosticError("Renderer help advertises no supported path-tracing mode.")
+    }
 
     package static let minFrames: [String: Int] = ["cut": 13, "light-step": 13, "wetting": 9]
     package static let stageDirectories: [String: String] = ["capture": "captures", "benchmark": "timing"]
@@ -544,16 +561,16 @@ package enum TemporalCompare {
     }
 
     private static func buildCommand(
-        binary: URL, fixture: String, spp: Int, seed: UInt32, denoise: String = "off"
+        binary: URL, common: [String], fixture: String, spp: Int, seed: UInt32, denoise: String = "off"
     ) -> [String] {
         let resolved = binary.standardizedFileURL.resolvingSymlinksInPath().path
         let fixtureArgs = (fixtures[fixture] ?? "").split(separator: " ").map(String.init)
-        return [resolved, "raytrace"] + commonArguments + [
+        return [resolved, "raytrace"] + common + [
             "--denoise", denoise, "--samples", String(spp), "--seed", String(seed),
         ] + fixtureArgs
     }
 
-    private static func runSubprocess(folder: URL, command: [String]) throws {
+    private static func runSubprocess(folder: URL, command: [String], announce: Bool = true) throws {
         let fileManager = FileManager.default
         guard !fileManager.fileExists(atPath: folder.path) else {
             throw DiagnosticError("Output directory already exists: \(folder.path)")
@@ -583,8 +600,10 @@ package enum TemporalCompare {
             let logText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? "Command failed"
             throw DiagnosticError(logText)
         }
-        print(folder.path)
-        fflush(stdout)
+        if announce {
+            print(folder.path)
+            fflush(stdout)
+        }
     }
 
     private static func captureSeries(folder: URL, command: [String], frames: Int) throws {
@@ -597,6 +616,15 @@ package enum TemporalCompare {
         try runSubprocess(folder: folder, command: args)
     }
 
+    private static func rendererHelp(binary: URL, folder: URL? = nil) throws -> String {
+        let output = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            if folder == nil { try? FileManager.default.removeItem(at: output) }
+        }
+        try runSubprocess(folder: output, command: [binary.path, "raytrace", "--help"], announce: folder != nil)
+        return try String(contentsOf: output.appendingPathComponent("run.log"), encoding: .utf8)
+    }
+
     private static func executeStage(_ options: inout Options) throws {
         let stage = options.stage
         let output = options.output
@@ -606,40 +634,47 @@ package enum TemporalCompare {
         for name in selectedFixtures {
             fixtureMap[name] = fixtures[name]
         }
+        let artifactsDir = output.appendingPathComponent(stageDirectories[stage]!)
+        if FileManager.default.fileExists(atPath: artifactsDir.path) {
+            throw DiagnosticError("\(stage) output already exists in \(output.path)")
+        }
+        let receipt = output.appendingPathComponent("\(stage)-provenance.json")
+        guard !FileManager.default.fileExists(atPath: receipt.path) else {
+            throw DiagnosticError("\(stage) provenance already exists in \(output.path)")
+        }
+        let peer = try stageRecord(output: output, stage: other)
+        let renderer = try fingerprint(binary: options.renderer)
+        let common: [String]
+        if peer?.renderer == renderer && peer?.common == historicalRendererArguments {
+            // Replay the exact arguments of a successful peer stage with the same renderer build.
+            common = historicalRendererArguments
+        } else {
+            common = try rendererArguments(help: rendererHelp(binary: options.renderer))
+        }
         var record = StageRecord(
             version: 1,
             stage: stage,
-            renderer: try fingerprint(binary: options.renderer),
+            renderer: renderer,
             host: [ProcessInfo.processInfo.hostName, ProcessInfo.processInfo.operatingSystemVersionString],
-            common: commonArguments,
+            common: common,
             fixtures: fixtureMap,
             seeds: options.seeds,
             referenceSeeds: options.referenceSeeds,
             frames: stage == "capture" ? options.frames : options.timingFrames
         )
 
-        let stageDirName = stageDirectories[stage]!
-        let artifactsDir = output.appendingPathComponent(stageDirName)
-        if FileManager.default.fileExists(atPath: artifactsDir.path) {
-            throw DiagnosticError("\(stage) output already exists in \(output.path)")
-        }
-        let peer = try stageRecord(output: output, stage: other)
         let pair = stagePair(stage: stage, current: record, peer: peer)
         try checkStages(capture: pair.capture, benchmark: pair.benchmark)
         if let peer {
             try verifyArtifacts(output: output, stage: other, record: peer)
         }
 
-        let receipt = output.appendingPathComponent("\(stage)-provenance.json")
-        guard !FileManager.default.fileExists(atPath: receipt.path) else {
-            throw DiagnosticError("\(stage) provenance already exists in \(output.path)")
-        }
         try encodePrettyJSON(record).write(to: receipt)
 
         if stage == "capture" {
-            try captureMatrix(options)
+            try captureMatrix(options, common: common)
         } else {
-            try runBenchmarkMatrix(options)
+            try runBenchmarkMatrix(options, common: common)
         }
 
         if try fingerprint(binary: options.renderer) != record.renderer {
@@ -671,14 +706,14 @@ package enum TemporalCompare {
         _ = try FileManager.default.replaceItemAt(receipt, withItemAt: temporary)
     }
 
-    private static func captureMatrix(_ options: Options) throws {
+    private static func captureMatrix(_ options: Options, common: [String]) throws {
         for fixture in options.fixtures ?? [] {
             for seed in options.seeds {
                 let caseDir = options.output
                     .appendingPathComponent("captures")
                     .appendingPathComponent(fixture)
                     .appendingPathComponent(String(seed))
-                let base = buildCommand(binary: options.renderer, fixture: fixture, spp: 64, seed: seed)
+                let base = buildCommand(binary: options.renderer, common: common, fixture: fixture, spp: 64, seed: seed)
                 for referenceSeed in options.referenceSeeds {
                     try captureSeries(
                         folder: caseDir.appendingPathComponent("reference-\(referenceSeed)"),
@@ -689,7 +724,8 @@ package enum TemporalCompare {
                     try captureSeries(
                         folder: caseDir.appendingPathComponent(config.name),
                         command: buildCommand(
-                            binary: options.renderer, fixture: fixture, spp: Int(config.spp), seed: seed)
+                            binary: options.renderer, common: common, fixture: fixture, spp: Int(config.spp), seed: seed
+                        )
                             + ["--temporal", config.mode],
                         frames: options.frames)
                 }
@@ -697,7 +733,7 @@ package enum TemporalCompare {
         }
     }
 
-    private static func runBenchmarkMatrix(_ options: Options) throws {
+    private static func runBenchmarkMatrix(_ options: Options, common: [String]) throws {
         let seed = options.seeds[0]
         for fixture in options.fixtures ?? [] {
             for spp in [1, 2, 4] {
@@ -708,7 +744,7 @@ package enum TemporalCompare {
                         .appendingPathComponent(fixture)
                         .appendingPathComponent("\(mode)-\(spp)")
                     let cmd =
-                        buildCommand(binary: options.renderer, fixture: fixture, spp: spp, seed: seed)
+                        buildCommand(binary: options.renderer, common: common, fixture: fixture, spp: spp, seed: seed)
                         + ["--temporal", mode, "--benchmark", "--benchmark-frames", String(options.timingFrames)]
                     try runSubprocess(folder: folder, command: cmd)
                 }
@@ -730,10 +766,13 @@ package enum TemporalCompare {
         guard !baselineAssets.isEmpty && baselineAssets == currentAssets else {
             throw DiagnosticError("Parity requires matching bundled Ocean Drive assets.")
         }
-        let helpFolder = options.output.appendingPathComponent("baseline-help")
-        try runSubprocess(folder: helpFolder, command: [baseline.path, "raytrace", "--help"])
-        let help = try String(contentsOf: helpFolder.appendingPathComponent("run.log"), encoding: .utf8)
-        let usesLegacyClock = !help.contains("--time-of-day") && help.contains("--ocean-time")
+        let renderers = try binaries.map { name, binary in
+            let help = try rendererHelp(binary: binary, folder: options.output.appendingPathComponent("\(name)-help"))
+            return (
+                name, binary, try rendererArguments(help: help),
+                !help.contains("--time-of-day") && help.contains("--ocean-time")
+            )
+        }
         let fields = ["tags.u32", "normal-depth.f32", "cells.rgba8", "attributes.f32", "raw-attributes.f32"]
         for fixture in options.fixtures ?? ["frozen", "noon", "wet"] {
             for denoise in ["off", "adaptive"] {
@@ -743,10 +782,10 @@ package enum TemporalCompare {
                         .appendingPathComponent(fixture)
                         .appendingPathComponent(denoise)
                         .appendingPathComponent(String(spp))
-                    for (name, binary) in binaries {
+                    for (name, binary, common, usesLegacyClock) in renderers {
                         var command = buildCommand(
-                            binary: binary, fixture: fixture, spp: spp, seed: 7, denoise: denoise)
-                        if name == "baseline", usesLegacyClock, let clock = command.firstIndex(of: "--time-of-day") {
+                            binary: binary, common: common, fixture: fixture, spp: spp, seed: 7, denoise: denoise)
+                        if usesLegacyClock, let clock = command.firstIndex(of: "--time-of-day") {
                             command[clock] = "--ocean-time"
                         }
                         try captureSeries(

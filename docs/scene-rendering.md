@@ -171,7 +171,7 @@ The `raytrace` subcommand uses `--mode` to select a raster backend, a diagnostic
 | `mirror` | Diagnostic shadowing plus one ideal reflection on reflective surfaces. Use the reflection output to identify what the secondary ray hits. |
 | `path-tracing` | The full light-transport estimator, with configurable sampling, bounces, denoising, and accumulation. |
 
-Older commands using `rt1`, `rt2`, `rt3`, and `rt4` continue to select `visibility`, `shadows`, `mirror`, and `path-tracing` respectively. Capture manifests retain the exact invocation. The temporal comparison runner uses `rt4` when invoking renderers so it can replay older binaries and keep command provenance comparable.
+Update older commands to use the descriptive mode names above. Capture manifests retain the exact invocation, so older captures and benchmark results can still be read. Temporal comparisons select each renderer's advertised path-tracing spelling, including the spelling required by an older baseline executable. See the [temporal provenance workflow](temporal-accumulation.md#capture-and-compare).
 
 ### Time of Day
 

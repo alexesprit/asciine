@@ -293,31 +293,24 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
-    @Test func historicalTracingAliasesPreserveCapturesAndRecordedArguments() throws {
+    @Test func canonicalTracingModesCaptureTheirDiagnosticOutputs() throws {
         let files = FileManager.default
-        let root = files.temporaryDirectory.appendingPathComponent("asciine-trace-aliases-\(UUID().uuidString)")
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-trace-modes-\(UUID().uuidString)")
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
 
-        for (canonical, alias) in [
-            ("visibility", "rt1"), ("shadows", "rt2"), ("mirror", "rt3"), ("path-tracing", "rt4"),
-        ] {
-            let first = try capture(root, canonical, ["--mode", canonical])
-            let second = try capture(root, alias, ["--mode", alias])
-            let actual = try TemporalCapture(folder: second).meta
-            let expected = try TemporalCapture(folder: first).meta
-            #expect(actual.arguments.contains(alias))
-            #expect(expected.arguments.contains(canonical))
-            #expect(actual.planes == expected.planes)
-            for plane in expected.planes {
-                #expect(
-                    try Data(contentsOf: first.appendingPathComponent(plane))
-                        == Data(contentsOf: second.appendingPathComponent(plane)))
-            }
+        for mode in ["visibility", "shadows", "mirror", "path-tracing"] {
+            let folder = try capture(root, mode, ["--mode", mode])
+            let metadata = try TemporalCapture(folder: folder).meta
+            let modeIndex = try #require(metadata.arguments.firstIndex(of: "--mode"))
+            #expect(metadata.arguments[modeIndex + 1] == mode)
             #expect(
-                try Data(contentsOf: root.appendingPathComponent(canonical + ".png"))
-                    == Data(contentsOf: root.appendingPathComponent(alias + ".png")))
+                files.fileExists(atPath: folder.appendingPathComponent("reflections.png").path) == (mode == "mirror"))
         }
+
+        let invalid = try RenderCLIHelper.run(["raytrace", "--mode", "unknown"])
+        #expect(invalid.status != 0)
+        #expect(invalid.stderr.contains("Expected --mode cpu|raster|visibility|shadows|mirror|path-tracing."))
     }
 
     @Test func rejectsAmbiguousCameraBenchmarkConfigurations() throws {

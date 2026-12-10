@@ -41,16 +41,6 @@ struct RaytraceOptions {
 
         static let arguments = allCases.map(\.rawValue).joined(separator: "|")
 
-        init?(argument: String) {
-            switch argument {
-            case "rt1": self = .visibility
-            case "rt2": self = .shadows
-            case "rt3": self = .mirror
-            case "rt4": self = .pathTracing
-            default: self.init(rawValue: argument)
-            }
-        }
-
         var title: String {
             switch self {
             case .cpu: return "CPU rasterization"
@@ -340,7 +330,7 @@ struct RaytraceOptions {
                     moonAngleDegrees = deg
                     oceanOptions = true
                 case "--mode":
-                    guard let mode = Mode(argument: value) else {
+                    guard let mode = Mode(rawValue: value) else {
                         throw offscreenFailure("Expected --mode \(Mode.arguments).")
                     }
                     self.mode = mode
@@ -848,7 +838,6 @@ func runRaytrace(_ arguments: [String]) throws {
             """
             asciine-render raytrace [--scene aquarium|spheres|ocean-drive] [--mode \(RaytraceOptions.Mode.arguments)] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)] [--scale N]
               Diagnostics: visibility (default), shadows, mirror.
-              Compatibility aliases: rt1=visibility, rt2=shadows, rt3=mirror, rt4=path-tracing.
               Legacy alias: --denser (0.5).
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               Aquarium: [--aquarium-diagnostics '{"directional":4,"sky":0.4,"sandRamp":1}'] (session-only multipliers)

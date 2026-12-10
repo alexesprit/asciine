@@ -183,6 +183,20 @@ struct TemporalDiagnosticsTests {
         }
     }
 
+    @Test func rendererModeComesFromAdvertisedChoices() throws {
+        let current = "asciine-render raytrace [--mode visibility|shadows|mirror|path-tracing]"
+        let historical = "asciine-render raytrace [--mode rt1|rt2|rt3|rt4]"
+        let transitional = "asciine-render raytrace [--mode path-tracing|rt4]"
+        #expect(try TemporalCompare.rendererArguments(help: current) == TemporalCompare.commonArguments)
+        #expect(try TemporalCompare.rendererArguments(help: transitional) == TemporalCompare.commonArguments)
+        var historicalArguments = TemporalCompare.commonArguments
+        historicalArguments[1] = "rt4"
+        #expect(try TemporalCompare.rendererArguments(help: historical) == historicalArguments)
+        #expect(throws: DiagnosticError.self) {
+            try TemporalCompare.rendererArguments(help: "Old results: rt4")
+        }
+    }
+
     @Test func stageProvenanceAndArtifacts() throws {
         let (root, folder, _) = try Self.makeFixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -191,7 +205,7 @@ struct TemporalDiagnosticsTests {
             stage: "capture",
             renderer: ["render": "a"],
             host: ["test"],
-            common: ["--mode", "rt4"],
+            common: ["--mode", "path-tracing"],
             fixtures: ["camera": "camera", "cut": "cut"],
             seeds: [7, 23],
             device: "Fixture")
@@ -199,7 +213,7 @@ struct TemporalDiagnosticsTests {
             stage: "benchmark",
             renderer: ["render": "a"],
             host: ["test"],
-            common: ["--mode", "rt4"],
+            common: ["--mode", "path-tracing"],
             fixtures: ["camera": "camera"],
             seeds: [7],
             device: "Fixture")
@@ -207,19 +221,19 @@ struct TemporalDiagnosticsTests {
 
         let mismatched: [TemporalCompare.StageRecord] = [
             TemporalCompare.StageRecord(
-                stage: "benchmark", renderer: ["render": "b"], host: ["test"], common: ["--mode", "rt4"],
+                stage: "benchmark", renderer: ["render": "b"], host: ["test"], common: ["--mode", "path-tracing"],
                 fixtures: ["camera": "camera"], seeds: [7], device: "Fixture"),
             TemporalCompare.StageRecord(
-                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "rt1"],
+                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "visibility"],
                 fixtures: ["camera": "camera"], seeds: [7], device: "Fixture"),
             TemporalCompare.StageRecord(
-                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "rt4"],
+                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "path-tracing"],
                 fixtures: ["camera": "camera"], seeds: [7], device: "Other"),
             TemporalCompare.StageRecord(
-                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "rt4"],
+                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "path-tracing"],
                 fixtures: ["camera": "camera"], seeds: [8], device: "Fixture"),
             TemporalCompare.StageRecord(
-                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "rt4"],
+                stage: "benchmark", renderer: ["render": "a"], host: ["test"], common: ["--mode", "path-tracing"],
                 fixtures: ["camera": "combined"], seeds: [7], device: "Fixture"),
         ]
         for bad in mismatched {
