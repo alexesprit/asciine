@@ -1,20 +1,13 @@
 import Foundation
 import simd
 
-/// Object space geometry stays fixed. Both backends can draw each sphere by
-/// scaling and translating the same indexed unit sphere.
+/// Indexed unit sphere in object space, shared by Spheres and Reef.
 struct SphereMesh {
     struct Vertex {
         let position, normal: V3
     }
     let vertices: [Vertex]
     let indices: [UInt32]
-
-    static let ground = SphereMesh(
-        vertices: [V3(-9, 0, 3), V3(9, 0, 3), V3(9, 0, -10), V3(-9, 0, -10)].map {
-            Vertex(position: $0, normal: V3(0, 1, 0))
-        },
-        indices: [0, 1, 2, 0, 2, 3])
 
     static let sphere: SphereMesh = {
         let slices = 24, stacks = 16

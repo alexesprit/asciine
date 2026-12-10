@@ -11,7 +11,8 @@ struct SphereDraws {
                 let sphere = IndexedBuffers(
                     device: device, vertices: SphereMesh.sphere.vertices, indices: SphereMesh.sphere.indices),
                 let ground = IndexedBuffers(
-                    device: device, vertices: SphereMesh.ground.vertices, indices: SphereMesh.ground.indices)
+                    device: device, vertices: SpheresScene.groundMesh.vertices, indices: SpheresScene.groundMesh.indices
+                )
             else { return nil }
             self.sphere = sphere
             self.ground = ground

@@ -27,7 +27,7 @@ struct SphereMeshTests {
     }
 
     @Test func groundIsFlatWithUpwardWinding() {
-        let mesh = SphereMesh.ground
+        let mesh = SpheresScene.groundMesh
         #expect(mesh.vertices.allSatisfy { $0.position.y == 0 && $0.normal == V3(0, 1, 0) })
         for i in [0, 3] {
             let p = mesh.indices[i..<i + 3].map { mesh.vertices[Int($0)].position }
