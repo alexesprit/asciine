@@ -1,3 +1,4 @@
+import AppKit
 import Compression
 import CryptoKit
 import Foundation
@@ -193,7 +194,7 @@ struct SnapshotInspectCLITests {
 
         let fixture: [String: Any] = [
             "backend": "gpu", "preset": "test", "seed": 7, "tick": 90, "ticksPerSecond": 60,
-            "width": 3, "height": 2, "cols": 2, "rows": 1, "cellWidth": 2, "cellHeight": 2,
+            "width": 5, "height": 3, "cols": 3, "rows": 2, "cellWidth": 2, "cellHeight": 2,
             "scale": 1, "lowest": 0, "denser": false,
         ]
         let frame: [String: Any] = ["input": fixture, "camera": Array(repeating: 0, count: 16)]
@@ -203,15 +204,23 @@ struct SnapshotInspectCLITests {
         let manifestData = try JSONSerialization.data(withJSONObject: manifest)
         try manifestData.write(to: capture.appendingPathComponent("manifest.json"))
 
-        // Background followed by a shaded cell owned by 0x1234.
-        var raw = Data([0, 1, 0, 0, 0, 2, 0x34, 0x12])
-        for value: Float in [0, 1, 0, 0.75] {
+        // Literal row-major owners: requested, other, uncovered;
+        // other, requested, requested. The uncovered cell deliberately carries
+        // the requested ID so material-zero exclusion is independently checked.
+        var raw = Data([1, 1, 0, 1, 1, 1])  // Coverage plane.
+        raw.append(
+            Data([
+                2, 0x34, 0x12, 2, 0x34, 0x00, 0, 0x34, 0x12,
+                2, 0x34, 0x00, 2, 0x34, 0x12, 2, 0x34, 0x12,
+            ]))
+        for value: Float in Array(repeating: 1, count: 6) + Array(repeating: 0.75, count: 6) {
             var bits = value.bitPattern.littleEndian
             withUnsafeBytes(of: &bits) { raw.append(contentsOf: $0) }
         }
-        raw.append(Data(repeating: 0, count: 24))
-        raw.append(Data([0, UInt8(ascii: "#") - 32, 0, 0, 0, 12, 34, 56]))
-        raw.append(Data(repeating: 0, count: 8 + 24))
+        raw.append(Data(repeating: 0, count: 6 * 12))  // Material parameters.
+        raw.append(Data(repeating: UInt8(ascii: "#") - 32, count: 6))
+        raw.append(Data(Array(repeating: [UInt8(12), 34, 56], count: 6).flatMap { $0 }))
+        raw.append(Data(repeating: 0, count: 6 * 4 + 5 * 3 * 4))  // Glow and composite.
 
         let compressed = try (raw as NSData).compressed(using: .zlib) as Data
         try compressed.write(to: capture.appendingPathComponent("gpu-test-90.stages.zlib"))
@@ -219,7 +228,7 @@ struct SnapshotInspectCLITests {
         let baseArgs = ["snapshot", "inspect", capture.path, "--backend", "gpu", "--tick", "90", "--owner"]
         let result = try RenderCLIHelper.run(baseArgs + ["4660"], cwd: capture)
         try #require(result.status == 0, "\(result.stderr)")
-        for expected in ["Visible cells: 1 of 2", "#0C2238 (1)", "Glyph counts: # 1", "0.750 / 0.750 / 0.750"] {
+        for expected in ["Visible cells: 3 of 6", "#0C2238 (3)", "Glyph counts: # 3", "0.750 / 0.750 / 0.750"] {
             #expect(result.stdout.contains(expected), "Missing \(expected) in \(result.stdout)")
         }
 
@@ -228,11 +237,30 @@ struct SnapshotInspectCLITests {
             (UInt32(png[16]) << 24) | (UInt32(png[17]) << 16) | (UInt32(png[18]) << 8) | UInt32(png[19])
         let pngHeight =
             (UInt32(png[20]) << 24) | (UInt32(png[21]) << 16) | (UInt32(png[22]) << 8) | UInt32(png[23])
-        #expect(pngWidth == 6 && pngHeight == 2)
+        #expect(pngWidth == 10 && pngHeight == 3)
+        let image = try #require(NSBitmapImageRep(data: png))
+        // The 6x4 pixel grid is centered in a 5x3 viewport: one pixel is
+        // clipped from the left and top (half-cell padding rounds outward).
+        // The right panel is white for selected cells, black otherwise.
+        #expect(image.bitsPerSample == 8)
+        let expected = [
+            [255, 0, 0, 0, 0],
+            [0, 255, 255, 255, 255],
+            [0, 255, 255, 255, 255],
+        ]
+        for y in 0..<3 {
+            for x in 0..<5 {
+                var channels = [Int](repeating: 0, count: image.samplesPerPixel)
+                image.getPixel(&channels, atX: x + 5, y: y)
+                #expect(
+                    Array(channels.prefix(3)) == Array(repeating: expected[y][x], count: 3),
+                    "mask pixel (\(x),\(y))")
+            }
+        }
 
         let zeroResult = try RenderCLIHelper.run(baseArgs + ["0"], cwd: capture)
         try #require(zeroResult.status == 0, "\(zeroResult.stderr)")
-        #expect(zeroResult.stdout.contains("Visible cells: 0 of 2"))
+        #expect(zeroResult.stdout.contains("Visible cells: 0 of 6"))
 
         let duplicate = try RenderCLIHelper.run(baseArgs + ["4660"], cwd: capture)
         #expect(duplicate.status != 0)

@@ -86,6 +86,31 @@ Verify physical monitor arrangement, hotplug, system screen saver activation and
 
 The raytrace `--benchmark-layer` option orders a native window, and `make check-fps` orders its benchmark window outside the desktop bounds. The system saver energy benchmark can replace the installed saver and settings temporarily, activate the screen saver, close System Settings, and post a dismissal key. These are separate from correctness verification.
 
+## Independent rendering expectations
+
+The required Metal suite keeps transfer and transition checks separate from small
+independent rendering oracles in `HDRStabilizationTests.swift`. A literal 2×2
+cell grid exercises the production ASCII presenter with nonzero origin, clipped
+cells, distinct atlas texels and half-float extended-range RGB. Expected pixels
+use display-space coverage blending over black; existing linear-light tests
+check the separate sRGB transfer contract. A sparse CPU HDR source checks the
+15-cell compact glow footprint and energy, normalized atlas bytes and quantized
+HUD tint independently of the upload arrays. Upload checks still verify transfer.
+The HDR transition matrix requires the requested effective configuration and a
+real path tracer for every tracing frame; unsupported required integration
+configurations fail explicitly rather than accepting fallback.
+
+The split-grid path-tracing fixture requires the orange sphere's identity at
+interior cells on both sides of the display seam before comparing covered depths.
+The snapshot inspector CLI fixture decodes its PNG and checks the complete small
+owner mask against literal rows, including clipping, orientation, high owner
+bytes and background exclusion.
+
+These fixtures establish specific spatial and numerical contracts. Repeated
+outputs and CPU/GPU parity remain consistency checks. Offscreen float output does
+not establish physical-display EDR behavior, and these tests do not replace
+approved visual references or validate every scene's artistic appearance.
+
 ## Engine performance
 
 Use [offscreen engine benchmarking](engine-performance.md) for deterministic CPU rasterization, Metal rasterization, and path tracing comparisons. Run `make check-performance` to test the orchestration and result contract without executing performance trials.

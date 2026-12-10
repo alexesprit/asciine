@@ -1702,6 +1702,22 @@ private func checkSpanningPathTracing(device: MTLDevice) throws {
     let continuous = try draw(region("continuous", x: 0, width: 640))
     let first = try draw(left), second = try draw(right)
     try traceCheck(world.tick == 292, "Rendering the split grid leaves the shared tick unchanged")
+    // At tick 292 the orange sphere is centered at approximately
+    // (1.769, 0.635, -0.4), radius 0.8. The orthographic camera projects
+    // its center to (82.46,20.70) in the continuous 160x40 grid.
+    // These interior cells straddle the display seam at column 80; their
+    // transverse distance from the sphere axis is <0.17 world units.
+    // Tag 0x202 identifies the first sphere (ground is 0x102).
+    for (col, split) in [(78, first), (82, second)] {
+        let i = 20 * continuous.grid.cols + col
+        let j = 20 * split.grid.cols + col % split.grid.cols
+        try traceCheck(
+            continuous.pixels.tag(i) == 0x202 && split.pixels.tag(j) == 0x202,
+            "Split-grid interior orange sphere occupancy at column \(col)")
+        try traceCheck(
+            continuous.pixels.depth(i).isFinite && continuous.pixels.depth(i) > 0,
+            "Split-grid interior sphere has positive forward depth")
+    }
     for row in 0..<continuous.grid.rows {
         for col in 0..<continuous.grid.cols {
             let i = row * continuous.grid.cols + col
