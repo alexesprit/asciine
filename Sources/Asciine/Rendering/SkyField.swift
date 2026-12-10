@@ -54,7 +54,7 @@ struct SkyField: Equatable {
         let color: V3
     }
 
-    /// CPU mirror of `skyCloudSample` in `SkyField.h`, reusing `Core.swift`'s `vnoise`.
+    /// CPU mirror of `skyCloudSample` in `SkyField.h`, using `vnoise` in `RandomAndNoise.swift`.
     func cloudSample(origin: V3, direction: V3) -> CloudSample {
         let coverage = cloudShape.x
         let density = cloudShape.y

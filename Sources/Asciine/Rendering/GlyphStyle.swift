@@ -1,5 +1,7 @@
 import Foundation
 
+@inline(__always) func ch(_ s: Unicode.Scalar) -> UInt8 { UInt8(s.value) }
+
 package enum GlyphStyle: String, CaseIterable {
     case classic, blocks, eighths, dots, lines
 

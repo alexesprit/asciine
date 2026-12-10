@@ -2,15 +2,6 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct CameraRay {
-    float4 positionAndNear;
-    float4 forwardAndFar;
-    float4 firstCell;
-    float4 stepX;
-    float4 stepY;
-};
-static_assert(sizeof(CameraRay) == 80, "Match the Swift CameraRay layout");
-
 struct SkyField {
     float4 skyLow;              // rgb = horizon color, w = enabled (> 0.5)
     float4 skyHigh;             // rgb = zenith color, w = horizon gradient power
@@ -57,13 +48,6 @@ static inline float skyCloudFBM(float2 uv) {
     float2 uv2 = float2(uv.x * 1.364f - uv.y * 3.962f, uv.x * 3.962f + uv.y * 1.364f) + float2(-29.1f, 19.4f);
     float n2 = skyVNoise(uv2.x, uv2.y);
     return 0.56f * n0 + 0.29f * n1 + 0.15f * n2;
-}
-
-static inline void cameraCellRay(uint2 p, constant CameraRay &cam, thread float3 &origin, thread float3 &dir) {
-    float3 displacement = cam.firstCell.xyz + float(p.x) * cam.stepX.xyz + float(p.y) * cam.stepY.xyz;
-    bool ortho = cam.firstCell.w != 0.0f;
-    origin = cam.positionAndNear.xyz + (ortho ? displacement : float3(0.0f));
-    dir = ortho ? cam.forwardAndFar.xyz : normalize(cam.forwardAndFar.xyz + displacement);
 }
 
 struct SkyCloudSample {

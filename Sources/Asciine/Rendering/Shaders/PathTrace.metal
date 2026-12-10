@@ -1,4 +1,5 @@
 #include "ASCIISky.h"
+#include "Camera.h"
 #include "DisplayTransfer.h"
 #include <metal_raytracing>
 using namespace raytracing;
@@ -733,6 +734,7 @@ constant float3 temporalLuma = float3(0.2126f, 0.7152f, 0.0722f);
 static ray makePrimaryRay(uint2 p, constant CameraRay &cam, thread float &forward) {
     ray primary;
     cameraCellRay(p, cam, primary.origin, primary.direction);
+    // Convert forward depths to distances along the normalized world-space ray.
     forward = dot(primary.direction, cam.forwardAndFar.xyz);
     primary.min_distance = cam.positionAndNear.w / forward;
     primary.max_distance = cam.forwardAndFar.w / forward;
