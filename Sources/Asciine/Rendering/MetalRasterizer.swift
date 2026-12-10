@@ -23,6 +23,7 @@ protocol RasterGridFrame {
     var resolve: MTLComputePipelineState { get }
     var rasterDepth: MetalRasterDepth { get }
     func draw(on raster: MTLRenderCommandEncoder)
+    /// Bind the scene inputs. MetalRasterizer supplies the fixed grid texture slots.
     func bindResolve(_ encoder: MTLComputeCommandEncoder)
     var hudCounter: HUDCounter<MTLBuffer>? { get }
 }
@@ -162,6 +163,7 @@ final class MetalRasterizer {
                     bind: { glowTextures.bind(step, index: index, final: final, on: $0) })
             else { return false }
         }
+        // HUD glyphs are written after the scene glow.
         if layout.height > 0 {
             let start = cpuProfile != nil ? threadCPUTime() : 0
             let width = cells.width - 5

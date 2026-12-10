@@ -30,6 +30,7 @@ static inline float glyphIndex(uchar glyph, uint atlasFlag = 0) {
 }
 
 static inline void writeGlyph(Cell cell, uint2 p, texture2d<float, access::write> cells, uint atlasFlag = 0) {
+    // Same cell format as CPUGrid.pack. Alpha stores the atlas index.
     cells.write(float4(packRGB(cell.color), glyphIndex(cell.glyph, atlasFlag)), p);
 }
 
@@ -41,6 +42,7 @@ static inline void storeCell(Cell cell, uint2 p, texture2d<float, access::write>
 
 struct SurfaceVaryings {
     float4 position [[position]];
+    // Reef and Spheres preserve affine surface attributes. Ocean Drive uses StreetVaryings.
     float4 attributes [[center_no_perspective]];
     uint tag [[flat]];
 };

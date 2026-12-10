@@ -10,6 +10,7 @@ static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
     return glyphMarginFromClip(p, size, clip, camera.positionAndNear.w);
 }
 
+// Per-cell glyph hysteresis. PathTraceTemporal.h holds reprojected radiance history.
 struct GlyphHistory {
     float4 surface;
     uint4 identity;

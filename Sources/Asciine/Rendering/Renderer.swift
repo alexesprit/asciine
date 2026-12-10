@@ -225,6 +225,7 @@ final class SceneRenderer {
         discardPathTracing()
     }
 
+    /// Rasterize, resolve and pack the CPU grid before `draw` uploads it.
     @discardableResult
     func renderCPU(_ scene: RenderScene, measure: Bool = false, profile: CPUFrameProfile? = nil) -> FrameTimings? {
         if cpu == nil || cpuScene !== scene { cpu = scene.cpuBackend?.makeCPU(); cpuScene = scene }
@@ -244,8 +245,8 @@ final class SceneRenderer {
                 glow: glow, packing: CACurrentMediaTime() - start - glow) : nil
     }
 
-    /// Encode one frame of `scene` into `pass`; the scene must have been
-    /// built for this renderer's grid.
+    /// Encode one frame of a scene built for this grid. CPU callers prepare
+    /// the cell data with `renderCPU`. GPU preparation runs in this call.
     func draw(
         scene: RenderScene, pass: MTLRenderPassDescriptor, present drawable: MTLDrawable?,
         profileStages: Bool = false, measureGeometry: Bool = false,

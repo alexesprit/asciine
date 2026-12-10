@@ -11,11 +11,13 @@ struct FrameTimings {
 protocol CPURasterAdapter: AnyObject {
     var output: CPUGrid { get }
     var hudCounter: HUDCounter<UInt32>? { get }
+    /// Draw into the cell buffer and resolve glyphs and colors for CPUGrid.pack.
     func render(measure: Bool, profile: CPUFrameProfile?) -> (geometry: Double, resolve: Double)
 }
 
 protocol MetalRasterAdapter {
     var scenePreparationTime: CFTimeInterval { get }
+    /// Prepare resources and encode any scene work that precedes the raster pass.
     func prepare(
         command: MTLCommandBuffer, timings: GPUStageTimings?, measureGeometry: Bool, collectStatus: Bool,
         cpuProfile: CPUFrameProfile?

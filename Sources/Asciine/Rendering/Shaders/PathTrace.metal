@@ -46,6 +46,7 @@ struct Hit {
 struct DeformingHit { uint primitive; float u, v; };
 static_assert(sizeof(DeformingHit) == 12, "Match the host deforming input stride");
 
+// Swift upload layouts are TraceMaterialUniforms and TraceFrameUniforms in TraceUniforms.swift.
 struct Material {
     float3 pigment;
     float reflectivity;
@@ -89,6 +90,7 @@ static_assert(sizeof(AreaLight) == 80 && __builtin_offsetof(AreaLight, cumulativ
 constant uint randomLightPick = 0xffffffffu;
 
 struct Face { uint tag, material, areaLightIndex; };
+// TraceAcceleration writes vertex/index/face/material offsets and the tag and persistent instance ID.
 struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; float3x3 linear; };
 static_assert(__builtin_offsetof(Material, emissionTangent) == 32, "Match directional emission uniforms");
 static_assert(__builtin_offsetof(Geometry, linear) == 96, "Match directional emission instance transform");
@@ -198,6 +200,7 @@ static float3 environmentRadiance(float3 origin, float3 direction, constant Ligh
     return mix(lighting.skyLow, lighting.skyHigh, saturate(direction.y));
 }
 
+// W carries relative illumination for glyph selection. RGB * W reconstructs linear radiance.
 static float4 resolveInput(float3 radiance, float3 pigment) {
     constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     float illumination = max(0.001f, saturate(dot(radiance, luma) / max(0.000001f, dot(pigment, luma))));
@@ -483,10 +486,12 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
 }
 
 struct TemporalFrame {
+    // Deterministic surface radiance and its primary blocker are used to check history.
     packed_float3 direct;
     uint blocker;
+    // RGB includes sampled area lights and bounced transport. W is the second luminance moment.
     float4 stochasticAndMoment;
-    // A zero forward depth indicates that no paths were traced.
+    // XYZ is the world-space geometric normal. W is forward depth, zero when no paths were traced.
     float4 surface;
 };
 static_assert(sizeof(TemporalFrame) == 48, "Match the host temporal input stride");
@@ -667,6 +672,7 @@ kernel void path_trace_v3(
         historyGuide.write(reflected, p);
     }
     uint tag = hit.tag;
+    // Shared by temporal and glyph resolve. Low 16 bits select material, high 16 bits select instance.
     materialSlots.write((hit.slot << 16) | hit.material, p);
     if (!usesTemporal) attributes.write(value, p);
     tags.write(tag, p);

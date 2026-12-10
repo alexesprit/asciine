@@ -5,7 +5,8 @@ struct RasterRange {
     @inline(__always) func contains(_ z: Float) -> Bool { z >= near && z < far }
 }
 
-/// Screen-space interpolation and the CPU attachment both use a smaller-is-nearer depth.
+/// CPU visibility interpolates -1/z for perspective and z for orthographic projection.
+/// Here z is forward depth and smaller encoded values are nearer.
 enum RasterDepth {
     case reciprocal, linear
 

@@ -1,6 +1,6 @@
 import simd
 
-// These layouts mirror Material and Lighting in PathTrace.metal.
+// Mirrors Material in PathTrace.metal. TraceAcceleration uploads the material table.
 struct TraceMaterialUniforms {
     // periphery:ignore - Read by the Metal path tracing kernels.
     let pigment: V3
@@ -66,6 +66,7 @@ struct TraceMaterialUniforms {
     }
 }
 
+// Mirrors ResolvePresentation in PathTraceResolve.h, bound by PathTracer at buffer 9.
 struct TraceResolveUniforms {
     // periphery:ignore - Read by the Metal resolve kernel.
     let linearLight: UInt32
@@ -73,6 +74,7 @@ struct TraceResolveUniforms {
     let outputTransform: UInt32
 }
 
+// Mirrors Lighting in PathTrace.metal. PathTracer binds it for trace and glyph resolve.
 struct TraceFrameUniforms {
     // periphery:ignore - Read by the Metal path tracing kernels.
     let direction: V3
@@ -105,7 +107,7 @@ struct TraceFrameUniforms {
     // periphery:ignore - Read by the Metal resolve kernel.
     let toneCompression: Float
     let exportedSpotlightCount: UInt32
-    // periphery:ignore - Read by path_trace.
+    // periphery:ignore - Read by path_trace_v3.
     let lightBins: UInt32
     let secondaryDirection: V3
     let secondaryDirectional: V3
@@ -139,7 +141,7 @@ struct TraceFrameUniforms {
 }
 
 struct TraceAtmosphereUniforms {
-    // periphery:ignore - Read by path_trace_v2.
+    // periphery:ignore - Read by path_trace_v3.
     let hazeColorAndDensity: SIMD4<Float>
     // periphery:ignore - Read by path_trace_v2.
     let hazeMaxAndEmissionKeep: SIMD4<Float>

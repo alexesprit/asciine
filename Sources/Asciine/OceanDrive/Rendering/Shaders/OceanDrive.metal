@@ -35,6 +35,7 @@ struct VehiclePose { float3 origin; float3x3 rotation; };
 struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
 struct StreetVaryings {
     float4 position [[position]];
+    // OceanDriveCPU pairs affine attribute/z interpolation with reciprocal-depth correction.
     float4 attributes [[center_perspective]];
     uint tag [[flat]];
 };

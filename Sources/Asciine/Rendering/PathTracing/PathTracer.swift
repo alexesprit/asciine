@@ -6,12 +6,13 @@ struct RaytraceSampling: Equatable {
     var samples: UInt32 = 1
     var bounces: UInt32 = 2
     var seed: UInt32 = 7
-    // periphery:ignore - Read by path_trace.
+    // periphery:ignore - Read by path_trace_v3.
     var firstSample: UInt32 = 0
     var history: UInt32 = 0
 }
 
 private struct TemporalMotion {
+    // Rigid: current world hit to prior world. Deforming: prior mesh vertex to prior world.
     var priorPoint: simd_float4x4
     // periphery:ignore - Read by path_temporal_v2.
     let priorNormal: simd_float3x3
@@ -57,10 +58,10 @@ private struct TemporalMotion {
 
 private struct TemporalResources {
     let pipeline: MTLComputePipelineState
-    let frames: MTLBuffer
+    let frames: MTLBuffer  // TemporalFrame inputs written by path_trace_v3
     let deformedHits: MTLBuffer?
     let glyphMotionMargins: MTLBuffer?
-    let historyA, historyB: MTLBuffer
+    let historyA, historyB: MTLBuffer  // TemporalHistory, ping-ponged by path_temporal_v2
     let motion: MTLBuffer
     let diagnostics: [MTLTexture]
 
@@ -117,11 +118,14 @@ final class PathTracer {
     private let attenuatesLight: Bool
     private let metrics: GridMetrics
     private let trace, resolve, blur: MTLComputePipelineState
-    private let attributes, rawAttributes, tags, materialSlots, glowA, glowB: MTLTexture
-    private let diagnostics, effects, indirect: MTLTexture?
+    // Both use the packed radiance/illumination representation in resolveInput.
+    private let filteredAttributes, unfilteredAttributes: MTLTexture
+    private let tags, packedMaterialSlots: MTLTexture
+    private let glowA, glowB: MTLTexture
+    private let diagnostics, effects, sampledRadiance: MTLTexture?
     private let volume: MTLTexture?
     let spotlightIrradiance: MTLTexture?
-    private let glyphHistory: MTLBuffer?
+    private let glyphHistory: MTLBuffer?  // Same-cell hysteresis in path_resolve_v3.
     private let historyGuide: MTLTexture?
     private var hasGlyphHistory = false
     private var lastOutputTransform: TraceOutputTransform?
@@ -136,7 +140,7 @@ final class PathTracer {
     }
     private let accumulation: MTLBuffer?
     private let temporal: TemporalResources?
-    private var historyParity = false
+    private var radianceHistoryParity = false
     private var previousDeformRefits: Int?
     private var invalidateTransport = true
     private var sampling: RaytraceSampling
@@ -284,17 +288,18 @@ final class PathTracer {
             return texture
         }
 
-        attributes = try texture(.rgba32Float)
-        rawAttributes = filter ? try texture(.rgba32Float) : attributes
+        // The trace or temporal pass writes directly to the final attributes when filtering is off.
+        filteredAttributes = try texture(.rgba32Float)
+        unfilteredAttributes = filter ? try texture(.rgba32Float) : filteredAttributes
         tags = try texture(.r32Uint)
-        materialSlots = try texture(.r32Uint)
+        packedMaterialSlots = try texture(.r32Uint)
         historyGuide = reflectionHistory ? try texture(.r32Uint) : nil
         glowA = try texture(.rgba32Float)
         glowB = try texture(.rgba32Float)
         let needsGuides = settings.diagnostics || settings.denoise != .off
         diagnostics = needsGuides ? try texture(.rgba32Float) : nil
         effects = needsGuides ? try texture(.rgba32Float) : nil
-        indirect = settings.denoise != .off ? try texture(.rgba32Float) : nil
+        sampledRadiance = settings.denoise != .off ? try texture(.rgba32Float) : nil
         volume = scattersLight ? try texture(.rgba32Float) : nil
         spotlightIrradiance =
             input.exportsSpotlightIrradiance && settings.pass == .transport
@@ -425,6 +430,7 @@ final class PathTracer {
             encoder.endEncoding()
         }
         let currentPose = adaptiveGlyphs || temporal != nil ? (camera: camera, instances: instances) : nil
+        // path_trace_v3 writes visibility plus trace attributes or TemporalFrame records.
         try dispatch(trace, stage: .trace) { encoder in
             acceleration.bind(encoder)
             acceleration.bindLights(encoder)
@@ -457,16 +463,17 @@ final class PathTracer {
                     encoder.setBytes(&surface, length: MemoryLayout<TraceSurfaceWaves>.stride, index: 17)
                 }
             }
-            encoder.setTexture(rawAttributes, index: 0)
+            encoder.setTexture(unfilteredAttributes, index: 0)
             encoder.setTexture(tags, index: 1)
             encoder.setTexture(diagnostics, index: 2)
             encoder.setTexture(effects, index: 3)
-            encoder.setTexture(indirect, index: 4)
-            encoder.setTexture(materialSlots, index: 5)
+            encoder.setTexture(sampledRadiance, index: 4)
+            encoder.setTexture(packedMaterialSlots, index: 5)
             encoder.setTexture(spotlightIrradiance, index: 7)
             if let volume { encoder.setTexture(volume, index: 8) }
             if let historyGuide { encoder.setTexture(historyGuide, index: 6) }
         }
+        // Bounded history reads the previous surface's radiance and writes a new per-cell history.
         if let temporal {
             let prior = previousPose
             var priorView = gridProjection(prior?.camera ?? camera, cols: metrics.cols, rows: metrics.rows)
@@ -486,8 +493,8 @@ final class PathTracer {
             var control = SIMD2(temporalReset.rawValue, sampling.samples)
             try dispatch(temporal.pipeline, stage: .temporal) { encoder in
                 encoder.setBuffer(temporal.frames, offset: 0, index: 0)
-                encoder.setBuffer(historyParity ? temporal.historyB : temporal.historyA, offset: 0, index: 1)
-                encoder.setBuffer(historyParity ? temporal.historyA : temporal.historyB, offset: 0, index: 2)
+                encoder.setBuffer(radianceHistoryParity ? temporal.historyB : temporal.historyA, offset: 0, index: 1)
+                encoder.setBuffer(radianceHistoryParity ? temporal.historyA : temporal.historyB, offset: 0, index: 2)
                 encoder.setBuffer(temporal.motion, offset: 0, index: 3)
                 acceleration.bindGeometry(encoder, index: 4)
                 acceleration.bindMaterials(encoder, index: 5)
@@ -503,7 +510,9 @@ final class PathTracer {
                 if attenuatesLight, var medium {
                     encoder.setBytes(&medium, length: MemoryLayout<TraceMedium>.stride, index: 15)
                 }
-                for (index, texture) in [rawAttributes, indirect, tags, materialSlots].enumerated() {
+                // path_temporal_v2 textures 0…3: attributes, scatter, tags, materialSlots.
+                let textures = [unfilteredAttributes, sampledRadiance, tags, packedMaterialSlots]
+                for (index, texture) in textures.enumerated() {
                     encoder.setTexture(texture, index: index)
                 }
                 for (index, texture) in temporal.diagnostics.enumerated() {
@@ -511,13 +520,16 @@ final class PathTracer {
                 }
             }
         }
+        // Resolve filters and maps radiance, selects the glyph, and seeds glow.
         try dispatch(resolve, stage: .resolve) { encoder in
-            for (index, texture) in [grid.cells, glowA, indirect == nil ? nil : attributes, tags].enumerated() {
+            // path_resolve_v3 textures 0…3: cells, glow, optional filtered attributes, tags.
+            let textures = [grid.cells, glowA, sampledRadiance == nil ? nil : filteredAttributes, tags]
+            for (index, texture) in textures.enumerated() {
                 encoder.setTexture(texture, index: index)
             }
             acceleration.bindMaterials(encoder, index: 2)
             encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 3)
-            encoder.setTexture(materialSlots, index: 7)
+            encoder.setTexture(packedMaterialSlots, index: 7)
             if let historyGuide { encoder.setTexture(historyGuide, index: 9) }
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 6)
             encoder.setBytes(&presentationSky, length: MemoryLayout<SkyField>.stride, index: 8)
@@ -526,10 +538,10 @@ final class PathTracer {
                 exposure: stage == PathTracingSettings.Pass.transport.rawValue ? input.resolveExposure : 1,
                 outputTransform: outputTransform.shaderValue)
             encoder.setBytes(&presentation, length: MemoryLayout<TraceResolveUniforms>.stride, index: 9)
-            encoder.setTexture(rawAttributes, index: 8)
+            encoder.setTexture(unfilteredAttributes, index: 8)
             if let volume { encoder.setTexture(volume, index: 10) }
-            if let indirect {
-                encoder.setTexture(indirect, index: 4)
+            if let sampledRadiance {
+                encoder.setTexture(sampledRadiance, index: 4)
                 encoder.setTexture(diagnostics, index: 5)
                 encoder.setTexture(effects, index: 6)
                 if let glyphHistory {
@@ -552,13 +564,14 @@ final class PathTracer {
                 }
             }
         }
+        // Scene overlays can edit resolved cells before the shared glow blur and compositor.
         if let overlay, volume == nil || overlay.compositesOverVolume, overlay.active() {
             guard let encoder = command.makeComputeCommandEncoder() else {
                 throw PathTracingError("Could not encode the scene overlay.")
             }
             encoder.setComputePipelineState(overlay.pipeline)
             encoder.setTexture(grid.cells, index: 0)
-            encoder.setTexture(attributes, index: 1)
+            encoder.setTexture(filteredAttributes, index: 1)
             encoder.setTexture(tags, index: 2)
             encoder.setTexture(spotlightIrradiance, index: 3)
             overlay.bind(encoder)
@@ -584,7 +597,7 @@ final class PathTracer {
                 try acceleration.snapshotDeformation(command)
                 previousDeformRefits = acceleration.deformRefits
             }
-            historyParity.toggle()
+            radianceHistoryParity.toggle()
             invalidateTransport = false
         }
         previousPose = currentPose
@@ -608,7 +621,7 @@ final class PathTracer {
 
     var diagnosticTextures: [MTLTexture] {
         guard let diagnostics, let effects else { return [] }
-        return [diagnostics, tags, grid.cells, attributes, effects, materialSlots, rawAttributes]
+        return [diagnostics, tags, grid.cells, filteredAttributes, effects, packedMaterialSlots, unfilteredAttributes]
             + (temporal?.diagnostics ?? [])
             + (volume.map { [$0] } ?? [])
     }

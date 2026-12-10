@@ -22,9 +22,10 @@ struct CameraRaster {
     private func intersection(_ a: Vtx, _ b: Vtx, fraction: Float, plane: Float, affine: Bool) -> Vtx {
         var position = lerp(a.s, b.s, fraction)
         position.z = plane
-        // Affine triangle attributes follow projected weights. Detail endpoints follow world-edge weights.
-        let t = affine && !camera.orthographic ? fraction * b.s.z / plane : fraction
-        return Vtx(s: position, lum: lerp(a.lum, b.lum, t), p: lerp(a.p, b.p, t))
+        // Convert the view-space edge fraction to its projected fraction for affine
+        // triangle attributes. Detail endpoints follow the original edge.
+        let attributeFraction = affine && !camera.orthographic ? fraction * b.s.z / plane : fraction
+        return Vtx(s: position, lum: lerp(a.lum, b.lum, attributeFraction), p: lerp(a.p, b.p, attributeFraction))
     }
 
     @inline(__always) private func encoded(_ vertex: Vtx) -> Vtx {

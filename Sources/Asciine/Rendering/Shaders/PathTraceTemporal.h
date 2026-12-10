@@ -5,13 +5,14 @@ enum TemporalEvent : uint {
 };
 
 struct TemporalMotion {
+    // Matches PathTracer's current-world or prior-mesh-local to prior-world transform.
     float4x4 priorPoint;
     float3x3 priorNormal;
 };
 static_assert(sizeof(TemporalMotion) == 112, "Match the host motion stride");
 
 struct TemporalHistory {
-    float4 radianceAndQ;
+    float4 radianceAndQ;  // W is the sum of squared normalized sample weights.
     float4 surface;
     uint4 identity;
     packed_float3 direct;

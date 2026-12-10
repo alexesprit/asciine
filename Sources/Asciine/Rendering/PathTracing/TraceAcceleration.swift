@@ -4,6 +4,8 @@ import simd
 
 final class TraceAcceleration {
     private struct Geometry {
+        // Mirrors Geometry in PathTrace.metal. Offsets count vertices, indices,
+        // faces and material entries in the shader tables.
         // periphery:ignore - Read by the trace and resolve kernels.
         let offsets: SIMD4<UInt32>
         // periphery:ignore - Read by the trace and resolve kernels.
@@ -108,6 +110,7 @@ final class TraceAcceleration {
         self.materialCount = materialCount
         self.meshMaterialLimits = meshMaterialLimits
         self.needsInstanceTag = needsInstanceTag
+        // Pack mesh data and the shader's face, material and area-light tables.
         func upload<T>(_ values: [T]) throws -> MTLBuffer { try Self.upload(values, device: device) }
         let vertices = try upload(scene.meshes.flatMap(\.vertices))
         let indices = try upload(scene.meshes.flatMap(\.indices))
@@ -147,6 +150,7 @@ final class TraceAcceleration {
         }
         self.offsets = offsets
         triangleCount = Int(cursor.z)
+        // Metal builds a primitive acceleration structure for each mesh.
         let descriptors = scene.meshes.enumerated().map { index, mesh in
             let offset = offsets[index]
             let triangle = MTLAccelerationStructureTriangleGeometryDescriptor()
@@ -245,6 +249,7 @@ final class TraceAcceleration {
         guard let encoder = command.makeAccelerationStructureCommandEncoder() else {
             throw PathTracingError("Could not encode acceleration structure construction.")
         }
+        // Build primitives first, then the top-level structure that instances them.
         for (index, primitive) in primitives.enumerated() {
             encoder.build(
                 accelerationStructure: primitive, descriptor: descriptors[index], scratchBuffer: temporary,
@@ -412,6 +417,7 @@ final class TraceAcceleration {
                 $0.translation != $1.translation || $0.linear != $1.linear
             }
         Self.write(next, offsets: offsets, transforms: transforms, geometry: geometry)
+        // Deformation changes vertex data before either acceleration structure can be refitted.
         if let deformer, let pose, deformed {
             try deformer.encode(pose, into: vertices, command: command, timings: timings)
         }
@@ -424,6 +430,7 @@ final class TraceAcceleration {
                     destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
                 deformRefits += 1
             }
+            // A top-level refit updates placement or bounds with stable membership.
             if sameMembership {
                 encoder.refit(
                     sourceAccelerationStructure: structure, descriptor: instances,
@@ -445,6 +452,7 @@ final class TraceAcceleration {
     }
 
     func bind(_ encoder: MTLComputeCommandEncoder) {
+        // path_trace_v3 uses buffer 0 for the instance structure and 1…5 for its shader tables.
         encoder.setAccelerationStructure(structure, bufferIndex: 0)
         for primitive in primitives { encoder.useResource(primitive, usage: .read) }
         for (index, buffer) in [vertices, indices, faces, geometry, materials].enumerated() {
@@ -453,6 +461,7 @@ final class TraceAcceleration {
     }
 
     func bindLights(_ encoder: MTLComputeCommandEncoder) {
+        // path_trace_v3 searches the area-light CDF in this table.
         encoder.setBuffer(areaLights.buffer, offset: 0, index: 10)
     }
 

@@ -13,7 +13,7 @@ final class OceanDriveCPU: CPURasterAdapter {
     private var projectedCamera: Camera?
 
     private struct Projection {
-        let screen, weights: V3
+        let position, sourceWeights: V3
     }
 
     private struct Triangle {
@@ -24,7 +24,7 @@ final class OceanDriveCPU: CPURasterAdapter {
 
     private var triangles: [Triangle] = []
     private static let ramp = Array(".:-=+*#%@".utf8)
-    private static let perspectiveLight: UInt8 = 128
+    private static let preweightedAttributes: UInt8 = 128
 
     init(scene: OceanDriveScene) {
         self.scene = scene
@@ -68,26 +68,28 @@ final class OceanDriveCPU: CPURasterAdapter {
     private func project(_ source: OceanDriveIndexedMesh.Triangle) -> [Projection] {
         let camera = scene.cam
         let i = source.indices
+        // Clip in view space and carry weights relative to the original triangle's vertices.
         let points = [
-            Projection(screen: camera.viewPosition(posed[Int(i.x)].position), weights: V3(1, 0, 0)),
-            Projection(screen: camera.viewPosition(posed[Int(i.y)].position), weights: V3(0, 1, 0)),
-            Projection(screen: camera.viewPosition(posed[Int(i.z)].position), weights: V3(0, 0, 1)),
+            Projection(position: camera.viewPosition(posed[Int(i.x)].position), sourceWeights: V3(1, 0, 0)),
+            Projection(position: camera.viewPosition(posed[Int(i.y)].position), sourceWeights: V3(0, 1, 0)),
+            Projection(position: camera.viewPosition(posed[Int(i.z)].position), sourceWeights: V3(0, 0, 1)),
         ]
         let near = OceanDriveScene.rasterRange.near
         let polygon: [Projection]
-        if points.allSatisfy({ $0.screen.z >= near }) {
+        if points.allSatisfy({ $0.position.z >= near }) {
             polygon = points
         } else {
-            polygon = RasterPlane(z: near).clip(points, depth: { $0.screen.z }) { a, b, t in
-                var view = lerp(a.screen, b.screen, t)
+            polygon = RasterPlane(z: near).clip(points, depth: { $0.position.z }) { a, b, t in
+                var view = lerp(a.position, b.position, t)
                 view.z = near
-                return Projection(screen: view, weights: lerp(a.weights, b.weights, t))
+                return Projection(position: view, sourceWeights: lerp(a.sourceWeights, b.sourceWeights, t))
             }
         }
+        // From here, x/y are grid coordinates and z is negative reciprocal forward depth.
         return polygon.map {
-            var screen = camera.projectView($0.screen, near: near)
+            var screen = camera.projectView($0.position, near: near)
             screen.z = RasterDepth.reciprocal.encode(screen.z)
-            return Projection(screen: screen, weights: $0.weights)
+            return Projection(position: screen, sourceWeights: $0.sourceWeights)
         }
     }
 
@@ -137,20 +139,21 @@ final class OceanDriveCPU: CPURasterAdapter {
             || shade.colorA != shade.colorB || shade.colorA != shade.colorC
         func corner(_ point: Projection) -> Vtx {
             if smooth {
-                let w = point.weights
-                let invZ = -point.screen.z
-                let light = simd_dot(shade.light, w) * invZ
-                let color = (shade.colorA * w.x + shade.colorB * w.y + shade.colorC * w.z) * invZ
-                return Vtx(s: point.screen, lum: light, p: color)
+                // CellBuffer interpolates attribute/z and -1/z affinely across the grid.
+                let w = point.sourceWeights
+                let inverseForwardDepth = -point.position.z
+                let light = simd_dot(shade.light, w) * inverseForwardDepth
+                let color = (shade.colorA * w.x + shade.colorB * w.y + shade.colorC * w.z) * inverseForwardDepth
+                return Vtx(s: point.position, lum: light, p: color)
             }
-            return Vtx(s: point.screen, lum: shade.light.x, p: shade.colorA)
+            return Vtx(s: point.position, lum: shade.light.x, p: shade.colorA)
         }
         let a = corner(polygon[0])
         for i in 2..<polygon.count {
             triangles.append(
                 Triangle(
                     a: a, b: corner(polygon[i - 1]), c: corner(polygon[i]),
-                    material: material | (smooth ? Self.perspectiveLight : 0), owner: UInt16(shade.tag >> 8)))
+                    material: material | (smooth ? Self.preweightedAttributes : 0), owner: UInt16(shade.tag >> 8)))
         }
     }
 
@@ -238,11 +241,13 @@ final class OceanDriveCPU: CPURasterAdapter {
                 }
                 continue
             }
-            if buf.mat[i] & Self.perspectiveLight != 0 {
-                let z = -buf.depth[i]
-                buf.lum[i] /= z
-                buf.par[i] /= z
-                buf.mat[i] &= ~Self.perspectiveLight
+            if buf.mat[i] & Self.preweightedAttributes != 0 {
+                // Recover the perspective-correct attribute by dividing by interpolated 1/z.
+                // StreetVaryings in OceanDrive.metal performs this interpolation on Metal.
+                let inverseForwardDepth = -buf.depth[i]
+                buf.lum[i] /= inverseForwardDepth
+                buf.par[i] /= inverseForwardDepth
+                buf.mat[i] &= ~Self.preweightedAttributes
             }
             let depth = buf.linearDepth(at: i)
             let finish = OceanDriveGeometry.Finish(rawValue: buf.mat[i])

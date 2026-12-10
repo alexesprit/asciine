@@ -1,7 +1,8 @@
 import Metal
 import simd
 
-/// The GPU attachment stores reversed depth. Capture tools decode the same frame's mapping.
+/// The GPU attachment stores reversed depth. Decode to forward depth using the same
+/// frame's range and viewport mapping. The shader counterpart is RasterDepth.h.
 struct MetalRasterDepth {
     let range: RasterRange
     var orthographic = false
