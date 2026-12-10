@@ -38,7 +38,7 @@ help:
 		'Asciine development commands:' \
 		'' \
 		'Environment:' \
-		'  make bootstrap          Install Homebrew dev tools (Brewfile), Python dev venv, and Git hooks' \
+		'  make bootstrap          Install Homebrew dev tools (Brewfile), locked uv dev environment, and Git hooks' \
 		'  make doctor             Check required and optional development prerequisites' \
 		'  make help               Show this command summary' \
 		'' \
@@ -48,13 +48,13 @@ help:
 		'  make shaders            Compile all Metal shader libraries' \
 		'  make frame              Render a sample offscreen frame to build/frame.png' \
 		'  make thumbnail          Regenerate Resources/thumbnail.png and thumbnail@2x.png' \
-		'  make clean              Remove build/ outputs and temporary runs' \
+		'  make clean              Remove build/ outputs and temporary runs; preserve approved references' \
 		'' \
 		'Code quality:' \
-		'  make lint               Run SwiftLint and Ruff checks (read-only)' \
-		'  make lint:fix           Apply supported SwiftLint and Ruff fixes, then re-lint' \
-		'  make format             Check swift-format and Ruff formatting (read-only)' \
-		'  make format:fix         Format Swift and Python files in place' \
+		'  make lint               Run SwiftLint, Ruff, and rumdl checks (read-only)' \
+		'  make lint:fix           Apply supported SwiftLint, Ruff, and rumdl fixes, then re-lint' \
+		'  make format             Check swift-format, Ruff, and rumdl formatting (read-only)' \
+		'  make format:fix         Format Swift, Python, and Markdown files in place' \
 		'  make typecheck          Run Pyright on Blender Python scripts' \
 		'  make unused             Run Periphery unused-code analysis' \
 		'  make hooks              Install Lefthook Git hooks' \
@@ -64,10 +64,11 @@ help:
 		'  make test-metal         Run offscreen Metal GPU integration tests' \
 		'  make test-host          Run graphical native host and packaged saver tests' \
 		'  make test-all           Run headless, Metal, and host test suites' \
-		'  make ci                 Run full static analysis, tests, parity, and visual checks' \
-		'  make check-visual       Compare offscreen renders against VISUAL_REFERENCE (default: Tests/visual/reference)' \
+		'  make ci                 Run full static analysis, tests, and parity (no historical captures required)' \
+		'  make check-visual       Compare VISUAL_SCENE (default: aquarium) against VISUAL_REFERENCE (default: Tests/visual/reference/<scene>)' \
+		'  build/asciine-render snapshot <capture|compare|inspect> ...  Manage captures (see docs/visual-regression.md)' \
 		'  make check-reef         Run Aquarium CPU/GPU parity checks' \
-		'  make check-spheres      Run Spheres parity and checked-in visual regression checks' \
+		'  make check-spheres      Run Spheres CPU/GPU and spanning parity checks' \
 		'  make check-ocean-drive  Run Ocean Drive parity and CLI capture checks' \
 		'  make check-raytrace     Run Metal path tracing, preview, and temporal diagnostic checks' \
 		'  make check-raytrace-host Run packaged saver path-tracing host lifecycle checks' \

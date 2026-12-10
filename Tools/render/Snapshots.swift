@@ -49,10 +49,22 @@ func writeSnapshotJSON<T: Encodable>(_ value: T, to url: URL) throws {
 }
 
 func readSnapshotManifest(_ directory: URL) throws -> SnapshotManifest {
-    let data = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
-    let value = try JSONDecoder().decode(SnapshotManifest.self, from: data)
+    let path = directory.appendingPathComponent("manifest.json")
+    let value: SnapshotManifest
+    do {
+        value = try JSONDecoder().decode(SnapshotManifest.self, from: Data(contentsOf: path))
+    } catch {
+        throw snapshotError(
+            "Cannot read snapshot manifest at \(path.path): \(error.localizedDescription) "
+                + "Supply a complete capture directory; see docs/visual-regression.md.")
+    }
+    guard value.format == 1 else {
+        throw snapshotError(
+            "Unsupported snapshot format \(value.format) at \(path.path); this tool reads format 1. "
+                + "Use a compatible tool to inspect it. Do not overwrite an approved reference.")
+    }
     let inputs = value.frames.map(\.input)
-    guard value.format == 1, !inputs.isEmpty, Set(inputs.map(\.name)).count == inputs.count,
+    guard !inputs.isEmpty, Set(inputs.map(\.name)).count == inputs.count,
         inputs.allSatisfy({ input in
             [input.width, input.height, input.cols, input.rows].allSatisfy { (1...8192).contains($0) }
                 && input.name.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }

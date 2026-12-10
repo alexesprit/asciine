@@ -33,11 +33,11 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make bootstrap` | Installs Homebrew dev dependencies (`Brewfile`), Python dev environment (`uv`), and Git hooks. |
 | `make run` | Opens the local working-tree saver in the interactive standalone development app with isolated development settings. |
 | `make run-screensaver` | Installs, selects, and starts the production system screensaver. |
-| `make ci` | Runs lint, formatting, Python typechecking, unused-code analysis, full test suites, parity checks, and visual regression checks. |
-| `make lint` | Runs SwiftLint on Swift sources/tools/tests and Ruff on Blender Python scripts. |
-| `make lint:fix` | Applies supported SwiftLint and Ruff fixes and checks for remaining violations. |
-| `make format` | Checks `swift-format` and Ruff formatting without modifying files. |
-| `make format:fix` | Formats Swift and Python files in place. |
+| `make ci` | Runs lint, formatting, Python typechecking, unused-code analysis, full test suites and same-build parity checks without historical references. |
+| `make lint` | Runs SwiftLint on Swift sources/tools/tests, Ruff on Blender Python scripts, and rumdl on repository Markdown. |
+| `make lint:fix` | Applies supported SwiftLint, Ruff, and rumdl fixes and checks for remaining violations. |
+| `make format` | Checks `swift-format`, Ruff, and rumdl formatting without modifying files. |
+| `make format:fix` | Formats Swift, Python, and Markdown files in place. |
 | `make typecheck` | Runs Pyright static type checking on Blender Python scripts via `uv` without requiring Blender. |
 | `make unused` | Runs Periphery across engine, SwiftPM tools, and host targets and fails on unused-code findings. |
 | `make test` | Runs optimized headless Swift tests. |
@@ -50,22 +50,22 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make check-benchmark` | Runs the offline benchmark checks. |
 | `make fps-snapshot` | Preserves an instrumented saver build for an FPS comparison. |
 | `make check-fps FPS_REFERENCE=path/to/Asciine.saver` | Compares Unlimited CPU and GPU throughput against the preserved build. |
-| `make check-visual` | Compares offscreen CPU and GPU renders with a saved reference. |
+| `make check-visual` | Compares `VISUAL_SCENE` against `Tests/visual/reference/<scene>/` or an explicit `VISUAL_REFERENCE`. |
 | `make dmg` | Builds the distributable `build/Asciine.dmg`. |
 
 Periphery exceptions live next to the declarations they cover, including buffers read by Metal shaders. Check macOS and Metal runtime usage before removing a flagged declaration.
 
 # Visual regression checks
 
-For changes to the aquarium simulation or rendering pipeline, use the local workflow below. Run both checks on the same Metal-capable Mac with the same OS and Swift toolchain.
+For simulation or rendering changes in any supported scene, use the existing snapshot workflow below. Run both checks on the same Metal-capable Mac with the same OS and Swift/Metal toolchain.
 
-1. Before editing, run `make check-visual` against the local release baseline in `Tests/visual/reference/`. If the check passes, record the `build/visual.XXXXXX/candidate` path printed by the command as your pre-change snapshot. If the baseline is missing or the comparison fails, report it and preserve any report files for diagnosis.
-2. After editing, run `make check-visual VISUAL_REFERENCE=build/visual.XXXXXX/candidate` with the actual pre-change path. Use that same snapshot for every retry and report the result with a link to the run's `report/report.md`. Keep the pre-change directory through verification, since `make clean` removes it.
-3. For the next core change, repeat the release check and record a fresh pre-change snapshot.
+1. Before editing, run `make check-visual VISUAL_SCENE=<scene>` against the approved local reference in `Tests/visual/reference/<scene>/`. If it passes, record the `build/visual.XXXXXX/candidate` path as your pre-change snapshot. If the reference is missing or comparison fails, report it and preserve any reports; a deterministic pre-change capture may still be used explicitly for behavior-preservation checks, but it does not become approved.
+2. After editing, run `make check-visual VISUAL_SCENE=<scene> VISUAL_REFERENCE=build/visual.XXXXXX/candidate` using the actual pre-change path. Use that same snapshot for every retry and link the run's `report/report.md`. Keep the pre-change directory through verification, since `make clean` removes it.
+3. For the next core change, repeat the approved-reference check and record a fresh pre-change snapshot.
 
-Treat `Tests/visual/reference/` as read-only. The project owner updates the release baseline explicitly after the core work is merged. The baseline and generated runs are both Git-ignored.
+Approved references for all scenes are Git-ignored, read-only during development, and survive `make clean`. Only the project owner explicitly approves and replaces them after the core work merges. Never regenerate or promote a reference to resolve a failing check, and never relax thresholds for stale captures. Keep candidate captures, intermediate stage dumps, reports and diagnostics under `build/`. Commit deterministic fixture inputs and test logic, not rendering baselines. Intentional runtime assets, documentation media and synthetic test fixtures retain their own version-control roles.
 
-See [the visual regression guide](docs/visual-regression.md) for fixture settings, tolerances, and the release update procedure.
+Same-build CPU/GPU parity and unit/integration tests are independent of historical references; `make ci` requires no approved captures. New scenes reuse the existing snapshot capture/comparison implementation and per-scene reference convention. See [the visual regression guide](docs/visual-regression.md) for reference creation, review, storage, replacement, fixture settings and tolerances.
 
 # FPS comparisons
 

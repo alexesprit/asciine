@@ -4,6 +4,7 @@
 /promo/
 /docs/benchmarks/
 /Tests/visual/reference/
+/Tests/visual/history/
 /Sources/Asciine/*/Assets/Sources/**/*.blend[0-9]*
 __pycache__/
 /.venv/

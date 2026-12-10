@@ -11,7 +11,7 @@ make saver
 
 `make saver` builds an ad-hoc-signed `build/Asciine.saver` for Apple silicon. Use `make saver ARCHS=x86_64` for Intel or `make saver ARCHS="arm64 x86_64"` for a universal build. Pass the same `ARCHS` to the install or distribution target. `make dmg` packages `build/Asciine.dmg` locally. Blender is optional for ordinary builds and tests because Ocean Drive's exported meshes are checked in.
 
-Run `make bootstrap` to install the Homebrew development tools, set up the Python development environment, and install Git hooks. For just the hooks, use `make hooks`.
+Run `make bootstrap` to install the Homebrew development tools, set up the locked `uv` development environment (Ruff, Pyright and rumdl), and install Git hooks. For just the hooks, use `make hooks`.
 
 ## Platform compatibility
 

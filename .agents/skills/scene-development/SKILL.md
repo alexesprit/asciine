@@ -23,4 +23,4 @@ Ocean Drive's traffic model is an example of a headless world whose published st
 
 For behavior-preserving rendering or simulation changes, capture deterministic output before editing. Follow [AGENTS.md](../../../AGENTS.md) and the [visual regression guide](../../../docs/visual-regression.md) for the scene's reference workflow and keep release references read-only.
 
-Choose headless, backend parity, snapshot, or host checks according to the affected behavior. The [testing guide](../../../docs/testing.md) lists the commands and scene filters. Run `make ci` for full integration.
+Choose headless, backend parity, snapshot, or host checks according to the affected behavior. The [testing guide](../../../docs/testing.md) lists the commands and scene filters. Run `make ci` for full integration without historical captures. New scenes reuse the existing snapshot capture/comparison tool and `make check-visual VISUAL_SCENE=<scene>`. Approved references belong in Git-ignored `Tests/visual/reference/<scene>/` and remain read-only; temporary captures and reports belong under `build/`. Never generate or approve a replacement reference to make a failing check pass.

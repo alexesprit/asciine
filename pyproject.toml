@@ -10,10 +10,38 @@ dev = [
     "fake-bpy-module-latest>=20250101",
     "pyright>=1.1.400",
     "ruff>=0.14.0",
+    "rumdl==0.3.11",
 ]
 
 [tool.uv]
 package = false
+
+# Directory discovery includes hidden skills and respects Git ignores.
+[tool.rumdl]
+flavor = "gfm"
+respect-gitignore = true
+cache-dir = "build/rumdl-cache"
+# Keep prose unwrapped, inline HTML, and shell prompts in examples intact.
+disable = ["MD013", "MD014", "MD033"]
+extend-enable = ["MD057", "MD060"]
+
+[tool.rumdl.per-file-ignores]
+# Agent instructions use independent top-level sections.
+"AGENTS.md" = ["MD025"]
+# Bare GitHub attachment URLs intentionally embed videos.
+"README.md" = ["MD034"]
+
+[tool.rumdl.MD003]
+style = "atx"
+
+[tool.rumdl.MD004]
+style = "dash"
+
+[tool.rumdl.MD010]
+code-blocks = false
+
+[tool.rumdl.MD060]
+style = "compact"
 
 [tool.ruff]
 target-version = "py311"

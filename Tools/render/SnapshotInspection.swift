@@ -95,7 +95,10 @@ func inspectSnapshot(_ args: [String]) throws {
         }
     }
 
-    let report = try newSnapshotDirectory(options["--out"] ?? "\(input.name)-owner-\(owner)")
+    if options["--out"] == nil {
+        try FileManager.default.createDirectory(atPath: "build", withIntermediateDirectories: true)
+    }
+    let report = try newSnapshotDirectory(options["--out"] ?? "build/\(input.name)-owner-\(owner)")
     let image = report.appendingPathComponent("inspection.png")
     try writeInspectionImage(input: input, composite: data[ranges[.composite]!], mask: mask, to: image)
     let summary = lines.joined(separator: "\n")

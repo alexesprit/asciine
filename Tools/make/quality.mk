@@ -1,4 +1,4 @@
-# Code quality: SwiftLint, swift-format, Ruff, Pyright, Periphery, and Lefthook.
+# Code quality: SwiftLint, swift-format, Ruff, rumdl, Pyright, Periphery, and Lefthook.
 
 SWIFT_PATHS := Sources Tools Package.swift $(wildcard Tests/*Tests)
 PYTHON_PATHS := Tools/blender Tests/cli
@@ -12,19 +12,23 @@ SWIFTLINT = swiftc=$$(xcrun --find swiftc) && TOOLCHAIN_DIR="$${swiftc%/usr/bin/
 lint:
 	$(SWIFTLINT) lint --strict --quiet --no-cache $(SWIFT_PATHS)
 	$(PYTHON_RUN) ruff check $(PYTHON_PATHS)
+	$(PYTHON_RUN) rumdl check .
 
 lint\:fix:
 	$(SWIFTLINT) lint --fix --no-cache $(SWIFT_PATHS)
 	$(PYTHON_RUN) ruff check --fix $(PYTHON_PATHS)
+	$(PYTHON_RUN) rumdl check --fix .
 	$(MAKE) lint
 
 format:
 	$(SWIFTFORMAT) lint --strict --recursive $(SWIFT_PATHS)
 	$(PYTHON_RUN) ruff format --check $(PYTHON_PATHS)
+	$(PYTHON_RUN) rumdl fmt --check .
 
 format\:fix:
 	$(SWIFTFORMAT) format --in-place --recursive $(SWIFT_PATHS)
 	$(PYTHON_RUN) ruff format $(PYTHON_PATHS)
+	$(PYTHON_RUN) rumdl fmt .
 
 typecheck:
 	$(PYTHON_RUN) pyright

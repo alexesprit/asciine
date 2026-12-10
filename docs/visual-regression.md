@@ -1,37 +1,31 @@
 # Offscreen visual regression
 
-Run `make check-visual` on a macOS machine with Metal and the Apple Swift toolchain. The target compiles `asciine-render`, captures CPU and GPU candidates, and compares each backend to its own saved reference under `Tests/visual/reference`. It exits nonzero on a mismatch or tool error. The screensaver and macOS UI are never launched.
+Run `make check-visual VISUAL_SCENE=aquarium` on a macOS machine with Metal and full Xcode. The target compiles `asciine-render`, captures CPU and GPU candidates, and compares each backend to its own approved reference. `VISUAL_SCENE` accepts `aquarium` (the default), `spheres`, or `ocean-drive`. The conventional reference path is `Tests/visual/reference/<scene>/`, with `manifest.json` directly inside it. Override it with `VISUAL_REFERENCE=/path/to/complete/capture`, including a pre-change candidate when checking a behavior-preserving change.
 
-Each run creates a fresh `build/visual.XXXXXX` directory. Its `candidate/` contains PNGs and stage data. Its `report/` contains a Markdown summary, JSON results with per-frame metrics and image paths, and difference PNGs for every frame and stage. Open the PNGs directly from disk. Black represents equality. Composite differences show absolute RGB deltas amplified 8×, with white marking changed alpha. Grid maps show differences in grayscale, with categorical changes in white.
+```sh
+make check-visual VISUAL_SCENE=spheres
+make check-visual VISUAL_SCENE=ocean-drive VISUAL_REFERENCE=/path/to/reference
+```
+
+A missing reference, incompatible fixture plan or format, camera mismatch, stage mismatch, or tool error fails the requested check. No reference is generated or approved automatically. The screensaver and macOS UI are never launched.
+
+Each run creates a fresh `build/visual.XXXXXX` directory. Its `candidate/` contains PNGs and stage data. Its `report/` contains a Markdown summary, JSON results with per-frame metrics and image paths, and difference PNGs for every frame and stage. Comparison errors are saved in `report.json`. Open the PNGs directly from disk. Black represents equality. Composite differences show absolute RGB deltas amplified 8×, with white marking changed alpha. Grid maps show differences in grayscale, with categorical changes in white. `make clean` removes these runs.
 
 ## First run from a fresh checkout
 
-Run `make check-spheres` on a Metal-capable Mac. It checks CPU/GPU parity and compares six frames against the sphere fixtures included in the repository.
+After `make bootstrap`, run `make ci` on a supported development machine with Metal and a logged-in graphical session. It runs static checks, unit and integration tests, and same-build CPU/GPU parity without historical rendering captures. `make check-reef`, `make check-spheres`, and `make check-ocean-drive` also run independently of approved references. Parity compares backends from the current build; it does not establish visual compatibility with an earlier revision.
 
-For Aquarium, obtain the approved release capture from the project owner for the Mac and toolchain you are testing. Place the complete capture directory at `Tests/visual/reference/`, with `manifest.json` directly inside it. Then run `make check-visual`, or `make ci` for the full suite. If the capture lives elsewhere, use `make check-visual VISUAL_REFERENCE=/path/to/capture`.
-
-**Creating the first Aquarium reference.** If the project has no approved capture yet, the owner can generate one from a clean checkout of the chosen release revision on the reference Mac.
-
-```sh
-make build/asciine-render
-build/asciine-render snapshot capture build/first-aquarium-reference "$(git rev-parse HEAD)" --scene aquarium --time-of-day 12:00
-```
-
-Review the six CPU and GPU images and the fixture settings in the manifest. Once approved, move the complete capture to the previously absent path `Tests/visual/reference/` and run `make check-visual` to verify that a second capture reproduces it. For an existing reference, follow the update procedure below.
-
-Existing Aquarium releases captured with the retired Classic lighting mode
-remain readable for inspection. Comparisons with timed captures identify
-that fixture input change. To prepare a replacement for owner review, use
-a separate candidate directory with fixed `12:00` and the existing seed,
-viewport, and ticks. Keep using an approved reference for release checks.
+Visual regression is a separate, explicit workflow. Obtain an approved capture for the scene and rendering environment from the project owner, then place it at the conventional per-scene path or supply its path explicitly. Existing captures at other paths remain usable through `VISUAL_REFERENCE`; moving one into the conventional location requires the owner's approval. Never substitute a newly generated capture merely to make a failing check pass.
 
 ## Fixtures and thresholds
 
-| Aquarium | Seed | Output | Grid | Density |
+| Scene / preset | Seed | Output | Grid | Density |
 | --- | ---: | --- | --- | --- |
-| Blue | 2770075649 | 960×600 | 192×60 | Standard |
+| Aquarium / Blue | 2770075649 | 960×600 | 192×60 | Standard |
+| Spheres / spheres | 2770075649 | 960×600 | 192×60 | Standard |
+| Ocean Drive / ocean-drive | 2770075649 | 960×600 | 192×60 | Standard |
 
-Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. Aquarium fixtures use fixed 12:00. Ocean Drive fixtures default to fixed 00:00. Use `--time-of-day HH:MM|cycle` to capture another deterministic clock configuration. These sample the early scene and two later swimming and tentacle states, including the first bubble burst. Scale is 1. The snapshot manifest retains the original zero minimum swim height for compatibility. Existing release references with Emerald and Twilight are accepted by matching the complete Blue fixture set. Comparisons between historical captures with all three variants still check every fixture. The scene's scripted camera runs on the same fixed timeline, and each frame records the resulting camera position, basis, focal length, aspect and optical center for exact comparison. HUD, performance lines and instrumentation are disabled.
+Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. Aquarium fixtures use fixed 12:00. Ocean Drive fixtures default to fixed 00:00. Use `--time-of-day HH:MM|cycle` to capture another deterministic clock configuration. In Aquarium these sample the early scene and two later swimming and tentacle states, including the first bubble burst. Scale is 1. The snapshot manifest retains the original zero minimum swim height for compatibility. Existing release references with Emerald and Twilight are accepted by matching the complete Blue fixture set. Comparisons between historical captures with all three variants still check every fixture. The scene's scripted camera runs on the same fixed timeline, and each frame records the resulting camera position, basis, focal length, aspect and optical center for exact comparison. HUD, performance lines and instrumentation are disabled.
 
 | Stage | Allowed absolute delta per channel |
 | --- | --- |
@@ -40,7 +34,7 @@ Each backend renders ticks 90, 435, and 900 at 60 simulation steps per second. A
 | Cell RGB, glow RGB, final RGB | 1 of 255 |
 | Glow and final alpha | Exact |
 
-A single sample beyond its limit fails that stage. The JSON includes sample counts, changed counts, over-limit counts, mean absolute delta and maximum absolute delta. The reference was captured on Apple M5 Pro with macOS 26.6.2 and Apple Swift 6.4. Keep the Metal device, macOS and toolchain pinned for routine checks. GPU rasterization and system font rendering can vary across environments. For a second environment, save and review a separate reference and set `VISUAL_REFERENCE` to its path.
+A single sample beyond its limit fails that stage. The JSON includes sample counts, changed counts, over-limit counts, mean absolute delta and maximum absolute delta. Keep the Metal device, macOS and Swift/Metal toolchain pinned for routine checks. The manifest records revision, device, OS, fixture inputs and camera, but not the toolchain version; record `xcodebuild -version`, `xcrun swift --version`, and `xcrun -sdk macosx metal --version` alongside a proposed reference in a provenance text file. GPU rasterization and system font rendering can vary across environments. For a second environment, save and review a separate reference and set `VISUAL_REFERENCE` to its path.
 
 ## Inspect an object in a saved frame
 
@@ -52,18 +46,26 @@ build/asciine-render snapshot inspect build/ocean-snapshots --backend gpu --tick
 
 Open `inspection.png` to see the saved composite on the left and the selected owner's visible cells in white on the right. The command prints and saves `summary.txt` with the visible cell count, lighting range and median for shaded cells, mean and most frequent resolved RGB colors, and glyph counts. A fully occluded or absent owner has zero visible cells. Background cells are excluded even when selecting owner 0.
 
-Inspection reads existing format-1 stage data offline. Use `--preset NAME` if a historical capture contains several presets at the same tick. The output directory must be new. Omitting `--out` creates `BACKEND-PRESET-TICK-owner-ID` in the current working directory.
+Inspection reads existing format-1 stage data offline. Use `--preset NAME` if a historical capture contains several presets at the same tick. The output directory must be new. Omitting `--out` creates `build/BACKEND-PRESET-TICK-owner-ID` relative to the current working directory. Use `--out build/NAME` for custom diagnostic output so cleanup removes it.
 
-## Snapshot storage
+## Snapshot storage and approval
 
-The local release baseline lives in the Git-ignored `Tests/visual/reference/` directory and survives `make clean`. Its manifest records source revision, host, fixture inputs and camera parameters. Each frame has a visible PNG and a row-major stage file compressed as raw DEFLATE (Apple Compression zlib format). The stage file contains coverage (U8), owner (U8 material and little-endian U16 object ID), eye depth (Float32), lighting (Float32), material parameters (three Float32 values), glyph index (U8), cell RGB, glow RGBA, and final BGRA. Float32 values are little-endian. Empty depth and attributes are stored as zero. Lighting is stored for shaded geometry, and material attributes store the direct RGB value for unshaded geometry.
+Version control contains source code, deterministic fixture definitions and seeds, capture parameters, comparison thresholds, and test logic. It also contains intentional documentation media, runtime assets and small synthetic test fixtures. Rendering baselines are not test inputs to commit.
 
-After the core work is merged, the project owner can capture a proposed baseline from the selected revision into a fresh path and review the diff against the current release baseline. After approval, archive the previous release baseline and move the approved capture into `Tests/visual/reference/`. Capture and comparison both reject existing output directories. See [AGENTS.md](../AGENTS.md) for the per-change workflow.
+Approved references live in Git-ignored `Tests/visual/reference/<scene>/` and survive `make clean`. Keep them read-only during development. Older references can be archived under Git-ignored `Tests/visual/history/` without implying current approval. A historical capture is evidence to inspect, not a replacement reference to use automatically. Candidate captures, stage dumps, reports, difference images and diagnostics belong under `build/` and are temporary. Explicit CLI output paths remain supported; choose a path under `build/` for temporary work.
+
+Each snapshot has a manifest, PNGs and row-major stage files compressed as raw DEFLATE (Apple Compression zlib format). The stage file contains coverage (U8), owner (U8 material and little-endian U16 object ID), forward eye depth (Float32), lighting (Float32), material parameters (three Float32 values), glyph index (U8), cell RGB, glow RGBA, and final BGRA. Float32 values are little-endian. Empty depth and attributes are stored as zero. Lighting is stored for shaded geometry, and material attributes store the direct RGB value for unshaded geometry. Format compatibility alone does not guarantee equivalent rendering semantics; inspect differing stages, source revisions and fixture inputs before deciding why a comparison failed.
+
+To create or replace a reference, the project owner chooses a source revision and rendering environment after the core work merges. Capture into a new temporary directory with the existing snapshot tool:
 
 ```sh
 make build/asciine-render
-build/asciine-render snapshot capture build/proposed-reference "$(git rev-parse HEAD)" --scene aquarium --time-of-day 12:00
-build/asciine-render snapshot compare Tests/visual/reference build/proposed-reference build/proposed-report
+build/asciine-render snapshot capture build/proposed-reference "$(git rev-parse HEAD)" --scene spheres
+build/asciine-render snapshot compare Tests/visual/reference/spheres build/proposed-reference build/proposed-report
 ```
 
-`asciine-render --compare` remains available for same-build CPU/GPU parity and profiler validation.
+Use the scene's deterministic clock defaults, or pass `--time-of-day HH:MM|cycle` for Aquarium or Ocean Drive. For a first reference there is nothing to compare against; review every backend's images, stage data, manifest and environment provenance directly. For a replacement, also review the comparison report and explain each rendering difference. Missing or outdated references require owner review, never automatic regeneration or relaxed thresholds.
+
+After explicit approval, archive the previous complete reference outside `build/`, then move the approved complete capture into the per-scene reference directory. Do not overwrite an existing reference in place. Repeat `make check-visual VISUAL_SCENE=spheres` against it to check reproducibility. Capture, comparison and inspection reject existing output directories. See [AGENTS.md](../AGENTS.md) for the per-change workflow.
+
+New scenes extend the existing snapshot fixture plan and comparison tool, and reuse `check-visual` and this storage contract. Keep same-build parity, historical visual regression, and unit/integration tests separate; do not add scene-specific reference storage or another comparison implementation.

@@ -72,13 +72,14 @@ fi
 
 if command -v "$UV_BIN" >/dev/null 2>&1; then
     ok "uv" "$("$UV_BIN" --version)"
-    if [ ! -x "$ROOT/.venv/bin/ruff" ] || [ ! -x "$ROOT/.venv/bin/pyright" ]; then
+    if [ ! -x "$ROOT/.venv/bin/ruff" ] || [ ! -x "$ROOT/.venv/bin/pyright" ] || [ ! -x "$ROOT/.venv/bin/rumdl" ]; then
         fail "Python dev tools" "Virtual environment not synced. Run: make bootstrap (or uv sync --frozen --group dev)"
     else
         venv_py="$("$ROOT/.venv/bin/python" --version 2>/dev/null || echo "unknown")"
         if uv_err="$("$UV_BIN" run --frozen --no-sync --group dev ruff --version 2>&1)" \
-            && pyright_ver="$("$UV_BIN" run --frozen --no-sync --group dev pyright --version 2>&1)"; then
-            ok "Python dev tools" "$uv_err; $pyright_ver ($venv_py)"
+            && pyright_ver="$("$UV_BIN" run --frozen --no-sync --group dev pyright --version 2>&1)" \
+            && rumdl_ver="$("$UV_BIN" run --frozen --no-sync --group dev rumdl --version 2>&1)"; then
+            ok "Python dev tools" "$uv_err; $pyright_ver; $rumdl_ver ($venv_py)"
         else
             fail "Python dev tools" "uv could not execute synced .venv ($venv_py): $(printf '%s' "$uv_err" | head -n 1)"
         fi

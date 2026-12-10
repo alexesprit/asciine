@@ -107,10 +107,17 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
     if referenceFrames.allSatisfy({ $0.input.preset == "blue" && $0.input.timeOfDay == nil }),
         cand.frames.allSatisfy({ $0.input.preset == "blue" && $0.input.timeOfDay != nil })
     {
-        throw snapshotError("The Aquarium reference uses legacy Classic lighting. A timed reference is required.")
+        throw snapshotError(
+            "The Aquarium reference at \(reference.path) uses legacy Classic lighting. "
+                + "Supply a reviewed timed reference, or capture a separate proposal for owner review. "
+                + "See docs/visual-regression.md.")
     }
     guard referenceFrames.map(\.input) == cand.frames.map(\.input) else {
-        throw snapshotError("Snapshot fixture inputs differ. Compare captures made with the same fixture plan.")
+        throw snapshotError(
+            "Snapshot fixture inputs differ between \(reference.path) (\(ref.revision)) "
+                + "and \(candidate.path) (\(cand.revision)). "
+                + "Compare manifest frame inputs: scene/preset, backend, seed, ticks, viewport, grid, density and clock. "
+                + "Use matching captures; do not replace an approved reference to resolve this error.")
     }
     var results: [FrameResult] = []
     for (before, after) in zip(referenceFrames, cand.frames) {

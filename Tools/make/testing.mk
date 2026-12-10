@@ -5,10 +5,19 @@ SWIFT_TEST_CONFIGURATION := release
 SWIFT_TEST := xcrun swift test --scratch-path $(SWIFT_TEST_PATH) -c $(SWIFT_TEST_CONFIGURATION)
 METAL_TEST_SHADERS ?= $(abspath $(SHADER_DIR))
 VISUAL_SCENE ?= aquarium
-VISUAL_REFERENCE ?= Tests/visual/reference
+VISUAL_REFERENCE ?= Tests/visual/reference/$(VISUAL_SCENE)
 
 define run_visual_check
-	@set -e; run=$$(mktemp -d $(TOOLS_DIR)/visual.XXXXXX); \
+	@set -eu; \
+		case "$(1)" in aquarium|spheres|ocean-drive) ;; \
+			*) echo 'VISUAL_SCENE must be aquarium, spheres, or ocean-drive.' >&2; exit 1 ;; esac; \
+		if [ ! -f "$(2)/manifest.json" ]; then \
+			printf '%s\n' "Missing visual reference manifest: $(2)/manifest.json" >&2; \
+			echo 'Obtain an approved $(1) capture, or set VISUAL_REFERENCE=/path/to/complete/capture. See docs/visual-regression.md.' >&2; \
+			exit 1; \
+		fi; \
+		mkdir -p $(TOOLS_DIR); \
+		run=$$(mktemp -d $(TOOLS_DIR)/visual.XXXXXX); \
 		$(TOOLS_DIR)/asciine-render snapshot capture "$$run/candidate" "$$(git describe --always --dirty)" --scene "$(1)"; \
 		$(TOOLS_DIR)/asciine-render snapshot compare "$(2)" "$$run/candidate" "$$run/report"
 endef
@@ -20,7 +29,7 @@ endef
 # so shared SwiftPM test scratch, Metal shader staging, and WindowServer host tests never race.
 ci:
 	$(MAKE) shaders saver $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-config $(TOOLS_DIR)/asciine-lifecycle-check
-	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-raytrace-host check-reef check-visual check-spheres check-ocean-drive check-snapshot-inspect
+	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-raytrace-host check-reef check-spheres check-ocean-drive check-snapshot-inspect
 
 test: $(TOOLS_DIR)/asciine-config
 	ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST)
@@ -79,7 +88,6 @@ check-snapshot-inspect: $(TOOLS_DIR)/asciine-render
 
 check-spheres: $(TOOLS_DIR)/asciine-render
 	$(TOOLS_DIR)/asciine-render --scene spheres --compare
-	$(call run_visual_check,spheres,Tests/visual/spheres)
 
 check-visual: $(TOOLS_DIR)/asciine-render
 	$(call run_visual_check,$(VISUAL_SCENE),$(VISUAL_REFERENCE))

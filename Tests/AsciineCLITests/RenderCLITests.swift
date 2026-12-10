@@ -92,6 +92,58 @@ private enum RenderCLIHelper {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-snapshot-inspect to enable render CLI tests"))
 struct SnapshotInspectCLITests {
+    @Test func comparesSyntheticCapturesAndReportsIncompatibleReferences() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-compare-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let reference = root.appendingPathComponent("reference")
+        let candidate = root.appendingPathComponent("candidate")
+        let input: [String: Any] = [
+            "backend": "cpu", "preset": "test", "seed": 7, "tick": 90, "ticksPerSecond": 60,
+            "width": 1, "height": 1, "cols": 1, "rows": 1, "cellWidth": 1, "cellHeight": 1,
+            "scale": 1, "lowest": 0, "denser": false,
+        ]
+        var manifest: [String: Any] = [
+            "format": 1, "revision": "fixture", "system": "test", "device": "test",
+            "frames": [["input": input, "camera": Array(repeating: 0, count: 16)]],
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest)
+        let stages = try (Data(repeating: 0, count: 36) as NSData).compressed(using: .zlib) as Data
+        for directory in [reference, candidate] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            try manifestData.write(to: directory.appendingPathComponent("manifest.json"))
+            try stages.write(to: directory.appendingPathComponent("cpu-test-90.stages.zlib"))
+        }
+        let args = ["snapshot", "compare", reference.path, candidate.path]
+        let identical = try RenderCLIHelper.run(args + [root.appendingPathComponent("identical").path])
+        #expect(identical.status == 0, "\(identical.stderr)")
+
+        // Coverage is categorical: even one changed cell must still fail.
+        var changed = Data(repeating: 0, count: 36)
+        changed[0] = 1
+        try (changed as NSData).compressed(using: .zlib).write(
+            to: candidate.appendingPathComponent("cpu-test-90.stages.zlib"))
+        let different = try RenderCLIHelper.run(args + [root.appendingPathComponent("different").path])
+        #expect(different.status == 1)
+
+        manifest["format"] = 99
+        try JSONSerialization.data(withJSONObject: manifest).write(
+            to: reference.appendingPathComponent("manifest.json"))
+        let incompatibleReport = root.appendingPathComponent("incompatible")
+        let incompatible = try RenderCLIHelper.run(args + [incompatibleReport.path])
+        #expect(incompatible.status != 0)
+        #expect(incompatible.stderr.contains("Unsupported snapshot format 99"))
+        #expect(incompatible.stderr.contains(reference.path))
+        #expect(files.fileExists(atPath: incompatibleReport.appendingPathComponent("report.json").path))
+
+        try files.removeItem(at: reference.appendingPathComponent("manifest.json"))
+        let missing = try RenderCLIHelper.run(args + [root.appendingPathComponent("missing").path])
+        #expect(missing.status != 0)
+        #expect(missing.stderr.contains("Supply a complete capture directory"))
+        #expect(missing.stderr.contains(reference.path))
+    }
+
     @Test func decodesFormatOneOwnerOffline() throws {
         let files = FileManager.default
         let capture = files.temporaryDirectory.appendingPathComponent("asciine-inspect-\(UUID().uuidString)")
@@ -130,7 +182,7 @@ struct SnapshotInspectCLITests {
             #expect(result.stdout.contains(expected), "Missing \(expected) in \(result.stdout)")
         }
 
-        let png = try Data(contentsOf: capture.appendingPathComponent("gpu-test-90-owner-4660/inspection.png"))
+        let png = try Data(contentsOf: capture.appendingPathComponent("build/gpu-test-90-owner-4660/inspection.png"))
         let pngWidth =
             (UInt32(png[16]) << 24) | (UInt32(png[17]) << 16) | (UInt32(png[18]) << 8) | UInt32(png[19])
         let pngHeight =

@@ -32,7 +32,6 @@ The `raytrace` command uses the scene's curb fixtures by default. `--production-
 
 Path-traced curb lamps use the power-normalized asymmetric profile (20° aim, exponent 2, transverse sharpness 10), spreading light along the road while reducing rearward spill. Other emitters remain Lambertian. For controlled path-tracing photometry comparisons, `--street-lamp-emission lambertian` preserves constant radiance. `--street-lamp-emission 20,2,10` selects aim (degrees relative to the lens normal, toward its local overhang), cosine exponent and transverse sharpness. This example spreads farther along the road than across it. Supported ranges are absolute aim below 80°, exponent 1–32 and sharpness 0–32. Power normalization preserves intensity and emitter area; the option changes neither placement nor light selection. It applies to production fixtures or the isolated `--street-lamp` diagnostic. Raster adapters retain their stylized illumination and reject directional-profile requests.
 
-
 ## Edit Ocean Drive models in Blender
 
 Open a `.blend` file in [Ocean Drive's asset sources](../../Sources/Asciine/OceanDrive/Assets/Sources). Edit the mesh and save the source. The exporter reads triangles, quads, n-gons, evaluated modifiers and split normals. Use Blender 5.3.0 for byte-identical exports.
@@ -156,4 +155,3 @@ While rain is falling, pavement cells caught in headlight beams can flash for fi
 For raster road lighting, follow `RasterRoadLighting.reflectedLight` in Swift and `vehicleLightOnRoad` in Metal. Both reconstruct the road point from forward depth and the cell's unnormalized ray. For rain, CPU resolve draws the candidates in `RainDrawing`. Metal raster calls the rain helpers from `oceanDrive_resolve`, and path tracing calls them from `trace_ocean_overlay` after glyph resolve. See [Swift road lighting](../../Sources/Asciine/OceanDrive/Rendering/OceanDriveRoadLighting.swift), [Metal road lighting](../../Sources/Asciine/OceanDrive/Rendering/Shaders/OceanDriveRoadLighting.h), [CPU rain](../../Sources/Asciine/OceanDrive/Rendering/RainDrawing.swift), [raster resolve](../../Sources/Asciine/OceanDrive/Rendering/Shaders/OceanDrive.metal), and [trace overlay](../../Sources/Asciine/OceanDrive/Rendering/TraceShaders/OceanDriveTrace.metal).
 
 Run `make check-weather` for headless mode, persistence, replay, trajectory and resource-bound checks. `swift test --filter OceanDriveContinuityTests` checks state preservation through resize. `make check-ocean-drive` compares rain glyphs and colors across CPU and Metal.
-
