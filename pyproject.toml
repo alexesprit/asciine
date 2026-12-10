@@ -46,7 +46,7 @@ style = "compact"
 [tool.ruff]
 target-version = "py311"
 line-length = 120
-include = ["Tools/blender/**/*.py", "Tests/cli/**/*.py"]
+include = ["Tools/blender/**/*.py", "Tools/performance/**/*.py", "Tests/cli/**/*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

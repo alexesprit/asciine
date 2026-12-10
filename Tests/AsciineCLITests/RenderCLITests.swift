@@ -449,6 +449,118 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func offscreenTrialKeepsTheMeasurementStartFixed() throws {
+        let arguments = [
+            "raytrace", "--benchmark-trial", "--mode", "raster", "--scene", "spheres",
+            "--size", "256x160", "--freeze", "--camera-motion", "rotation",
+            "--benchmark-warmup", "3", "--benchmark-prewarm-ms", "0",
+        ]
+        for frames in [2, 4] {
+            let result = try RenderCLIHelper.run(arguments + ["--benchmark-frames", String(frames)])
+            try #require(result.status == 0, "\(result.stderr)")
+            let json = try #require(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
+            let plan = try #require(json["plan"] as? [String: Any])
+            let samples = try #require(json["samples"] as? [[String: Double]])
+            let timings = try #require(json["timings"] as? [String: Double])
+            let durations = try #require(json["durationsMS"] as? [String: Double])
+            #expect(json["schemaVersion"] as? Int == 2)
+            #expect(json["measurementVersion"] as? Int == 1)
+            #expect(json["completedFrames"] as? Int == frames)
+            #expect(plan["firstMeasuredFrame"] as? Int == 3)
+            #expect(plan["profile"] as? Bool == false)
+            #expect(json["stageSamplesMS"] is NSNull)
+            #expect(samples.count == frames)
+            #expect(samples.allSatisfy { ($0["gpuMS"] ?? 0) > 0 })
+            let loopMS = try #require(durations["measurement"])
+            #expect(timings["loopMSPerFrame"] == loopMS / Double(frames))
+        }
+    }
+
+    @Test func trialRecordsEffectiveOceanDriveConfiguration() throws {
+        let arguments = [
+            "raytrace", "--benchmark-trial", "--mode", "path-tracing", "--scene", "ocean-drive",
+            "--size", "240x140", "--time-of-day", "00:00", "--freeze",
+            "--benchmark-frames", "1", "--benchmark-warmup", "0", "--benchmark-prewarm-ms", "0",
+            "--weather-preset", "heavy-rain", "--cloud-coverage", "0.5", "--moon-phase", "0.25", "--moon-angle", "-90",
+            "--wetness", "0.75", "--roughness", "0.25", "--road-glyph", "radiance",
+        ]
+        let result = try RenderCLIHelper.run(
+            arguments + ["--no-wind", "--production-lighting", "--night-sky-fill", "0.5"])
+        try #require(result.status == 0, "\(result.stderr)")
+        let json = try #require(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
+        let workload = try #require(json["workload"] as? [String: Any])
+        let street = try #require(workload["oceanDrive"] as? [String: Any])
+        let weather = try #require(street["weatherOverride"] as? [String: Any])
+        let trace = try #require(street["trace"] as? [String: Any])
+        #expect(street["moonPhaseOverride"] as? Double == 0.25)
+        let angle = try #require(street["moonHourAngleOverrideRadians"] as? Double)
+        #expect(abs(angle - 3 * .pi / 2) < 1e-6)
+        #expect(weather["cloudCoverage"] as? Double == 0.5)
+        #expect((weather["rainIntensity"] as? Double ?? 0) > 0.9)
+        #expect(trace["wetnessOverride"] as? Double == 0.75)
+        #expect(trace["roughness"] as? Double == 0.25)
+        #expect(trace["roadGlyph"] as? String == "radiance")
+        #expect(trace["wind"] as? Bool == false)
+        #expect(trace["visibleRain"] as? Bool == true)
+        #expect(trace["frozen"] as? Bool == false)
+        #expect(trace["nightSkyFill"] as? Double == 0.5)
+
+        let lamps = try RenderCLIHelper.run(
+            arguments + [
+                "--cpu-palms", "--street-lamp", "dark", "--street-lamp-intensity", "20",
+                "--street-lamp-emission", "lambertian",
+            ])
+        try #require(lamps.status == 0, "\(lamps.stderr)")
+        let lampResult = try #require(JSONSerialization.jsonObject(with: Data(lamps.stdout.utf8)) as? [String: Any])
+        let lampWorkload = try #require(lampResult["workload"] as? [String: Any])
+        let lampStreet = try #require(lampWorkload["oceanDrive"] as? [String: Any])
+        let lampTrace = try #require(lampStreet["trace"] as? [String: Any])
+        let diagnostic = try #require(lampTrace["lampDiagnostic"] as? [String: Any])
+        #expect(lampTrace["cpuPalms"] as? Bool == true)
+        #expect((lampTrace["lampEmission"] as? [String: String])?["kind"] == "lambertian")
+        #expect(diagnostic["mode"] as? String == "dark")
+        #expect(diagnostic["intensity"] as? Double == 20)
+    }
+
+    @Test func trialRecordsEffectiveAquariumConfiguration() throws {
+        let result = try RenderCLIHelper.run([
+            "raytrace", "--benchmark-trial", "--mode", "path-tracing", "--scene", "aquarium",
+            "--size", "240x140", "--time-of-day", "12:00", "--freeze",
+            "--benchmark-frames", "1", "--benchmark-warmup", "0", "--benchmark-prewarm-ms", "0",
+            "--aquarium-diagnostics", #"{"directional":99,"waterOptics":false}"#,
+            "--aquarium-inspection", #"{"exposure":1.5,"clam":0.75,"fill":0.5}"#,
+        ])
+        try #require(result.status == 0, "\(result.stderr)")
+        let json = try #require(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
+        let workload = try #require(json["workload"] as? [String: Any])
+        let aquarium = try #require(workload["aquarium"] as? [String: Any])
+        let diagnostics = try #require(aquarium["diagnostics"] as? [String: Any])
+        let trace = try #require(aquarium["trace"] as? [String: Any])
+        #expect(diagnostics["directional"] as? Double == 4)
+        #expect(diagnostics["waterOptics"] as? Bool == false)
+        #expect(trace["showsTransportBackdrop"] as? Bool == false)
+        #expect(trace["exposureOverride"] as? Double == 1.5)
+        #expect(trace["fill"] as? Double == 0.5)
+        #expect((trace["pigments"] as? [String: Double])?["clam"] == 0.75)
+    }
+
+    @Test func trialRejectsWindowAndNondeterministicClock() throws {
+        let window = try RenderCLIHelper.run(["raytrace", "--benchmark-trial", "--mode", "raster", "--benchmark-layer"])
+        #expect(window.status != 0 && window.stderr.contains("built-in raster or path tracing workload"))
+        let clock = try RenderCLIHelper.run(["raytrace", "--benchmark-trial", "--mode", "cpu", "--scene", "aquarium"])
+        #expect(clock.status != 0 && clock.stderr.contains("fixed or cycle --time-of-day"))
+    }
+
+    @Test(arguments: [["--day-at", "2"], ["--rain-at", "2"], ["--sequence-step", "0.1"]])
+    func trialRejectsScheduledSequenceOptions(options: [String]) throws {
+        let result = try RenderCLIHelper.run(
+            [
+                "raytrace", "--benchmark-trial", "--scene", "ocean-drive", "--mode", "path-tracing",
+                "--time-of-day", "00:00",
+            ] + options)
+        #expect(result.status != 0 && result.stderr.contains("Scheduled lighting, rain and sequence steps"))
+    }
+
     @Test func canonicalTracingModesCaptureTheirDiagnosticOutputs() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-trace-modes-\(UUID().uuidString)")

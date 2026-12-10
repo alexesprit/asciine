@@ -77,10 +77,12 @@ help:
 		'  make check-weather      Run headless Ocean Drive weather tests' \
 		'  make check-traffic      Run headless Ocean Drive traffic tests' \
 		'  make check-benchmark    Run offline energy benchmark unit tests' \
+		'  make check-performance  Run offline engine benchmark runner tests' \
+		'  Tools/performance/benchmark.py --help  Preserve, compare and scan offscreen renderer artifacts' \
 		'' \
 		'Benchmarks:' \
 		'  make fps-snapshot       Build and preserve an instrumented saver for FPS comparison' \
-		'  make check-fps FPS_REFERENCE=PATH [FPS_CANDIDATE=PATH] [FPS_WARMUP=5 FPS_DURATION=12 FPS_REPETITIONS=4]  Compare builds' \
+		'  make check-fps FPS_REFERENCE=PATH [FPS_CANDIDATE=PATH] [FPS_WARMUP=5 FPS_DURATION=12 FPS_REPETITIONS=4]  Compare host layer updates' \
 		'  make benchmark-tool     Build build/energy/asciine-benchmark' \
 		'  make benchmark-saver    Build instrumented build/energy/Asciine.saver' \
 		'' \

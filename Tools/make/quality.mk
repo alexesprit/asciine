@@ -1,7 +1,7 @@
 # Code quality: SwiftLint, swift-format, Ruff, rumdl, Pyright, Periphery, and Lefthook.
 
 SWIFT_PATHS := Sources Tools Package.swift $(wildcard Tests/*Tests)
-PYTHON_PATHS := Tools/blender Tests/cli
+PYTHON_PATHS := Tools/blender Tools/performance Tests/cli
 UV ?= uv
 PYTHON_RUN := $(UV) run --frozen --group dev
 SWIFTFORMAT := xcrun swift-format

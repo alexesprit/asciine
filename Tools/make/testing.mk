@@ -22,14 +22,14 @@ define run_visual_check
 		$(TOOLS_DIR)/asciine-render snapshot compare "$(2)" "$$run/candidate" "$$run/report"
 endef
 
-.PHONY: ci test test-metal test-host test-foreground test-all check check-host check-selection check-weather check-traffic check-benchmark
+.PHONY: ci test test-metal test-host test-foreground test-all check check-host check-selection check-weather check-traffic check-benchmark check-performance
 .PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools check-reef check-spheres check-ocean-drive check-snapshot-inspect check-visual
 
 # Build native artifacts in parallel (honoring -j), then run verification stages sequentially
 # so the SwiftPM scratch directory and shader staging in this worktree never race.
 ci:
 	$(MAKE) shaders saver $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-config $(TOOLS_DIR)/asciine-lifecycle-check
-	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-reef check-spheres check-ocean-drive check-snapshot-inspect
+	$(MAKE) -j1 lint format typecheck unused check-performance test-all check-raytrace check-reef check-spheres check-ocean-drive check-snapshot-inspect
 
 test: $(TOOLS_DIR)/asciine-config
 	env -u ASCIINE_RUN_HOST -u ASCIINE_RUN_METAL -u ASCIINE_RENDER_BIN \
@@ -45,6 +45,9 @@ test-metal: shaders
 
 check-benchmark:
 	$(SWIFT_TEST) --filter BenchmarkTests
+
+check-performance:
+	python3 -m unittest discover -s Tools/performance
 
 check-selection: $(TOOLS_DIR)/asciine-config
 	ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST) --filter SelectionTests

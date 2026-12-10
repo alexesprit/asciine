@@ -53,7 +53,7 @@ let benchmarkTarget: Target = .executableTarget(
 
 let toolExcludes = [
     "asciine", "benchmark", "blender", "cli", "config", "diagnostics", "dmg", "host",
-    "lifecycle-check", "make", "testing", "raytrace/benchmark.sh",
+    "lifecycle-check", "make", "performance", "testing", "raytrace/benchmark.sh",
 ]
 
 let toolTargets: [Target] = [

@@ -1,0 +1,88 @@
+# Offscreen engine performance
+
+Use `Tools/performance/benchmark.py` on a Metal-capable Mac with full Xcode and Python 3.11 or later. It builds and preserves standalone `asciine-render` artifacts, runs trials serially, and writes individual JSON results and a comparison or scan report under `build/performance/`. The renderer uses the same simulation, renderer, shaders, and compositor as the existing offscreen tools.
+
+## Compare preserved builds
+
+```sh
+before=$(Tools/performance/benchmark.py preserve --revision BASE)
+after=$(Tools/performance/benchmark.py preserve)
+Tools/performance/benchmark.py compare "$before" "$after" --workload aquarium-cpu
+Tools/performance/benchmark.py compare "$before" "$after" --workload aquarium-cpu --profile standard
+Tools/performance/benchmark.py compare "$after" "$after" --workload ocean-raster --aa --profile standard
+```
+
+`preserve` builds the current worktree, including non-ignored local changes. `--revision` instead builds a clean Git archive. Both use isolated build directories. A cache hit verifies the executable, libraries and assets and skips compilation. Build receipts record the source revision and worktree status, digest of the staged source, exact build command, Xcode, Swift and Metal versions and SDK, protocol versions and SHA-256 hashes of the standalone executable, shader libraries and runtime meshes. Each executable loads the shaders and assets beside it. Build and run artifacts are Git-ignored.
+
+For A/B, artifact contents may differ as part of the tested change. A/A with `--aa` requires identical executable, shader and asset bytes under both labels. Comparisons require matching measured intervals, settings and effective workload, OS and Metal device, and measurement semantics. The structured result schema and measurement semantics are versioned independently. Optional fields may be added to a compatible schema, and missing optional fields remain unavailable. Schema 2 requires effective scene configuration. Rebuild schema 1 artifacts for comparison because their workload fingerprints omit scene controls. The timing contract remains measurement version 1. Changes to timing boundaries, synchronization, or workload execution require a new measurement version. Treat a different build toolchain as part of the experimental change and record that choice.
+
+## Choose the workload and trial length
+
+The defaults use seed 7, initial simulation time 7.25 s, classic glyphs, SDR and a 1080×680 target with 0.5 cell scale and a 360×114 grid.
+
+| Workload | Simulation and camera | Quick frames | Standard frames |
+| --- | --- | ---: | ---: |
+| `aquarium-cpu` | Frozen at noon, authored view | 30 | 120 |
+| `ocean-raster` | Fixed midnight, rain on, required bundled assets, advances at 60 simulated steps/s | 120 | 360 |
+| `spheres-trace` | Frozen, frame-indexed rotation, four samples, two bounces, adaptive resolve, bounded history | 120 | 360 |
+
+Quick runs one ABBA block. A standard comparison adds a BAAB block. Each letter starts an independent process. The report gives independent trial means, sample SD, block deltas, and reference block means. Positive time deltas mean higher cost. A quick result is preliminary. Interpret a standard result against the signed block deltas and reference variability. The tool leaves ambiguous results open. Keep work focused on the expected cost and use local A/A results to inform how small a signal can be resolved.
+
+All profiles default to 250 ms of device prewarm on a disposable scene and 30 warmup frames on a fresh measurement scene. The first measured frame is index 30 regardless of measurement length. Within a comparison, preserve the full interval. Extending the interval of an advancing scene or moving camera also changes the sampled workload. Use `--profile thorough --blocks N --frames N` for explicitly requested more repetitions or longer windows. `--warmup` and `--prewarm-ms` can be overridden when investigating setup effects.
+
+For custom offscreen settings, give the existing renderer flags after `--` and set the measured frame budget explicitly.
+
+```sh
+Tools/performance/benchmark.py compare "$before" "$after" --profile standard --frames 120 -- \
+  --mode raster --scene aquarium --time-of-day 12:00 --freeze --camera-motion translation \
+  --size 1080x680 --cell-scale 0.5 --seed 7 --time 7.25
+```
+
+Routine profiles use an unprofiled loop. To investigate a confirmed effect, repeat separately with `--stages`. The opt-in stage samples contain only available counters. The trace counter can be missing, and sampled stage intervals can overlap. Profiling changes encoder and sampling work. Stage values should be interpreted individually with sample coverage.
+
+## Scan a revision range
+
+```sh
+Tools/performance/benchmark.py scan BASE..TIP --workload ocean-raster
+Tools/performance/benchmark.py scan --artifacts "$before" "$after" --workload ocean-raster --confirm 1 2
+```
+
+`BASE..TIP` includes both endpoints on the first-parent chain. An explicit list keeps its given order. The runner prepares every artifact before its first trial. It measures each revision once and repeats the first as a control at the beginning, after every three revisions by default, and at the end. Use `--control-every` to adjust that cadence. Inspect neighboring completion cost deltas and sustained changes relative to the bracketing controls. Control drift comparable to the suspected effect calls for another block or a rerun in quieter conditions. A reversed scan can help distinguish drift from a revision effect.
+
+Confirm only selected transitions using a standard `compare` on the reported artifact paths. If the one-based screening indices are already known, an explicit `--confirm BEFORE AFTER` adds that confirmation to a scan. Reports record build, initial screening, confirmation and overall duration separately. The control range describes observed drift and supplies no universal threshold.
+
+Routine historical support starts with this tooling. For an older investigation, apply equivalent measurement-only changes in an isolated worktree and run `preserve --repo PATH` from the current harness. Save the exact patch beside the report and verify that it leaves the historical rendering, simulation, shaders and assets intact. Use `scan --artifacts` or `compare` with the preserved paths. If the CLI or measurements cannot be made equivalent within that scope, the artifacts are incompatible.
+
+## Run one structured trial
+
+```sh
+make build/asciine-render
+build/asciine-render raytrace --benchmark-trial --mode cpu --scene aquarium \
+  --time-of-day 12:00 --freeze --size 1080x680 --cell-scale 0.5 \
+  --benchmark-prewarm-ms 250 --benchmark-warmup 30 --benchmark-frames 120
+```
+
+The renderer emits one JSON object after a successful trial and exits with an error for failed commands, invalid timestamps or unexpected fallback. Aquarium and Ocean Drive require a fixed or cycle clock. Ocean Drive requires its bundled assets. Trials use built-in rasterization or path-tracing scenes and an offscreen SDR target. Scheduled lighting and rain transitions and custom sequence steps are available through sequence capture. `--benchmark-profile` explicitly opts in to detailed timings. The renderer's `raytrace --benchmark-protocol` reports version identifiers without initializing Metal.
+
+| Result field | Meaning |
+| --- | --- |
+| `schemaVersion`, `measurementVersion` | Serialization version and measurement semantics, respectively. |
+| `workload`, `arguments`, `plan` | Effective renderer selection and fixture, original options, and zero-based warmup and measured intervals encoded as starts and counts. Scene configuration includes Ocean Drive weather, lunar and transport controls and Aquarium diagnostic and transport overrides where applicable. |
+| `timings.loopMSPerFrame` | Continuous elapsed wall milliseconds from before the measured loop to after its final successful command and pool release, divided by the completion count. Includes per-frame collection. |
+| `timings.completionsPerSecond` | Successful serialized offscreen completions divided by continuous loop duration in seconds, with one command buffer in flight. |
+| `timings.processCPUMSPerFrame`, `timings.threadCPUMSPerFrame` | Process and calling-thread CPU clocks around the loop. The process clock includes other threads charged to the process. GPU execution and blocked wall time are outside both clocks. |
+| `timings.preparationMSPerFrame` | Mean wall time from before simulation or camera preparation through encoding and command-buffer commit. Includes software rasterization and upload on the CPU backend. |
+| `timings.gpuMSPerFrame` | Mean Metal command-buffer GPU end minus start time, sampled after completion. Covers encoded GPU work including final ASCII composition and any encoded acceleration updates. Queue delay before execution and CPU preparation are outside this interval. |
+| `samples`, `timings.*LatencyMS` | Ordered per-frame wall latency through the synchronous Metal wait, preparation and GPU duration. Frame latency excludes subsequent collection and pool release. Median, nearest-rank p95 and maximum describe the frame sample. Independent processes provide trial repetitions. |
+| `completedFrames`, `durationsMS`, `allocations`, `environment` | Successful frame count, setup/prewarm/warmup/measurement timing, Metal allocated bytes and optional peak growth for camera trials, and device, OS and thermal observations. |
+| `stageSamplesMS` | Optional per-frame stage samples in milliseconds. Absent stages have no sample. |
+
+The runner recomputes loop and completion rates from elapsed duration, and GPU time, preparation time and latency summaries from raw frame samples. It validates these aggregates after the trial process exits.
+
+The legacy `--benchmark` diagnostic suite and `--benchmark-layer` window workload still use their existing protocols. The [native host](testing.md#visual-and-throughput-verification) reports layer updates. Actual presentation requires display instrumentation. The [energy workflow](energy-benchmark.md) measures system rail power and energy separately.
+
+## Coordinate measurements
+
+The comparison runner takes a per-user advisory lock shared by cooperating worktrees on the Mac. Contention exits with a clear error. The kernel releases the lock when the owning processes exit. Keep builds and GPU work from other agents outside the measurement window. The lock covers cooperating benchmark trials and cannot prevent unrelated workloads, user activity or direct renderer invocations.
+
+Keep power source and energy mode fixed and record competing work when relevant. Before and after measurements the runner records power source and load averages and the renderer includes its thermal state. Retain raw trials even when affected by interference. Rerun blocks with an observed disturbance, incompatible configuration, or missing timings. Nominal thermal state alone cannot establish stable CPU and GPU frequency. These trial budgets and fixtures are starting points for engineering comparisons.

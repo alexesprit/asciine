@@ -70,7 +70,7 @@ Start by sharing an idea, a sketch, or something you noticed in a [GitHub issue]
 - [Scene organization](docs/scene-organization.md) and [rendering and capture](docs/scene-rendering.md)
 - [Blender asset authoring and live preview](docs/scenes/ocean-drive.md#edit-ocean-drive-models-in-blender)
 - [Testing](docs/testing.md) and [visual regression](docs/visual-regression.md)
-- [Throughput comparisons](AGENTS.md#fps-comparisons) and [energy benchmarking](docs/energy-benchmark.md)
+- [Engine performance](docs/engine-performance.md), [native host throughput](docs/testing.md#visual-and-throughput-verification), and [energy benchmarking](docs/energy-benchmark.md)
 
 ## Credits and license
 

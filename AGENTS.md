@@ -70,12 +70,8 @@ Approved references for all scenes are Git-ignored, read-only during development
 
 Same-build CPU/GPU parity and unit/integration tests are independent of historical references; `make ci` requires no approved captures. New scenes reuse the existing snapshot capture/comparison implementation and per-scene reference convention. See [the visual regression guide](docs/visual-regression.md) for reference creation, review, storage, replacement, fixture settings and tolerances.
 
-# FPS comparisons
+# Performance investigations
 
-Use this opt-in check when investigating the throughput impact of a simulation, renderer, or frame-scheduling change. Run it on the same Metal-capable Mac with a logged-in graphical session, stable display settings, and a quiet desktop.
+Use the [offscreen engine performance workflow](docs/engine-performance.md) by default for simulation, rendering, and engine regression investigations. Preserve comparable artifacts, start with a focused workload, and use counterbalanced trials to verify suspected regressions.
 
-1. Before editing, run `make fps-snapshot`. Save the printed path to the instrumented `.saver` bundle. Keep it through all retries.
-2. After editing, run `make check-fps FPS_REFERENCE=build/fps.XXXXXX/Asciine.saver`, substituting the saved path. The command builds the current working tree and runs both bundles in a local saver host with isolated preferences.
-3. Link the printed `report.md` and report the mean layer updates per second, sample standard deviation, and percentage change for each backend. For a suspected regression, repeat against the same reference and check whether the slowdown exceeds normal run-to-run variation.
-
-Each CPU and GPU comparison uses Unlimited FPS, Denser density, seed 7, and a single matched view. Two before–after–after–before blocks give four passes per build and backend. Each pass warms up for 5 seconds and measures for 12 seconds. The comparison takes about five minutes plus build time and reports deltas for interpretation. Power sampling is available separately through the [energy benchmark](docs/energy-benchmark.md). `make clean` removes the local snapshots and reports.
+Use the [native host throughput workflow](docs/testing.md#visual-and-throughput-verification) for frame scheduling and layer-update throughput. Layer updates and offscreen completions are distinct from display presentation. Use the [energy benchmark](docs/energy-benchmark.md) for system power and energy.

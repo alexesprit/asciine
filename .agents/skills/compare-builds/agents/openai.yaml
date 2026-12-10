@@ -1,6 +1,6 @@
 interface:
   display_name: "Compare Builds"
-  short_description: "Find performance regressions across saver builds"
-  default_prompt: "Use $compare-builds to compare the requested saver commits with a fast screening pass and confirmation runs."
+  short_description: "Find engine regressions across Asciine builds"
+  default_prompt: "Use $compare-builds to compare the requested Asciine commits with a fast screening pass and confirmation runs."
 policy:
   allow_implicit_invocation: false

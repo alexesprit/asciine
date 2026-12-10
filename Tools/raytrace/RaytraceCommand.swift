@@ -131,6 +131,10 @@ struct RaytraceOptions {
     var benchmark = false
     var benchmarkFrames: Int?
     var benchmarkLayer = false
+    var benchmarkTrial = false
+    var benchmarkProfile = false
+    var benchmarkWarmup: Int?
+    var benchmarkPrewarmMS: Int?
     var window = false
     var frames: Int?
     var windowFPS = 60
@@ -158,6 +162,12 @@ struct RaytraceOptions {
 
     var pixels: CGSize { CGSize(width: width, height: height) }
 
+    var simulationStep: Float {
+        guard !frozen, motionStress != .camera else { return 0 }
+        let stressStep = scene == .spheres ? motionStress?.sphereStep : nil
+        return sequenceStep ?? stressStep ?? 1 / 60
+    }
+
     init(_ arguments: [String]) throws {
         var args = arguments[...]
         var hasSamplingOptions = false
@@ -178,6 +188,8 @@ struct RaytraceOptions {
             case "--freeze": frozen = true
             case "--progressive": progressive = true
             case "--benchmark": benchmark = true
+            case "--benchmark-trial": benchmarkTrial = true; benchmark = true
+            case "--benchmark-profile": benchmarkProfile = true
             case "--benchmark-layer": benchmarkLayer = true
             case "--require-assets": requireAssets = true
             case "--window": window = true
@@ -438,6 +450,11 @@ struct RaytraceOptions {
                         throw offscreenFailure("Expected --soak in 1...20000 frames.")
                     }
                     soak = count
+                case "--benchmark-warmup", "--benchmark-prewarm-ms":
+                    guard let count = Int(value), (0...10_000).contains(count) else {
+                        throw offscreenFailure("Expected \(option) in 0...10000.")
+                    }
+                    if option == "--benchmark-warmup" { benchmarkWarmup = count } else { benchmarkPrewarmMS = count }
                 case "--window-fps":
                     guard let fps = Int(value), fps == 30 || fps == 60 else {
                         throw offscreenFailure("Expected --window-fps 30|60.")
@@ -559,6 +576,21 @@ struct RaytraceOptions {
         }
         if benchmarkLayer && !benchmark {
             throw offscreenFailure("--benchmark-layer requires --benchmark.")
+        }
+        if benchmarkWarmup != nil || benchmarkPrewarmMS != nil || benchmarkProfile {
+            guard benchmarkTrial else { throw offscreenFailure("Trial settings require --benchmark-trial.") }
+        }
+        if benchmarkTrial {
+            guard dayAt == nil, rainAt == nil, sequenceStep == nil else {
+                throw offscreenFailure(
+                    "Scheduled lighting, rain and sequence steps require a capture, not a benchmark trial.")
+            }
+            guard !benchmarkLayer, soak == nil, sequence == 1, asset == nil,
+                mode.rasterBackend != nil || mode == .pathTracing
+            else { throw offscreenFailure("Use a built-in raster or path tracing workload for --benchmark-trial.") }
+            guard !scene.supportsTimeOfDay || (clock != nil && clock != .local)
+            else { throw offscreenFailure("Benchmark trials require a fixed or cycle --time-of-day for this scene.") }
+            if scene == .oceanDrive { requireAssets = true }
         }
         if let issue = pathSettings.temporalCompatibilityIssue { throw offscreenFailure(issue) }
         if temporal == .off && freshOnly {
@@ -685,8 +717,10 @@ final class RaytraceExperiment {
             guard missing.isEmpty else {
                 throw offscreenFailure("Required assets failed: \(missing.joined(separator: ", "))")
             }
-            for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
-                print("Loaded \(url.path)")
+            if !options.benchmarkTrial {
+                for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
+                    print("Loaded \(url.path)")
+                }
             }
         }
         guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
@@ -721,11 +755,21 @@ final class RaytraceExperiment {
         }
     }
 
+    func trialSelection(for mode: RaytraceOptions.Mode) throws -> RenderSelection {
+        let selection = renderer.selection
+        let requested =
+            mode.rasterBackend.map { RenderConfiguration(backend: $0) }
+            ?? RenderConfiguration(technique: .pathTracing, backend: .gpu)
+        guard selection.requested == requested, selection.effective == requested else {
+            throw offscreenFailure("Unexpected rendering selection. \(selection.fallbackReason?.message ?? "")")
+        }
+        return selection
+    }
+
     func prepareFrame(_ options: RaytraceOptions, index frame: Int) -> Camera {
         if options.rainAt == frame, let ocean = scene as? OceanDriveScene { ocean.rainMode = .on }
-        if frame > 0 && !options.frozen {
-            let step = options.scene == .spheres ? options.motionStress?.sphereStep : nil
-            let interval = options.motionStress == .camera ? 0 : (options.sequenceStep ?? step ?? 1 / 60)
+        if frame > 0 {
+            let interval = options.simulationStep
             if interval > 0 { scene.advance(interval) }
         }
         if options.dayAt == frame, let ocean = scene as? OceanDriveScene {
@@ -821,6 +865,11 @@ final class RaytraceExperiment {
 }
 
 func runRaytrace(_ arguments: [String]) throws {
+    let entry = DispatchTime.now().uptimeNanoseconds
+    if arguments == ["--benchmark-protocol"] {
+        print(RaytraceTrial.protocolJSON)
+        return
+    }
     if arguments.first == "color-audit" {
         try runColorAudit(Array(arguments.dropFirst()))
         return
@@ -860,6 +909,10 @@ func runRaytrace(_ arguments: [String]) throws {
               Lamp emission: [--street-lamp-emission lambertian|AIM_DEGREES,EXPONENT,TRANSVERSE_SHARPNESS]
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
                 [--freeze --camera-motion stationary|translation|rotation]
+              Offscreen JSON trial: --benchmark-trial [--benchmark-frames N] [--benchmark-warmup N]
+                [--benchmark-prewarm-ms N] [--benchmark-profile]
+                Defaults: 120 measured frames, 30 scene warmup frames, 250 ms device prewarm.
+                Use a fixed or cycle clock on Aquarium and Ocean Drive.
               Path tracing temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
               Ocean Drive transitions: [--day-at FRAME] [--rain-at FRAME] [--sequence-step SECONDS]
               Ocean Drive path tracing: [--production-lighting] [--night-sky-fill 0...1]
@@ -883,6 +936,11 @@ func runRaytrace(_ arguments: [String]) throws {
         return
     }
     if options.benchmark {
+        if options.benchmarkTrial {
+            let target = try raytraceTarget(options, device: device)
+            try RaytraceTrial.run(options, arguments: arguments, device: device, target: target, entry: entry)
+            return
+        }
         try benchmarkRaytrace(options, device: device)
         return
     }
