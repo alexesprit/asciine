@@ -6,6 +6,12 @@ If a change would transfer ownership, give two components authority over the sam
 
 Before finishing, check the actual diff against the same boundaries. If it introduced an unplanned crossing, run the same focused review and share its findings with the user.
 
+## Rendering reviews
+
+In the existing `review` workflow for rendering changes, trace a representative graphics concept from the normal entry point to its consumer. Check that established graphics terms lead to the implementation, related mathematical operations can be read together, and names describe what the code computes.
+
+At changed stage boundaries, verify execution order, producer and consumer, coordinate spaces, units, and packed representations. Trace Swift pipeline creation and resource bindings to the corresponding Metal entry point and mirrored layout. Check that algorithm code, orchestration, and resource lifetime stay with their existing owners. Report concrete navigation and readability problems through the existing review findings.
+
 # Documentation
 
 Document the current system. Keep durable information that helps readers understand, maintain, use, or extend it, such as ownership, contracts, assumptions, limitations, and reproducible workflows. Refer to the source for readily derived implementation details. Prefer updating existing documents and remove outdated material as the system changes.
