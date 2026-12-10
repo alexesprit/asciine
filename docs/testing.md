@@ -56,6 +56,14 @@ Use `make check-visual VISUAL_SCENE=<scene>` for separate reference-dependent re
 
 When evaluating native layer-update throughput, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
 
+The current FPS host supplies measured wall-clock bounds for the telemetry query
+and uses monotonic elapsed time for throughput. The runner verifies the settings
+on every reported bucket overlapping the measurement interval and requires
+contiguous telemetry. The host keeps the scheduler active briefly after
+recording the measured update count and elapsed time so the final overlapping
+bucket can close. Older FPS artifacts without technique telemetry remain usable
+with the isolated raster-default settings.
+
 ## Foreground smoke and manual verification
 
 After the desktop owner explicitly authorizes the run, use:

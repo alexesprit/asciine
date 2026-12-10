@@ -133,6 +133,7 @@ struct RaytraceOptions {
     var benchmarkLayer = false
     var benchmarkTrial = false
     var benchmarkProfile = false
+    var benchmarkObserve = false
     var benchmarkWarmup: Int?
     var benchmarkPrewarmMS: Int?
     var window = false
@@ -190,6 +191,7 @@ struct RaytraceOptions {
             case "--benchmark": benchmark = true
             case "--benchmark-trial": benchmarkTrial = true; benchmark = true
             case "--benchmark-profile": benchmarkProfile = true
+            case "--benchmark-observe": benchmarkObserve = true
             case "--benchmark-layer": benchmarkLayer = true
             case "--require-assets": requireAssets = true
             case "--window": window = true
@@ -577,7 +579,7 @@ struct RaytraceOptions {
         if benchmarkLayer && !benchmark {
             throw offscreenFailure("--benchmark-layer requires --benchmark.")
         }
-        if benchmarkWarmup != nil || benchmarkPrewarmMS != nil || benchmarkProfile {
+        if benchmarkWarmup != nil || benchmarkPrewarmMS != nil || benchmarkProfile || benchmarkObserve {
             guard benchmarkTrial else { throw offscreenFailure("Trial settings require --benchmark-trial.") }
         }
         if benchmarkTrial {
@@ -588,6 +590,9 @@ struct RaytraceOptions {
             guard !benchmarkLayer, soak == nil, sequence == 1, asset == nil,
                 mode.rasterBackend != nil || mode == .pathTracing
             else { throw offscreenFailure("Use a built-in raster or path tracing workload for --benchmark-trial.") }
+            if mode.rasterBackend != nil && cameraZOffset != 0 {
+                throw offscreenFailure("Benchmark --camera-z-offset requires path tracing.")
+            }
             guard !scene.supportsTimeOfDay || (clock != nil && clock != .local)
             else { throw offscreenFailure("Benchmark trials require a fixed or cycle --time-of-day for this scene.") }
             if scene == .oceanDrive { requireAssets = true }
@@ -910,7 +915,7 @@ func runRaytrace(_ arguments: [String]) throws {
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
                 [--freeze --camera-motion stationary|translation|rotation]
               Offscreen JSON trial: --benchmark-trial [--benchmark-frames N] [--benchmark-warmup N]
-                [--benchmark-prewarm-ms N] [--benchmark-profile]
+                [--benchmark-prewarm-ms N] [--benchmark-profile] [--benchmark-observe]
                 Defaults: 120 measured frames, 30 scene warmup frames, 250 ms device prewarm.
                 Use a fixed or cycle clock on Aquarium and Ocean Drive.
               Path tracing temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4

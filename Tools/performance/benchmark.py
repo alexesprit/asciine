@@ -78,6 +78,12 @@ METRICS = (
     "completionsPerSecond",
 )
 DURATIONS = ("entryToTarget", "prewarm", "prewarmInitialization", "initialization", "warmup", "measurement")
+# Allow a microsecond for converting the Metal host-clock endpoints.
+GPU_CLOCK_PRECISION_MS = 0.001
+# Darwin process CPU accounting uses microsecond-valued user and system times.
+CPU_CLOCK_PRECISION_MS = 0.01
+# Older schema 2 results did not record the time spent bracketing the CPU reads.
+LEGACY_CPU_BRACKETING_MS = 1.0
 
 
 @contextmanager
@@ -162,6 +168,9 @@ def parse_result(raw, protocol, plan, arguments):
     ):
         if key not in workload:
             raise ValueError(f"Missing workload field {key}")
+    uses_trace = workload["effectiveTechnique"] == "path-tracing"
+    if not uses_trace and workload["camera"].get("zOffset", 0) != 0:
+        raise ValueError("Raster trial recorded an unsupported camera Z offset")
     for scene, key, fields in (
         (
             "ocean-drive",
@@ -182,8 +191,66 @@ def parse_result(raw, protocol, plan, arguments):
         if workload["scene"] == scene:
             if not isinstance(configuration, dict) or any(field not in configuration for field in fields):
                 raise ValueError(f"Missing effective {scene} configuration")
+            trace_fields = {
+                "aquarium": (
+                    "showsTransportBackdrop",
+                    "absorption",
+                    "exposureOverride",
+                    "scatteringOverride",
+                    "keySideOverride",
+                    "fill",
+                    "pigments",
+                ),
+                "ocean-drive": (
+                    "emission",
+                    "roadGlyph",
+                    "wetnessOverride",
+                    "roughness",
+                    "cpuPalms",
+                    "wind",
+                    "frozen",
+                    "visibleRain",
+                    "nightSkyFill",
+                    "lampEmission",
+                    "lampDiagnostic",
+                ),
+            }[scene]
+            validate_trace_config(configuration["trace"], uses_trace, trace_fields, f"{scene} trace")
         elif configuration is not None:
             raise ValueError(f"Unexpected {scene} configuration")
+    trace = workload["trace"]
+    validate_trace_config(
+        trace,
+        uses_trace,
+        (
+            "samples",
+            "bounces",
+            "seed",
+            "temporal",
+            "freshOnly",
+            "progressive",
+            "denoise",
+            "areaSampling",
+            "multipleImportance",
+            "fireflyFilter",
+            "reflectionHistory",
+            "outputTransform",
+        ),
+        "workload trace",
+    )
+    if uses_trace and (
+        any(type(trace[key]) is not int or trace[key] < 0 for key in ("samples", "bounces", "seed"))
+        or trace["samples"] == 0
+        or any(
+            type(trace[key]) is not bool
+            for key in ("freshOnly", "progressive", "multipleImportance", "fireflyFilter", "reflectionHistory")
+        )
+        or any(
+            not isinstance(trace[key], str) or not trace[key]
+            for key in ("temporal", "denoise", "areaSampling", "outputTransform")
+        )
+    ):
+        raise ValueError("Invalid workload trace configuration")
     timings = result["timings"]
     for key in METRICS:
         if not number(timings.get(key), positive=key not in ("processCPUMSPerFrame", "threadCPUMSPerFrame")):
@@ -213,10 +280,46 @@ def parse_result(raw, protocol, plan, arguments):
     for key, value in expected.items():
         if not math.isclose(timings[key], value, rel_tol=1e-9, abs_tol=1e-9):
             raise ValueError(f"Inconsistent {key} for raw samples or measurement duration (check units)")
+    # GPU execution can begin before draw() returns, so preparation is part of the bound.
+    if any(sample["gpuMS"] > sample["latencyMS"] + GPU_CLOCK_PRECISION_MS for sample in samples):
+        raise ValueError("GPU command duration exceeds serialized frame latency")
+    # The latency intervals are disjoint and use the same wall clock as the loop.
+    if math.fsum(latency) > elapsed_ms + 2 * math.ulp(elapsed_ms):
+        raise ValueError("Summed serialized frame latency exceeds measured loop duration")
+    bracket_ms = result["durationsMS"].get("cpuClockBracketing", LEGACY_CPU_BRACKETING_MS)
+    if not number(bracket_ms):
+        raise ValueError("Invalid CPU clock bracketing duration")
+    thread_ms = timings["threadCPUMSPerFrame"] * count
+    process_ms = timings["processCPUMSPerFrame"] * count
+    if thread_ms > elapsed_ms + bracket_ms + CPU_CLOCK_PRECISION_MS:
+        raise ValueError("Calling-thread CPU time exceeds elapsed wall time and clock bracketing")
+    if thread_ms > process_ms + CPU_CLOCK_PRECISION_MS:
+        raise ValueError("Calling-thread CPU time exceeds process CPU time")
+    stages = result.get("stageSamplesMS")
+    if plan["profile"]:
+        if (
+            not isinstance(stages, list)
+            or len(stages) != count
+            or any(
+                not isinstance(frame, dict) or not all(key and number(value) for key, value in frame.items())
+                for frame in stages
+            )
+        ):
+            raise ValueError("Invalid stage records: expected one object of available nonnegative timings per frame")
+    elif stages is not None:
+        raise ValueError("Unexpected stage records in an unprofiled trial")
     device = result["environment"]
     if not all(isinstance(device.get(key), str) and device[key] for key in ("device", "deviceRegistryID", "os")):
         raise ValueError("Missing machine or device identity")
     return result
+
+
+def validate_trace_config(value, uses_trace, fields, name):
+    if uses_trace:
+        if not isinstance(value, dict) or any(field not in value for field in fields):
+            raise ValueError(f"Missing {name} configuration")
+    elif value is not None:
+        raise ValueError(f"Unexpected {name} configuration for rasterization")
 
 
 def signature(trial):

@@ -452,10 +452,10 @@ struct RaytraceCaptureCLITests {
     @Test func offscreenTrialKeepsTheMeasurementStartFixed() throws {
         let arguments = [
             "raytrace", "--benchmark-trial", "--mode", "raster", "--scene", "spheres",
-            "--size", "256x160", "--freeze", "--camera-motion", "rotation",
+            "--size", "256x160", "--time", "7.25", "--benchmark-observe",
             "--benchmark-warmup", "3", "--benchmark-prewarm-ms", "0",
         ]
-        for frames in [2, 4] {
+        for frames in [1, 4] {
             let result = try RenderCLIHelper.run(arguments + ["--benchmark-frames", String(frames)])
             try #require(result.status == 0, "\(result.stderr)")
             let json = try #require(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
@@ -463,6 +463,7 @@ struct RaytraceCaptureCLITests {
             let samples = try #require(json["samples"] as? [[String: Double]])
             let timings = try #require(json["timings"] as? [String: Double])
             let durations = try #require(json["durationsMS"] as? [String: Double])
+            let observed = try #require(json["lastFrameObservation"] as? [String: Double])
             #expect(json["schemaVersion"] as? Int == 2)
             #expect(json["measurementVersion"] as? Int == 1)
             #expect(json["completedFrames"] as? Int == frames)
@@ -473,7 +474,23 @@ struct RaytraceCaptureCLITests {
             #expect(samples.allSatisfy { ($0["gpuMS"] ?? 0) > 0 })
             let loopMS = try #require(durations["measurement"])
             #expect(timings["loopMSPerFrame"] == loopMS / Double(frames))
+            // Spheres draws from its scene clock. Frame zero uses the initial time,
+            // so the single measured draw must consume the scene at 7.30 seconds.
+            let sceneSeconds = try #require(observed["sceneSeconds"])
+            #expect(abs(sceneSeconds - (7.30 + Double(frames - 1) / 60)) < 0.000_01)
+            let start = try #require(observed["gpuStartSeconds"])
+            let end = try #require(observed["gpuEndSeconds"])
+            let gpuMS = try #require(samples.last?["gpuMS"])
+            #expect(abs(gpuMS - (end - start) * 1_000) < 1e-9)
         }
+    }
+
+    @Test(arguments: ["cpu", "raster"])
+    func trialRejectsRasterCameraZOffset(mode: String) throws {
+        let result = try RenderCLIHelper.run([
+            "raytrace", "--benchmark-trial", "--mode", mode, "--scene", "spheres", "--camera-z-offset", "1",
+        ])
+        #expect(result.status != 0 && result.stderr.contains("--camera-z-offset requires path tracing"))
     }
 
     @Test func trialRecordsEffectiveOceanDriveConfiguration() throws {

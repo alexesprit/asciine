@@ -64,6 +64,9 @@ enum RaytraceTrial {
         let initialAllocation = device.currentAllocatedSize
         var peakAllocation = initialAllocation
         let trackPeak = options.cameraMotion != nil
+        let observe = options.benchmarkObserve
+        var lastObservedCommand: MTLCommandBuffer?
+        let beforeCPUClocks = now()
         let processStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         let threadStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let start = now()
@@ -87,11 +90,13 @@ enum RaytraceTrial {
                         gpuMS: (gpuEnd - gpuStart) * 1000,
                         stagesMS: profile ? experiment.stages(for: command).mapValues { $0 * 1000 } : [:]))
                 if trackPeak { peakAllocation = max(peakAllocation, device.currentAllocatedSize) }
+                if observe { lastObservedCommand = command }
             }
         }
         let end = now()
         let threadEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let processEnd = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        let afterCPUClocks = now()
         guard processStart > 0, processEnd >= processStart, threadStart > 0, threadEnd >= threadStart
         else { throw offscreenFailure("CPU clocks are unavailable or invalid.") }
         let count = Double(samples.count)
@@ -111,7 +116,7 @@ enum RaytraceTrial {
             "completionsPerSecond": count * 1000 / measurementMS,
         ]
         let grid = experiment.metrics
-        let result: [String: Any] = [
+        var result: [String: Any] = [
             "schemaVersion": schemaVersion, "measurementVersion": measurementVersion,
             "status": "completed", "completedFrames": samples.count, "arguments": arguments,
             "workload": workload(options, selection: selection, camera: camera, grid: grid, scene: experiment.scene),
@@ -127,6 +132,8 @@ enum RaytraceTrial {
                 "prewarmInitialization": prewarmInitializationMS,
                 "initialization": milliseconds(warmupStart - initializationStart),
                 "warmup": milliseconds(warmupEnd - warmupStart), "measurement": measurementMS,
+                // Upper bound on wall time in the CPU clock intervals outside the measured loop.
+                "cpuClockBracketing": milliseconds((start - beforeCPUClocks) + (afterCPUClocks - end)),
             ],
             "prewarmCompletedFrames": prewarmFrames,
             "allocations": [
@@ -143,6 +150,14 @@ enum RaytraceTrial {
             },
             "stageSamplesMS": profile ? samples.map(\.stagesMS) as Any : NSNull(),
         ]
+        if let lastObservedCommand {
+            // Read the scene state and Metal's native clock values after the measured clocks stop.
+            result["lastFrameObservation"] = [
+                "sceneSeconds": Double(experiment.scene.time),
+                "gpuStartSeconds": lastObservedCommand.gpuStartTime,
+                "gpuEndSeconds": lastObservedCommand.gpuEndTime,
+            ]
+        }
         let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
     }

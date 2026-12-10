@@ -89,9 +89,11 @@ one repetition and forward order.
 
 Supply each artifact as `LABEL=BACKEND@PATH`. Omit `@PATH` to use the current
 instrumented build. Use `@installed` for an already installed **instrumented**
-Asciine bundle. All artifacts must emit compatible benchmark telemetry,
-including scene bindings and the active backend ID. A regular release bundle
-will fail activation verification.
+Asciine bundle. Live runs require an instrumented bundle that reports scene
+bindings, the active backend ID, and the effective rendering technique. Older
+instrumented bundles that omit technique need compatible instrumentation before
+they can verify a live raster energy trial. Existing results remain readable
+for offline comparison with missing technique marked as unverified.
 
 ```sh
 build/energy/asciine-benchmark run --mode compare \
@@ -120,9 +122,11 @@ for runtime telemetry from stale or preview views. Each active trial uses the
 status HUD and disables the performance HUD. Every display renders the original
 Blue aquarium independently. The runner assigns fixed seeds with the built-in
 display first, then in monitor UUID order.
-It verifies live backend, density, FPS limit, HUD, view count, display mapping,
-seeds, and grid dimensions before sampling. Grid dimensions must match across runs
-of the same scenario. Unexpected, stale, or extra views invalidate a trial.
+The runner pins rasterization independently of saved settings. It verifies the
+effective technique, backend, density, FPS limit, HUD, view count, display mapping,
+seeds, and grid dimensions before and during sampling. A telemetry bucket with
+mixed techniques cannot verify a raster trial. Grid dimensions must match across
+runs of the same scenario. Unexpected, stale, or extra views invalidate a trial.
 
 Benchmark settings pass the fixed Blue workload label, mute flag, and zero
 minimum swim height to older comparison artifacts. The runner checks these
