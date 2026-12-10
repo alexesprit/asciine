@@ -100,6 +100,15 @@ private func compareStage(
 
 func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Bool {
     let ref = try readSnapshotManifest(reference), cand = try readSnapshotManifest(candidate)
+    for manifest in [ref, cand]
+    where manifest.frames.contains(where: {
+        $0.input.preset == "ocean-drive" && $0.input.trafficEnabled == nil
+    }) {
+        throw snapshotError(
+            "Ocean Drive traffic configuration is unknown in snapshot \(manifest.revision). "
+                + "Historical captures remain inspectable but cannot verify fixture compatibility. "
+                + "Do not infer traffic or replace an approved reference; see docs/visual-regression.md.")
+    }
     // A release reference can still include the two retired fixtures.
     let referenceFrames =
         cand.frames.allSatisfy { $0.input.preset == "blue" }
@@ -117,7 +126,7 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
         throw snapshotError(
             "Snapshot fixture inputs differ between \(reference.path) (\(ref.revision)) "
                 + "and \(candidate.path) (\(cand.revision)). "
-                + "Compare manifest frame inputs: scene/preset, backend, seed, ticks, viewport, grid, density and clock. "
+                + "Compare manifest frame inputs: scene/preset, backend, seed, ticks, viewport, grid, density, clock and traffic. "
                 + "Use matching captures; do not replace an approved reference to resolve this error.")
     }
     var results: [FrameResult] = []

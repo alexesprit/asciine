@@ -175,6 +175,14 @@ func compareBackends(device: MTLDevice) throws {
                     let tag = word(6, cell * 4)
                     let material = UInt8(truncatingIfNeeded: tag)
                     guard material <= Mat.crevice else { throw failure("Invalid GPU raster material \(material).") }
+                    let rawDepth = Float(bitPattern: word(7, cell * 4))
+                    let lighting = Float(bitPattern: word(8, cell * 16 + 12))
+                    try validateRasterSample(
+                        material: material, rawDepth: rawDepth, depth: raster.mapping.linearDepth(rawDepth),
+                        lighting: lighting)
+                    try validateRasterSample(
+                        material: cpu.mat[cell], rawDepth: cpu.depth[cell], depth: cpu.linearDepth(at: cell),
+                        lighting: cpu.lum[cell])
                     let sameOwner = material == cpu.mat[cell] && UInt16(truncatingIfNeeded: tag >> 8) == cpu.oid[cell]
                     if !sameOwner { owners += 1 }
                     if (material == Mat.empty) != (cpu.mat[cell] == Mat.empty) {
@@ -203,13 +211,13 @@ func compareBackends(device: MTLDevice) throws {
                     if sameOwner, material != Mat.empty {
                         let z = raster.mapping.linearDepth(Float(bitPattern: word(7, cell * 4)))
                         guard z.isFinite else { throw failure("Non-finite depth in a covered cell.") }
-                        let depthDelta = abs(z - cpu.linearDepth(at: cell))
+                        let depthDelta = try parityDelta(z, cpu.linearDepth(at: cell))
                         maxDepthDelta = max(maxDepthDelta, depthDelta)
                         if depthDelta > 0.01 { depthOutliers += 1 }
                         if material != Mat.direct {
                             let light = Float(bitPattern: word(8, cell * 16 + 12))
                             guard light.isFinite else { throw failure("Non-finite lighting in a shaded cell.") }
-                            let lightDelta = abs(light - cpu.lum[cell])
+                            let lightDelta = try parityDelta(light, cpu.lum[cell])
                             maxLightingDelta = max(maxLightingDelta, lightDelta)
                             if lightDelta > 0.01 { lightOutliers += 1 }
                         }
@@ -329,9 +337,9 @@ func compareSphereBackends(device: MTLDevice) throws {
                 }
             }
         }
-        var ownerChanges = 0, glyphChanges = 0
+        let ownerChanges = spheresOwnerChanges(owners, tags: layers[1])
+        var glyphChanges = 0
         for i in owners.indices {
-            if UInt16(layers[1][4 * i + 1]) != owners[i] { ownerChanges += 1 }
             if layers[0][4 * i + 3] != output.cells[4 * i + 3] { glyphChanges += 1 }
         }
         guard ownerChanges <= 3, glyphChanges <= 4 else {

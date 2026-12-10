@@ -434,7 +434,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         let sheet = view.hasConfigureSheet && view.configureSheet != nil
         print(
             String(
-                format: "%d frames reached the layer in %.1f s; configure sheet: %@", shown, waited,
+                format: "%d frames completed in %.1f s; configure sheet: %@", shown, waited,
                 sheet ? "yes" : "no"))
         if nonInteractive {
             guard app.windows.allSatisfy({ !$0.isVisible }) else {

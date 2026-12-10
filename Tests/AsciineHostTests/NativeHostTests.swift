@@ -1,4 +1,6 @@
 import AppKit
+import IOSurface
+import Metal
 import Testing
 
 @testable import AsciineEngine
@@ -26,6 +28,50 @@ struct NativeHostTests {
         if app.activationPolicy() != .prohibited { app.setActivationPolicy(.prohibited) }
         try #require(app.activationPolicy() == .prohibited, "Could not prohibit activation for the test application")
         try #require(!app.isActive && app.keyWindow == nil && app.mainWindow == nil)
+    }
+
+    @Test func completedFramesPublishTheRenderedIOSurfaceToTheCanvas() throws {
+        let original = Settings.environment
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            _ = try? Settings.configure(original)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Settings.configure(.custom(directory.appendingPathComponent("settings.plist")))
+        try #require(AsciineView.configureHostLifecycle(.standalone))
+        Settings.apply(["scene": "spheres", "backend": "gpu", "technique": "rasterization", "frameLimit": 30])
+        let rect = NSRect(x: 0, y: 0, width: 323, height: 195)
+        let view = try #require(AsciineView(frame: rect, isPreview: false))
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.startAnimation()
+        defer { view.stopAnimation(); window.close() }
+        var publications: [IOSurfaceID] = []
+        var targetIDs: [IOSurfaceID] = []
+        for _ in 0..<3 {
+            let before = view.framesDrawn
+            view.animateOneFrame()
+            try #require(view.framesDrawn == before + 1)
+            let fields = Mirror(reflecting: view).children
+            let front = try #require(fields.first { $0.label == "front" }?.value as? Int)
+            let targets = try #require(fields.first { $0.label == "targets" }?.value as? [MTLTexture])
+            let surfaces = try #require(fields.first { $0.label == "surfaces" }?.value as? [IOSurface])
+            let canvas = try #require(fields.first { $0.label == "canvas" }?.value as? NSView)
+            try #require(targets.count == 2 && surfaces.count == 2 && (0..<2).contains(front))
+            let ids = surfaces.map { IOSurfaceGetID(unsafeBitCast($0, to: IOSurfaceRef.self)) }
+            if targetIDs.isEmpty { targetIDs = ids }
+            #expect(ids == targetIDs && ids[0] != ids[1])
+            let rendered = try #require(targets[front].iosurface)
+            let published = try #require(canvas.layer?.contents as? IOSurface)
+            let publishedID = IOSurfaceGetID(unsafeBitCast(published, to: IOSurfaceRef.self))
+            #expect(publishedID == IOSurfaceGetID(rendered))
+            #expect(publishedID == ids[front])
+            publications.append(publishedID)
+            #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
+        }
+        #expect(publications[0] != publications[1] && publications[0] == publications[2])
     }
 
     @Test func realWindowHUDTruncatesDisplayNameAndKeepsNativeTextInside() throws {
