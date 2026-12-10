@@ -102,22 +102,7 @@ static_assert(sizeof(Medium) == 32 && __builtin_offsetof(Medium, boundaryY) == 1
                   && __builtin_offsetof(Medium, scattering) == 28,
               "Match Swift TraceMedium");
 
-static float wetLength(float3 from, float3 to, float distance, float boundaryY) {
-    float a = from.y - boundaryY, b = to.y - boundaryY;
-    bool wetA = a < 0.0f, wetB = b < 0.0f;
-    if (wetA == wetB) return wetA ? distance : 0.0f;
-    return distance * (abs(wetA ? a : b) / (abs(a) + abs(b)));
-}
-
-static float3 waterTransmittance(float3 from, float3 to, float distance, constant Medium &medium) {
-    float3 extinction = usesScattering ? medium.absorption + medium.scattering : medium.absorption;
-    return exp(-extinction * wetLength(from, to, distance, medium.boundaryY));
-}
-
-static float3 distantTransmittance(float3 from, float3 direction, constant Medium &medium) {
-    float d = medium.distantLightDistance;
-    return waterTransmittance(from, from + direction * d, d, medium);
-}
+#include "PathTraceMedium.h"
 
 struct Meshes {
     const device Vertex *vertices;
@@ -130,8 +115,8 @@ struct Meshes {
     constant Medium *medium;
 };
 
-static Hit surface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light,
-                   thread DeformingHit *correspondence = nullptr) {
+static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light,
+                            thread DeformingHit *correspondence = nullptr) {
     intersector<triangle_data, instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     auto hit = query.intersect(r, scene, 0xff);
@@ -205,28 +190,7 @@ static uint blocker(float3 point, float3 normal, float3 light, instance_accelera
     return blocker(secondaryRay(point, normal, light), scene, meshes);
 }
 
-static float direct(Hit hit, ray r, constant Lighting &lighting, instance_acceleration_structure scene, Meshes meshes,
-                    thread uint &occluder, thread bool &shadowRay) {
-    float3 light = lighting.direction;
-    bool primaryActive = any(lighting.directional > 0.0f);
-    bool primaryShadow = primaryActive && mode >= 2 && hit.tag && hit.diffuse > 0.0f && dot(hit.geometricNormal, light) > 0.0f;
-    uint occ1 = primaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes) : 0;
-    float total = lighting.diagnosticAmbient + (primaryActive && !occ1 ? lighting.directional.r * hit.diffuse : 0.0f);
-    bool secondaryActive = any(lighting.secondaryDirectional > 0.0f);
-    float cos2 = 0.0f;
-    if (secondaryActive) {
-        float c = dot(hit.normal, lighting.secondaryDirection);
-        cos2 = meshes.materials[hit.material].twoSided ? abs(c) : max(0.0f, c);
-    }
-    bool secondaryShadow = secondaryActive && mode >= 2 && hit.tag && cos2 > 0.0f && dot(hit.geometricNormal, lighting.secondaryDirection) > 0.0f;
-    uint occ2 = secondaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, lighting.secondaryDirection, scene, meshes) : 0;
-    if (secondaryActive && !occ2) total += lighting.secondaryDirectional.r * cos2;
-    shadowRay = primaryShadow || secondaryShadow;
-    occluder = occ2 == 0u ? occ1 : (occ1 == 0u ? occ2 : ((hash(occ1 ^ hash(occ2)) & 0xFFFFFFu) | 1u));
-    return total;
-}
-
-static float3 environment(float3 origin, float3 direction, constant Lighting &lighting,
+static float3 environmentRadiance(float3 origin, float3 direction, constant Lighting &lighting,
                           constant SkyField &sky, bool includeDisks) {
     if (sky.skyLow.w > 0.5f) {
         return sampleSkyField(origin, direction, sky, includeDisks);
@@ -245,58 +209,7 @@ static float random(thread uint &state) {
     return float(state >> 8) * (1.0f / 16777216.0f);
 }
 
-static float3 cosineDirection(float3 normal, thread uint &state) {
-    float radius = sqrt(random(state));
-    float theta = 6.28318530718f * random(state);
-    float3 axis = abs(normal.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0);
-    float3 tangent = normalize(cross(axis, normal));
-    return tangent * (radius * cos(theta)) + cross(normal, tangent) * (radius * sin(theta))
-        + normal * sqrt(1.0f - radius * radius);
-}
-
-static float3 mirrorDirection(Hit hit, float3 incoming) {
-    float3 direction = reflect(incoming, hit.normal);
-    return dot(direction, hit.geometricNormal) > 0.0f ? direction : reflect(incoming, hit.geometricNormal);
-}
-
-static float reflectionProbability(Material m, Hit hit, ray r, constant Lighting &lighting) {
-    if (!m.variableGloss) return m.reflectivity;
-    float grazing = 1.0f - saturate(dot(hit.normal, -r.direction));
-    float fresnel = 0.035f + 0.965f * grazing * grazing * grazing * grazing * grazing;
-    return lighting.glossCoverage * fresnel;
-}
-
-static float3 diffusePigment(Material m, constant Lighting &lighting) {
-    return m.variableGloss ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
-}
-
-static float thinTransmission(Material material) {
-    return usesThinTransmission ? float(material.thinTransmission) / 65535.0f : 0.0f;
-}
-
-// A smoothly shaded lobe must still face the same side of the triangle.
-static float signedDiffuseCosine(Hit hit, float3 direction) {
-    float shading = dot(hit.normal, direction);
-    float geometry = dot(hit.geometricNormal, direction);
-    return ((shading > 0.0f && geometry > 0.0f) || (shading < 0.0f && geometry < 0.0f)) ? shading : 0.0f;
-}
-
-static float diffuseSideWeight(float cosine, float transmission) {
-    return cosine > 0.0f ? 1.0f - transmission : transmission;
-}
-
-static float glossExponent(constant Lighting &lighting) {
-    float roughness = mix(lighting.dryRoughness, lighting.glossRoughness, lighting.glossCoverage);
-    return 2.0f / (roughness * roughness) - 2.0f;
-}
-
-static float3 glossyDirection(float3 axis, float exponent, thread uint &state) {
-    float z = pow(random(state), 1.0f / (exponent + 1.0f));
-    float radius = sqrt(max(0.0f, 1.0f - z * z));
-    float theta = 2.0f * M_PI_F * random(state);
-    float3 tangent = normalize(cross(abs(axis.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0), axis));
-    return tangent * (radius * cos(theta)) + cross(axis, tangent) * (radius * sin(theta)) + axis * z;
-}
+#include "PathTraceBSDF.h"
 
 static ray finiteShadowRay(float3 point, float3 normal, float3 direction, float3 target) {
     ray shadow = secondaryRay(point, normal, direction, min(0.002f, 0.5f * distance(point, target)));
@@ -316,12 +229,6 @@ static bool visibleSource(float3 point, float3 normal, float3 direction, float3 
     query.accept_any_intersection(true);
     shadowCount++;
     return query.intersect(shadow, scene, 0xff).type == intersection_type::none;
-}
-
-static float dielectricReflectance(float from, float to, float cosine, float cosineT) {
-    float s = (from * cosine - to * cosineT) / (from * cosine + to * cosineT);
-    float p = (to * cosine - from * cosineT) / (to * cosine + from * cosineT);
-    return 0.5f * (s * s + p * p);
 }
 
 struct SurfaceWaves { float4 modes[3]; };
@@ -434,11 +341,12 @@ static float3 directionalIrradiance(Hit hit, float3 point, float3 light, float3 
     return contribution;
 }
 
-static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant SkyField &sky,
-                         instance_acceleration_structure scene, Meshes meshes,
-                         thread uint &occluder1, thread uint &occluder2, thread uint &shadowCount,
-                         uint exportedSpotlightCount, thread float3 &spotlightIrradiance, bool inClearVolume = false,
-                         FocusedLight focused = {}) {
+static float3 evaluateDirectionalAndSpotLighting(
+    Hit hit, ray r, constant Lighting &lighting, constant SkyField &sky,
+    instance_acceleration_structure scene, Meshes meshes,
+    thread uint &occluder1, thread uint &occluder2, thread uint &shadowCount,
+    uint exportedSpotlightCount, thread float3 &spotlightIrradiance,
+    bool inClearVolume = false, FocusedLight focused = {}) {
     Material material = meshes.materials[hit.material];
     if (usesDielectrics && material.indexOfRefraction > 0.0f) return 0.0f;
     float transmission = thinTransmission(material);
@@ -478,172 +386,22 @@ static float3 pathDirect(Hit hit, ray r, constant Lighting &lighting, constant S
     return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
 
-// This factor modulates radiance, not intensity. Geometric cosines stay in transport/PDFs.
-static float angularEmission(Material material, float3 normal, float3 tangent, float3 outgoing) {
-    if (dot(normal, outgoing) <= 0.0f) return 0.0f;
-    tangent = normalize(tangent - normal * dot(normal, tangent));
-    float4 lobe = material.emissionLobe;
-    float3 axis = lobe.x * normal + lobe.y * tangent;
-    float3 transverse = lobe.x * tangent - lobe.y * normal;
-    float alignment = max(0.0f, dot(outgoing, axis));
-    float across = dot(outgoing, transverse);
-    return material.emissionTangent.w * pow(alignment, lobe.z) * exp(-lobe.w * across * across);
-}
+#include "PathTraceAreaLights.h"
 
-static float3 emission(Material material, constant Lighting &lighting, float2 instanceGains,
-                       float3 normal, float3 tangent, float3 outgoing) {
-    if (!material.emissionChannel) return float3(0.0f);
-    float3 emitted = material.pigment * lighting.emissionScale[material.emissionChannel - 1];
-    if (material.instanceEmission) emitted *= instanceGains[material.instanceEmission - 1];
-    return material.emissionTangent.w > 0.0f ? emitted * angularEmission(material, normal, tangent, outgoing) : emitted;
-}
-
-static float3 hitEmission(Hit hit, ray incoming, constant Lighting &lighting, Meshes meshes) {
-    Material material = meshes.materials[hit.material];
-    Geometry instance = meshes.instances[hit.slot];
-    return emission(material, lighting, instance.emissionGains, hit.geometricNormal,
-                    instance.linear * material.emissionTangent.xyz, -incoming.direction);
-}
-
-static uint lightMass(const device AreaLight *lights, uint index) {
-    return lights[index].cumulative - (index ? lights[index - 1].cumulative : 0u);
-}
-
-static float emitterCosine(AreaLight light, Material emitter, float3 toward) {
-    float cosine = dot(normalize(cross(light.b - light.a, light.c - light.a)), -toward);
-    return emitter.twoSided ? abs(cosine) : cosine;
-}
-
-static float lightPDF(AreaLight light, uint mass, float distanceSquared, float lightCos, uint bins) {
-    return (float(mass) / float(bins)) * (distanceSquared / (light.area * lightCos));
-}
-
-// Both terms include the probability of choosing their lobe. An ideal mirror has no finite density.
-static float2 bsdfPDF(Material material, Hit hit, ray r, float3 toward, constant Lighting &lighting) {
-    float cosine = max(0.0f, dot(hit.normal, toward));
-    float reflection = reflectionProbability(material, hit, r, lighting);
-    float transmission = thinTransmission(material);
-    float diffuseCosine = cosine;
-    if (transmission > 0.0f) {
-        float signedCosine = signedDiffuseCosine(hit, toward);
-        diffuseCosine = abs(signedCosine) * diffuseSideWeight(signedCosine, transmission);
-    }
-    float diffuse = (1.0f - reflection) * diffuseCosine / M_PI_F;
-    float glossy = 0.0f;
-    if (material.variableGloss && reflection > 0.0f && cosine > 0.0f) {
-        float alignment = dot(mirrorDirection(hit, r.direction), toward);
-        if (alignment > 0.0f) {
-            float exponent = glossExponent(lighting);
-            glossy = reflection * (exponent + 1.0f) * pow(alignment, exponent) / (2.0f * M_PI_F);
-        }
-    }
-    return float2(diffuse, glossy);
-}
-
-static float glossWeight(Hit hit, ray r, float3 toward) {
-    float cosIn = saturate(dot(-r.direction, hit.normal));
-    float cosOut = saturate(dot(toward, hit.normal));
-    return cosOut / max(0.000001f, max(cosIn, cosOut));
-}
-
-static float3 sampleLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
-                          constant Lighting &lighting, uint primaryPick, bool continues, thread uint &state,
-                          thread uint &shadowCount, bool inClearVolume = false) {
-    Material material = meshes.materials[hit.material];
-    if (!lighting.lightBins || (usesDielectrics && material.indexOfRefraction > 0.0f))
-        return float3(0.0f);
-    uint pick = uint(random(state) * float(lighting.lightBins));
-    if (primaryPick != randomLightPick) pick = primaryPick;
-    uint lo = 0, hi = lighting.lightCount - 1;
-    while (lo < hi) {
-        uint mid = (lo + hi) / 2;
-        if (pick < meshes.lights[mid].cumulative) hi = mid;
-        else lo = mid + 1;
-    }
-    AreaLight light = meshes.lights[lo];
-    float u = sqrt(random(state)), v = random(state);
-    float3 target = mix(light.a, mix(light.b, light.c, v), u);
-    float3 point = r.origin + r.direction * hit.distance;
-    float transmission = thinTransmission(material);
-    // Sample about the same offset origin as the BSDF ray so both PDFs use the same measure.
-    float side = transmission > 0.0f && dot(target - point, hit.geometricNormal) < 0.0f ? -1.0f : 1.0f;
-    float3 origin = multipleImportance ? point + (0.002f * side) * hit.geometricNormal : point;
-    float3 offset = target - origin;
-    float distanceSquared = dot(offset, offset);
-    if (distanceSquared < 0.000004f) return float3(0.0f);
-    float3 direction = offset * rsqrt(distanceSquared);
-    float signedCosine = signedDiffuseCosine(hit, direction);
-    float surfaceCos = abs(signedCosine) * diffuseSideWeight(signedCosine, transmission);
-    Material emitter = meshes.materials[light.material];
-    float lightCos = emitterCosine(light, emitter, direction);
-    if (surfaceCos <= 0.0f || lightCos <= 0.0f) return float3(0.0f);
-    if (!visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount)) return float3(0.0f);
-    uint mass = lightMass(meshes.lights, lo);
-    float3 emitted = emission(emitter, lighting, float2(light.gain),
-                              normalize(cross(light.b - light.a, light.c - light.a)), light.emissionTangent, -direction);
-    if (usesMedium && !inClearVolume) emitted *= waterTransmittance(point, target, distance(point, target), *meshes.medium);
-    float3 pigment = diffusePigment(material, lighting);
-    if (multipleImportance) {
-        float pdf = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
-        if (continues && distanceSquared <= secondaryRange * secondaryRange) {
-            float2 bsdf = bsdfPDF(material, hit, r, direction, lighting);
-            float3 scatter = pigment * bsdf.x + bsdf.y * glossWeight(hit, r, direction);
-            return emitted * scatter / (pdf + bsdf.x + bsdf.y);
-        }
-        return emitted * pigment
-            * ((1.0f - reflectionProbability(material, hit, r, lighting)) * surfaceCos / (M_PI_F * pdf));
-    }
-    float inverseAreaPDF = light.area * float(lighting.lightBins) / float(mass);
-    return emitted * pigment
-        * (inverseAreaPDF * surfaceCos * lightCos * (1.0f - reflectionProbability(material, hit, r, lighting))
-           / (M_PI_F * distanceSquared));
-}
-
-static float emitterHitWeight(Hit hit, Hit previous, ray incoming, ray bounce, bool specular,
-                              constant Lighting &lighting, Meshes meshes) {
-    if (!lighting.lightBins || !hit.areaLightIndex) return 1.0f;
-    uint index = hit.areaLightIndex - 1;
-    uint mass = lightMass(meshes.lights, index);
-    if (!mass) return 1.0f;
-    if (!multipleImportance) return specular ? 1.0f : 0.0f;
-    Material receiver = meshes.materials[previous.material];
-    if (specular && !receiver.variableGloss) return 1.0f;
-    AreaLight light = meshes.lights[index];
-    float lightCos = emitterCosine(light, meshes.materials[light.material], bounce.direction);
-    float distanceSquared = hit.distance * hit.distance;
-    if (lightCos <= 0.0f || distanceSquared < 0.000004f) return 1.0f;
-    float lightDensity = lightPDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
-    float2 bsdf = bsdfPDF(receiver, previous, incoming, bounce.direction, lighting);
-    return (bsdf.x + bsdf.y) / (lightDensity + bsdf.x + bsdf.y);
-}
-
-// Fresnel is the exact unpolarized reflection probability for an ideal
-// interface. Transmission carries the radiance-mode squared index ratio.
-static float3 dielectricDirection(float3 incoming, float3 normal, float from, float to,
-                                  thread uint &state, thread bool &transmitted) {
-    float eta = from / to;
-    float cosine = saturate(-dot(incoming, normal));
-    float sineT2 = eta * eta * (1.0f - cosine * cosine);
-    transmitted = false;
-    if (sineT2 >= 1.0f) return reflect(incoming, normal);
-    float cosineT = sqrt(1.0f - sineT2);
-    if (random(state) < dielectricReflectance(from, to, cosine, cosineT)) return reflect(incoming, normal);
-    transmitted = true;
-    return normalize(eta * incoming + (eta * cosine - cosineT) * normal);
-}
-
-static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
-                       constant Lighting &lighting, constant SkyField &sky, uint primaryPick, uint depth,
-                       thread uint &state,
-                       thread uint &pathCount, thread uint &shadowCount) {
+// One stochastic path from the primary hit, including explicit area-light samples at surfaces.
+static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
+                                 constant Lighting &lighting, constant SkyField &sky, uint primaryPick, uint bounceLimit,
+                                 thread uint &state, thread uint &pathCount, thread uint &shadowCount) {
     float3 total = float3(0.0f), throughput = float3(1.0f);
-    // Closed optics share one clear interior index. Depth represents their
-    // union, and null crossings do not spend a scattering bounce.
+    // Closed optics share one clear interior index. The count tracks overlap of
+    // their volumes, and crossings without an index change spend no bounce.
     uint clearDepth = 0;
-    for (uint bounce = 0, step = 0; bounce < depth && (!usesDielectrics || step < depth + 16); ++step) {
+    for (uint bounce = 0, step = 0; bounce < bounceLimit && (!usesDielectrics || step < bounceLimit + 16); ++step) {
         uint pick = bounce == 0 ? primaryPick : randomLightPick;
-        total += throughput * sampleLight(hit, r, scene, meshes, lighting, pick, true, state, shadowCount,
-                                          clearDepth != 0);
+        total += throughput * sampleAreaLight(hit, r, scene, meshes, lighting, pick, true, state, shadowCount,
+                                              clearDepth != 0);
+
+        // Sample the next direction and apply its scattering weight to throughput.
         float3 direction;
         float3 origin = r.origin + r.direction * hit.distance;
         Material material = meshes.materials[hit.material];
@@ -688,13 +446,15 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
             if (side * dot(direction, hit.geometricNormal) <= 0.0f) break;
             throughput *= diffusePigment(material, lighting);
         }
+
+        // Follow the sampled ray and accumulate radiance from the next event.
         ray incoming = r;
         Hit previous = hit;
         r = secondaryRay(origin, hit.geometricNormal, direction, dielectric ? 0.00005f : 0.002f);
         pathCount++;
-        hit = surface(r, scene, meshes, lighting.direction);
+        hit = intersectSurface(r, scene, meshes, lighting.direction);
         if (!hit.tag) {
-            float3 radiance = environment(r.origin, direction, lighting, sky, specular);
+            float3 radiance = environmentRadiance(r.origin, direction, lighting, sky, specular);
             if (usesMedium && clearDepth == 0) radiance *= distantTransmittance(origin, direction, *meshes.medium);
             total += throughput * radiance;
             break;
@@ -706,16 +466,17 @@ static float3 indirect(Hit hit, ray r, instance_acceleration_structure scene, Me
         }
         material = meshes.materials[hit.material];
         if (lighting.emissionTransport && material.emissionChannel) {
-            float weight = emitterHitWeight(hit, previous, incoming, r, specular, lighting, meshes);
+            float weight = emitterHitMISWeight(hit, previous, incoming, r, specular, lighting, meshes);
             total += weight * throughput
                 * hitEmission(hit, r, lighting, meshes);
         }
         uint occluder1 = 0, occluder2 = 0;
         float3 unusedIrradiance = 0.0f;
-        total += throughput * pathDirect(hit, r, lighting, sky, scene, meshes, occluder1, occluder2, shadowCount, 0,
-                                         unusedIrradiance, clearDepth != 0);
-        if (bounce == depth)
-            total += throughput * sampleLight(hit, r, scene, meshes, lighting, randomLightPick, false, state,
+        total += throughput * evaluateDirectionalAndSpotLighting(
+            hit, r, lighting, sky, scene, meshes, occluder1, occluder2, shadowCount, 0,
+            unusedIrradiance, clearDepth != 0);
+        if (bounce == bounceLimit)
+            total += throughput * sampleAreaLight(hit, r, scene, meshes, lighting, randomLightPick, false, state,
                                               shadowCount, clearDepth != 0);
     }
     return total;
@@ -742,37 +503,27 @@ static ray makePrimaryRay(uint2 p, constant CameraRay &cam, thread float &forwar
     return primary;
 }
 
-static float4 primaryInScatter(ray primary, float distance, constant Lighting &lighting,
-                               constant Medium &medium, instance_acceleration_structure scene) {
-    if (!any(lighting.directional > 0.0f)) return 0.0f;
-    float3 end = primary.origin + primary.direction * distance;
-    float wet = wetLength(primary.origin, end, distance, medium.boundaryY);
-    if (wet <= 0.0f) return 0.0f;
-    float start = primary.origin.y < medium.boundaryY ? 0.0f : distance - wet;
-    constexpr uint steps = 6;
-    float step = wet / float(steps);
-    float3 extinction = medium.absorption + medium.scattering;
-    float3 opticalDepth = extinction * step;
-    float3 intervalT = exp(-opticalDepth);
-    // Integrate camera transmittance over each interval, with a series near zero.
-    float3 intervalWeight = select((1.0f - intervalT) / extinction, step * (1.0f - opticalDepth * 0.5f),
-                                   opticalDepth < 0.001f);
-    float3 sum = 0.0f, viewT = 1.0f;
-    intersector<triangle_data, instancing> visibility;
-    visibility.assume_geometry_type(geometry_type::triangle);
-    visibility.accept_any_intersection(true);
-    for (uint i = 0; i < steps; ++i) {
-        ray light;
-        light.origin = primary.origin + primary.direction * (start + (float(i) + 0.5f) * step);
-        light.direction = lighting.direction;
-        light.min_distance = 0.0f;
-        light.max_distance = secondaryRange;
-        if (visibility.intersect(light, scene, 0xff).type == intersection_type::none)
-            sum += viewT * distantTransmittance(light.origin, light.direction, medium);
-        viewT *= intervalT;
+// Scalar illumination used by the diagnostic tracing modes.
+static float diagnosticIllumination(Hit hit, ray r, constant Lighting &lighting,
+                                    instance_acceleration_structure scene, Meshes meshes,
+                                    thread uint &occluder, thread bool &shadowRay) {
+    float3 light = lighting.direction;
+    bool primaryActive = any(lighting.directional > 0.0f);
+    bool primaryShadow = primaryActive && mode >= 2 && hit.tag && hit.diffuse > 0.0f && dot(hit.geometricNormal, light) > 0.0f;
+    uint occ1 = primaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, light, scene, meshes) : 0;
+    float total = lighting.diagnosticAmbient + (primaryActive && !occ1 ? lighting.directional.r * hit.diffuse : 0.0f);
+    bool secondaryActive = any(lighting.secondaryDirectional > 0.0f);
+    float cos2 = 0.0f;
+    if (secondaryActive) {
+        float c = dot(hit.normal, lighting.secondaryDirection);
+        cos2 = meshes.materials[hit.material].twoSided ? abs(c) : max(0.0f, c);
     }
-    // The fourth channel records directional visibility queries for diagnostics.
-    return float4(sum * intervalWeight * (medium.scattering / (4.0f * M_PI_F)) * lighting.directional, float(steps));
+    bool secondaryShadow = secondaryActive && mode >= 2 && hit.tag && cos2 > 0.0f && dot(hit.geometricNormal, lighting.secondaryDirection) > 0.0f;
+    uint occ2 = secondaryShadow ? blocker(r.origin + r.direction * hit.distance, hit.geometricNormal, lighting.secondaryDirection, scene, meshes) : 0;
+    if (secondaryActive && !occ2) total += lighting.secondaryDirectional.r * cos2;
+    shadowRay = primaryShadow || secondaryShadow;
+    occluder = occ2 == 0u ? occ1 : (occ1 == 0u ? occ2 : ((hash(occ1 ^ hash(occ2)) & 0xFFFFFFu) | 1u));
+    return total;
 }
 
 kernel void path_trace_v3(
@@ -808,7 +559,7 @@ kernel void path_trace_v3(
 
     Meshes meshes = {vertices, indices, faces, instances, materials, lights, spots, readsMedium ? medium : nullptr};
     DeformingHit correspondence;
-    Hit hit = surface(primary, scene, meshes, lighting.direction, &correspondence);
+    Hit hit = intersectSurface(primary, scene, meshes, lighting.direction, &correspondence);
     if (usesScattering) {
         float distance = hit.distance > 0.0f ? hit.distance : min(primary.max_distance, medium->distantLightDistance);
         volume.write(primaryInScatter(primary, distance, lighting, *medium, scene), p);
@@ -816,7 +567,7 @@ kernel void path_trace_v3(
     uint occluder = 0, occluder2 = 0, reflectionObject = 0;
     bool shadowRay = false, reflectionShadow = false;
     uint pathCount = 0, pathShadows = 0, primaryShadows = 0;
-    float4 value = float4(0.0f), indirectLight = float4(0.0f);
+    float4 value = float4(0.0f), sampledLight = float4(0.0f);
     uint cell = p.x + p.y * attributes.get_width();
     TemporalFrame frame = {};
     float3 exportedIrradiance = 0.0f;
@@ -827,8 +578,9 @@ kernel void path_trace_v3(
         FocusedLight focused = {};
         if (usesSurfaceWaves)
             focused = focusDirectional(hit, primary, lighting, *waves, scene, meshes, occluder, primaryShadows);
-        float3 directSurface = pathDirect(hit, primary, lighting, sky, scene, meshes, occluder, occluder2,
-                                          primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance, false, focused);
+        float3 analyticLight = evaluateDirectionalAndSpotLighting(
+            hit, primary, lighting, sky, scene, meshes, occluder, occluder2,
+            primaryShadows, lighting.exportedSpotlightCount, exportedIrradiance, false, focused);
         float3 emitted = hitEmission(hit, primary, lighting, meshes);
         float hazeDensity = atmosphere.hazeColorAndDensity.w;
         float hazeMax = atmosphere.hazeMaxAndEmissionKeep.x;
@@ -837,7 +589,8 @@ kernel void path_trace_v3(
             : 0.0f;
         float transmit = 1.0f - haze;
         float emitTransmit = mix(transmit, 1.0f, saturate(atmosphere.hazeMaxAndEmissionKeep.y));
-        float3 sun = directSurface * transmit + emitted * emitTransmit + atmosphere.hazeColorAndDensity.rgb * haze;
+        float3 deterministicRadiance = analyticLight * transmit + emitted * emitTransmit
+            + atmosphere.hazeColorAndDensity.rgb * haze;
         // A shared random rotation gives each point a uniform marginal while spreading the batch across the CDF.
         uint shift = hash(cell ^ hash(sampling.seed + 0xc2b2ae35u) ^ hash(sampling.firstSample)) >> 8;
         float3 total = float3(0.0f);
@@ -847,8 +600,8 @@ kernel void path_trace_v3(
             uint pick = randomLightPick;
             if (lighting.lightBins && stratifyLights && sampling.samples > 1)
                 pick = (shift + sample * lighting.lightBins / sampling.samples) & (lighting.lightBins - 1u);
-            float3 sampleValue = indirect(hit, primary, scene, meshes, lighting, sky, pick, sampling.bounces,
-                                          rng, pathCount, pathShadows);
+            float3 sampleValue = samplePathRadiance(
+                hit, primary, scene, meshes, lighting, sky, pick, sampling.bounces, rng, pathCount, pathShadows);
             total += sampleValue;
             if (usesTemporal) {
                 float luma = dot(sampleValue, temporalLuma);
@@ -861,24 +614,24 @@ kernel void path_trace_v3(
             accumulation[cell] = float4(total, 0.0f);
             count += sampling.history;
         }
-        float3 indirect = (total / float(count)) * transmit;
+        float3 sampledRadiance = (total / float(count)) * transmit;
         if (usesTemporal) {
             float momentScale = transmit * transmit;
-            frame = {packed_float3(sun), packBlocker(occluder, occluder2),
-                     float4(indirect, (secondMoment / float(count)) * momentScale),
+            frame = {packed_float3(deterministicRadiance), packBlocker(occluder, occluder2),
+                     float4(sampledRadiance, (secondMoment / float(count)) * momentScale),
                      float4(hit.geometricNormal, hit.distance * forward)};
         }
         if (usesMedium && !usesTemporal) {
             float3 t = waterTransmittance(primary.origin, primary.origin + primary.direction * hit.distance,
                                           hit.distance, *medium);
-            sun *= t;
-            indirect *= t;
+            deterministicRadiance *= t;
+            sampledRadiance *= t;
         }
-        value = resolveInput(sun + indirect, pigment);
-        indirectLight = float4(indirect, 0.0f);
+        value = resolveInput(deterministicRadiance + sampledRadiance, pigment);
+        sampledLight = float4(sampledRadiance, 0.0f);
     } else if (!pathTracing && hit.tag) {
         float3 pigment = meshes.materials[hit.material].pigment;
-        float illumination = direct(hit, primary, lighting, scene, meshes, occluder, shadowRay);
+        float illumination = diagnosticIllumination(hit, primary, lighting, scene, meshes, occluder, shadowRay);
         value = float4(pigment, illumination);
         if (meshes.materials[hit.material].emissionChannel)
             value = resolveInput(hitEmission(hit, primary, lighting, meshes), pigment);
@@ -886,13 +639,13 @@ kernel void path_trace_v3(
         if (mode == 3 && specular > 0.0f) {
             float3 direction = mirrorDirection(hit, primary.direction);
             ray bounce = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
-            Hit reflection = surface(bounce, scene, meshes, lighting.direction);
+            Hit reflection = intersectSurface(bounce, scene, meshes, lighting.direction);
             reflectionObject = (reflection.tag >> 8) + 1;
-            float3 reflected = environment(bounce.origin, direction, lighting, sky, true);
+            float3 reflected = environmentRadiance(bounce.origin, direction, lighting, sky, true);
             if (reflection.tag) {
                 uint blockerObject;
                 reflected = meshes.materials[reflection.material].pigment
-                    * direct(reflection, bounce, lighting, scene, meshes, blockerObject, reflectionShadow);
+                    * diagnosticIllumination(reflection, bounce, lighting, scene, meshes, blockerObject, reflectionShadow);
                 reflected += hitEmission(reflection, bounce, lighting, meshes);
             }
             value = resolveInput(mix(pigment * illumination, reflected, specular), pigment);
@@ -904,7 +657,7 @@ kernel void path_trace_v3(
         if (hit.tag && meshes.materials[hit.material].variableGloss && lighting.glossCoverage > 0.0f) {
             float3 direction = mirrorDirection(hit, primary.direction);
             ray probe = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
-            Hit guide = surface(probe, scene, meshes, lighting.direction);
+            Hit guide = intersectSurface(probe, scene, meshes, lighting.direction);
             if (guide.tag) {
                 uint4 id = instances[guide.slot].identity;
                 uint range = uint(guide.distance * 4.0f);
@@ -918,7 +671,7 @@ kernel void path_trace_v3(
     if (!usesTemporal) attributes.write(value, p);
     tags.write(tag, p);
     if (!is_null_texture(spotlightIrradiance)) spotlightIrradiance.write(float4(exportedIrradiance, 0.0f), p);
-    if (!usesTemporal && !is_null_texture(scatter)) scatter.write(indirectLight, p);
+    if (!usesTemporal && !is_null_texture(scatter)) scatter.write(sampledLight, p);
     if (!is_null_texture(effects)) {
         float4 info = pathTracing
             ? float4(effectBlocker(occluder, occluder2), float(primaryShadows), float(pathCount), float(pathShadows))
