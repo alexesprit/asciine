@@ -86,7 +86,7 @@ func runRaytraceWindow(_ options: RaytraceOptions, experiment: RaytraceExperimen
     let rect = CGRect(origin: .zero, size: size)
     let window = NSWindow(
         contentRect: rect, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-    window.title = "Asciine • \(experiment.scene.debugDescription) \(options.mode.rawValue)"
+    window.title = "Asciine • \(experiment.scene.debugDescription) \(options.mode.title)"
     window.center()
     let view = MTKView(frame: rect, device: device)
     view.autoResizeDrawable = false

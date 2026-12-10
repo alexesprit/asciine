@@ -49,8 +49,7 @@ final class OceanAssetPreview {
         if let problem { return problem }
         guard let asset else { return "Waiting for \(url.lastPathComponent)" }
         let quality = options.cellScale.title
-        let names: [RaytraceOptions.Mode: String] = [.cpu: "CPU", .raster: "Metal raster", .rt4: "Metal path tracing"]
-        let mode = names[options.mode] ?? options.mode.rawValue.uppercased()
+        let mode = options.mode.title
         return "\(url.lastPathComponent)  •  \(asset.mesh.triangles.count) triangles  •  \(mode)  •  \(quality)"
     }
 
@@ -93,7 +92,7 @@ final class OceanAssetPreview {
         case "r": lens = asset?.inspectionLens()
         case "1": requested.mode = .cpu
         case "2": requested.mode = .raster
-        case "3": requested.mode = .rt4
+        case "3": requested.mode = .pathTracing
         case "d":
             let scales = CellScale.allCases
             let currentIndex = scales.firstIndex(of: lastRequestedCellScale)!
@@ -309,7 +308,7 @@ func checkOceanAssetPreview() throws {
         return result
     }
 
-    for mode in ["cpu", "raster", "rt4"] {
+    for mode in ["cpu", "raster", "path-tracing"] {
         try autoreleasepool {
             try write(1)
             let options = try RaytraceOptions([

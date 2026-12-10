@@ -42,7 +42,7 @@ def render(path, mode, output, *options):
 
 def assert_rendered(path, root):
     options = ("--size", "640x404", "--denser") if path.stem == "LaneMarkings" else ()
-    for mode in ("cpu", "raster", "rt4"):
+    for mode in ("cpu", "raster", "path-tracing"):
         output = root / mode
         result = render(path, mode, output, *options)
         assert result.returncode == 0, result.stderr
@@ -53,7 +53,7 @@ def assert_rendered(path, root):
             posed = root / f"{mode}-posed"
             result = render(path, mode, posed, "--time", "6")
             assert result.returncode == 0, result.stderr
-            depth_file = "normal-depth.f32" if mode == "rt4" else "depth.f32"
+            depth_file = "normal-depth.f32" if mode == "path-tracing" else "depth.f32"
             assert (output / depth_file).read_bytes() != (posed / depth_file).read_bytes(), mode
 
 

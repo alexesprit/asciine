@@ -1,11 +1,13 @@
 import Foundation
 
 struct PathTracingSettings: Equatable {
+    /// Encoded in PathTrace.metal's mode function constant. The first three
+    /// passes are diagnostics. Transport evaluates the full path estimator.
     enum Pass: UInt32 {
         case visibility = 1
-        case shadows
-        case mirror
-        case transport
+        case shadows = 2
+        case mirror = 3
+        case transport = 4
     }
 
     enum Denoise: String {

@@ -24,11 +24,11 @@ The two palm rows line up across the road at 9 m intervals. Nine curb lamps alte
 The curb lamps turn on at 18:00 and off at 06:00 on the Ocean Drive clock. During daylight the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--time-of-day` to `12:00` to check the daytime appearance.
 
 ```sh
-build/asciine-render raytrace --scene ocean-drive --mode rt4 --production-lighting \
+build/asciine-render raytrace --scene ocean-drive --mode path-tracing --production-lighting \
   --window --time-of-day 00:00 --samples 4
 ```
 
-The `raytrace` command uses the scene's curb fixtures by default. `--production-lighting` also selects the production night sky fill and rain overlay for RT4 captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
+The `raytrace` command uses the scene's curb fixtures by default. `--production-lighting` also selects the production night sky fill and rain overlay for path tracing captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
 
 Path-traced curb lamps use the power-normalized asymmetric profile (20° aim, exponent 2, transverse sharpness 10), spreading light along the road while reducing rearward spill. Other emitters remain Lambertian. For controlled path-tracing photometry comparisons, `--street-lamp-emission lambertian` preserves constant radiance. `--street-lamp-emission 20,2,10` selects aim (degrees relative to the lens normal, toward its local overhang), cosine exponent and transverse sharpness. This example spreads farther along the road than across it. Supported ranges are absolute aim below 80°, exponent 1–32 and sharpness 0–32. Power normalization preserves intensity and emitter area; the option changes neither placement nor light selection. It applies to production fixtures or the isolated `--street-lamp` diagnostic. Raster adapters retain their stylized illumination and reject directional-profile requests.
 
@@ -138,7 +138,7 @@ Ocean Drive Options offers three rain modes. **Off** disables precipitation whil
 
 ```sh
 build/asciine-render --scene ocean-drive --backend gpu --time-of-day 00:00 --rain-mode dynamic --seed 7 --times 5,28,35,55,75,80 --no-hud --out build/weather.png
-build/asciine-render raytrace --scene ocean-drive --mode rt4 --samples 4 --temporal bounded --visible-rain --time-of-day 14:00 --weather-preset heavy-rain --out build/storm-day.png
+build/asciine-render raytrace --scene ocean-drive --mode path-tracing --samples 4 --temporal bounded --visible-rain --time-of-day 14:00 --weather-preset heavy-rain --out build/storm-day.png
 ```
 
 `OceanDriveWeather` advances on the CPU at 60 fixed ticks per simulation second. Precipitation, continuous cloud coverage/density, atmospheric haze, filtered ambient gloom, horizontal wind velocity, and integrated cloud/rain displacements are independent of civil time and the grid. The initial surface wetness is 55% of the starting intensity, followed by two simulated seconds that seed existing drops. On a running scene, mode changes slew toward the new target at up to 0.13 intensity units per second. Existing drops finish their lifetimes. Wetting is fastest on dry asphalt in heavy rain. A dry spell removes 0.013 wetness units per second, so fully saturated asphalt takes about 77 seconds to dry. Changing density or resizing a running view retains the weather, celestial, and traffic timelines.

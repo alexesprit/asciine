@@ -156,7 +156,7 @@ medium controls. In Sunlit transport inspection, decorative raster bands remain
 suppressed even at zero scattering so the comparison isolates the medium.
 
 ```sh
-build/asciine-render raytrace --scene aquarium --mode rt4 --samples 4 \
+build/asciine-render raytrace --scene aquarium --mode path-tracing --samples 4 \
   --temporal bounded --seed 7 --time-of-day 12:00 --time 7.25 \
   --glyph-style lines --cell-scale 0.5 \
   --aquarium-diagnostics '{"directional":1.6,"sky":0.6,"background":2}' \
@@ -167,7 +167,7 @@ build/asciine-render raytrace --scene aquarium --mode rt4 --samples 4 \
 make build/asciine-render
 build/asciine-render --scene aquarium --backend gpu --time-of-day 12:00 \
   --times 7.25 --no-hud --out build/reef-raster.png
-build/asciine-render raytrace --scene aquarium --mode rt4 --samples 4 \
+build/asciine-render raytrace --scene aquarium --mode path-tracing --samples 4 \
   --temporal bounded --time-of-day 12:00 --time 7.25 --out build/reef-trace.png
 make check-reef
 make check-raytrace

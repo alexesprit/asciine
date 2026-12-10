@@ -222,7 +222,7 @@ struct OceanAssetCLITests {
         ]
         try JSONSerialization.data(withJSONObject: document).write(to: asset)
 
-        for mode in ["cpu", "raster", "rt4"] {
+        for mode in ["cpu", "raster", "path-tracing"] {
             let output = root.appendingPathComponent(mode)
             let result = try render(asset, mode: mode, output: output)
             try #require(result.status == 0, "\(result.stderr)")
@@ -277,7 +277,7 @@ struct OceanAssetCLITests {
         let badPalm = try RenderCLIHelper.run(["validate-ocean-asset", asset.path])
         #expect(badPalm.status != 0 && badPalm.stderr.contains("must meet at the hinge"), "\(badPalm.stderr)")
 
-        for mode in ["cpu", "raster", "rt4"] {
+        for mode in ["cpu", "raster", "path-tracing"] {
             let output = root.appendingPathComponent("wet-coupe-\(mode)")
             let result = try render(coupeURL, mode: mode, output: output, extra: ["--rain-mode", "on"])
             try #require(result.status == 0, "\(result.stderr)")
@@ -293,6 +293,33 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func historicalTracingAliasesPreserveCapturesAndRecordedArguments() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-trace-aliases-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        for (canonical, alias) in [
+            ("visibility", "rt1"), ("shadows", "rt2"), ("mirror", "rt3"), ("path-tracing", "rt4"),
+        ] {
+            let first = try capture(root, canonical, ["--mode", canonical])
+            let second = try capture(root, alias, ["--mode", alias])
+            let actual = try TemporalCapture(folder: second).meta
+            let expected = try TemporalCapture(folder: first).meta
+            #expect(actual.arguments.contains(alias))
+            #expect(expected.arguments.contains(canonical))
+            #expect(actual.planes == expected.planes)
+            for plane in expected.planes {
+                #expect(
+                    try Data(contentsOf: first.appendingPathComponent(plane))
+                        == Data(contentsOf: second.appendingPathComponent(plane)))
+            }
+            #expect(
+                try Data(contentsOf: root.appendingPathComponent(canonical + ".png"))
+                    == Data(contentsOf: root.appendingPathComponent(alias + ".png")))
+        }
+    }
+
     @Test func rejectsAmbiguousCameraBenchmarkConfigurations() throws {
         for extra in [
             [], ["--benchmark"], ["--benchmark", "--freeze", "--camera-z-offset", "1"],
@@ -344,27 +371,27 @@ struct RaytraceCaptureCLITests {
     }
 
     @Test func rejectsOutputTransformsOutsideTransportResolve() throws {
-        for mode in ["cpu", "raster", "rt1", "rt2", "rt3"] {
+        for mode in ["cpu", "raster", "visibility", "shadows", "mirror"] {
             let result = try RenderCLIHelper.run([
                 "raytrace", "--scene", "aquarium", "--mode", mode,
                 "--output-transform", "bounded-peak",
             ])
-            #expect(result.status != 0 && result.stderr.contains("--output-transform requires RT4"))
+            #expect(result.status != 0 && result.stderr.contains("--output-transform requires path tracing"))
         }
     }
 
     @Test func rejectsInvalidAquariumProbeInputs() throws {
         for payload in ["[]", "{\"unknown\":1}", "{\"scattering\":-1}", "{\"exposure\":0}"] {
             let result = try RenderCLIHelper.run([
-                "raytrace", "--scene", "aquarium", "--mode", "rt4", "--aquarium-inspection", payload,
+                "raytrace", "--scene", "aquarium", "--mode", "path-tracing", "--aquarium-inspection", payload,
             ])
             #expect(result.status != 0)
         }
         let result = try RenderCLIHelper.run([
-            "raytrace", "--scene", "spheres", "--mode", "rt4", "--aquarium-inspection", "{}",
+            "raytrace", "--scene", "spheres", "--mode", "path-tracing", "--aquarium-inspection", "{}",
         ])
         #expect(result.status != 0)
-        #expect(result.stderr.contains("requires Aquarium RT4"))
+        #expect(result.stderr.contains("requires Aquarium path tracing"))
     }
 
     @Test func aquariumProducesTraceCoverageAndAnimatedFish() throws {
@@ -376,7 +403,8 @@ struct RaytraceCaptureCLITests {
         let sequence = try capture(
             root, "reef",
             [
-                "--scene", "aquarium", "--mode", "rt4", "--samples", "4", "--temporal", "bounded", "--time", "7.25",
+                "--scene", "aquarium", "--mode", "path-tracing", "--samples", "4", "--temporal", "bounded", "--time",
+                "7.25",
                 "--sequence", "8",
             ],
             freeze: false)
@@ -404,11 +432,11 @@ struct RaytraceCaptureCLITests {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
 
-        let s1 = try capture(root, "spheres-1", ["--mode", "rt4", "--samples", "4"])
-        let s2 = try capture(root, "spheres-2", ["--mode", "rt4", "--samples", "4"])
+        let s1 = try capture(root, "spheres-1", ["--mode", "path-tracing", "--samples", "4"])
+        let s2 = try capture(root, "spheres-2", ["--mode", "path-tracing", "--samples", "4"])
         let sLegacy = try capture(
-            root, "spheres-legacy", ["--mode", "rt4", "--samples", "4", "--output-transform", "legacy"])
-        let s3 = try capture(root, "spheres-3", ["--mode", "rt4", "--samples", "4", "--seed", "8"])
+            root, "spheres-legacy", ["--mode", "path-tracing", "--samples", "4", "--output-transform", "legacy"])
+        let s3 = try capture(root, "spheres-3", ["--mode", "path-tracing", "--samples", "4", "--seed", "8"])
         for file in ["tags.u32", "raw-attributes.f32", "cells.rgba8"] {
             #expect(
                 try Data(contentsOf: s1.appendingPathComponent(file))
@@ -427,7 +455,7 @@ struct RaytraceCaptureCLITests {
             try Data(contentsOf: s1.appendingPathComponent("tags.u32"))
                 == Data(contentsOf: s3.appendingPathComponent("tags.u32")))
 
-        let referenceOptions = ["--mode", "rt4", "--denoise", "off", "--trace-seed", "271828"]
+        let referenceOptions = ["--mode", "path-tracing", "--denoise", "off", "--trace-seed", "271828"]
         let single = try capture(root, "reference-single", referenceOptions + ["--samples", "16"])
         let sequence = try capture(
             root,
@@ -490,11 +518,11 @@ struct RaytraceCaptureCLITests {
             ["--samples", "8"], ["--accumulate", "8"], ["--reference-spp", "16", "--trace-seed", "7"],
         ] {
             let result = try RenderCLIHelper.run(
-                ["raytrace", "--mode", "rt4", "--denoise", "off", "--temporal", "bounded"] + incompatible)
+                ["raytrace", "--mode", "path-tracing", "--denoise", "off", "--temporal", "bounded"] + incompatible)
             #expect(result.status != 0 && result.stderr.contains("Bounded temporal accumulation requires"))
         }
 
-        let cutArgs = ["--mode", "rt4", "--samples", "2", "--motion-stress", "cut", "--sequence", "13"]
+        let cutArgs = ["--mode", "path-tracing", "--samples", "2", "--motion-stress", "cut", "--sequence", "13"]
         let cutControl = try capture(root, "cut-off", cutArgs, freeze: false)
         let cutFresh = try capture(
             root, "cut-fresh", cutArgs + ["--temporal", "bounded", "--fresh-only"], freeze: false)
@@ -523,7 +551,7 @@ struct RaytraceCaptureCLITests {
             root,
             "deform",
             [
-                "--scene", "ocean-drive", "--require-assets", "--mode", "rt4",
+                "--scene", "ocean-drive", "--require-assets", "--mode", "path-tracing",
                 "--samples", "2", "--sequence", "2", "--temporal", "bounded",
                 "--rain-mode", "on", "--visible-rain",
             ], freeze: false)
@@ -537,8 +565,8 @@ struct RaytraceCaptureCLITests {
 
         let commonOcean = ["--scene", "ocean-drive", "--require-assets", "--time-of-day", "12:00", "--time", "7.25"]
         let raster = try capture(root, "raster", commonOcean + ["--mode", "raster"])
-        let traced = try capture(root, "traced", commonOcean + ["--mode", "rt1"])
-        let palms = try capture(root, "cpu-palms", commonOcean + ["--mode", "rt1", "--cpu-palms"])
+        let traced = try capture(root, "traced", commonOcean + ["--mode", "visibility"])
+        let palms = try capture(root, "cpu-palms", commonOcean + ["--mode", "visibility", "--cpu-palms"])
         let rTags = try RenderCLIHelper.readU32Words(raster.appendingPathComponent("tags.u32"))
         let tTags = try RenderCLIHelper.readU32Words(traced.appendingPathComponent("tags.u32"))
         let pTags = try RenderCLIHelper.readU32Words(palms.appendingPathComponent("tags.u32"))
@@ -550,7 +578,7 @@ struct RaytraceCaptureCLITests {
             root,
             "lighting-step",
             [
-                "--scene", "ocean-drive", "--mode", "rt4", "--samples", "4",
+                "--scene", "ocean-drive", "--mode", "path-tracing", "--samples", "4",
                 "--time-of-day", "00:00", "--day-at", "2", "--temporal", "bounded", "--sequence", "3",
             ])
         let beforeStep = try TemporalCapture(folder: URL(fileURLWithPath: step.path + "-0001")).events()
@@ -563,7 +591,7 @@ struct RaytraceCaptureCLITests {
         #expect(afterStep.allSatisfy { allowedAfter.contains($0) })
 
         let rainCommon = [
-            "--scene", "ocean-drive", "--require-assets", "--mode", "rt4", "--rain-mode", "on",
+            "--scene", "ocean-drive", "--require-assets", "--mode", "path-tracing", "--rain-mode", "on",
             "--time", "1.17", "--samples", "4",
         ]
         let dryOverlay = try capture(root, "hidden-rain", rainCommon)
@@ -621,7 +649,7 @@ struct RaytraceCaptureCLITests {
 
         let soak = try RenderCLIHelper.run(
             [
-                "raytrace", "--scene", "ocean-drive", "--require-assets", "--mode", "rt2",
+                "raytrace", "--scene", "ocean-drive", "--require-assets", "--mode", "shadows",
                 "--size", "320x200", "--time", "28", "--rain-mode", "on", "--soak", "16",
             ], environmentOverrides: ["ASCIINE_OCEAN_NO_TRAFFIC": "1"])
         try #require(soak.status == 0, "\(soak.stderr)")
@@ -631,12 +659,12 @@ struct RaytraceCaptureCLITests {
     private func checkStreetLamp(in root: URL) throws {
         for profile in ["35,typo,2,0", "35,,2,0", "35,2", "80,2,0", "35,2,-1"] {
             let rejected = try RenderCLIHelper.run([
-                "raytrace", "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-emission", profile,
+                "raytrace", "--scene", "ocean-drive", "--mode", "path-tracing", "--street-lamp-emission", profile,
             ])
             #expect(rejected.status != 0)
         }
         let common = [
-            "--scene", "ocean-drive", "--mode", "rt4", "--street-lamp-close",
+            "--scene", "ocean-drive", "--mode", "path-tracing", "--street-lamp-close",
             "--time-of-day", "00:00", "--time", "8.6", "--wetness", "0",
             "--denoise", "off", "--samples", "64", "--accumulate", "256",
         ]
@@ -677,12 +705,12 @@ struct RaytraceCaptureCLITests {
         let invalid = try RenderCLIHelper.run([
             "raytrace", "--scene", "ocean-drive", "--mode", "raster", "--street-lamp", "area",
         ])
-        #expect(invalid.status != 0 && invalid.stderr.contains("full Ocean Drive scene in RT4"))
+        #expect(invalid.status != 0 && invalid.stderr.contains("full Ocean Drive scene in path tracing"))
     }
 
     private func checkProductionLighting(in root: URL) throws {
         let common = [
-            "--scene", "ocean-drive", "--mode", "rt4", "--production-lighting",
+            "--scene", "ocean-drive", "--mode", "path-tracing", "--production-lighting",
             "--time-of-day", "00:00", "--seed", "7", "--samples", "4",
         ]
         let fixed = common + ["--time", "7.25"]
@@ -717,7 +745,7 @@ struct RaytraceCaptureCLITests {
     }
 
     private func checkProgressiveSequence(in root: URL) throws {
-        let common = ["--mode", "rt4", "--samples", "4", "--sequence", "3", "--denoise", "off"]
+        let common = ["--mode", "path-tracing", "--samples", "4", "--sequence", "3", "--denoise", "off"]
         let fixed = try capture(root, "static", common)
         let fixedHistory = try capture(root, "static-history", common + ["--progressive"])
         let camera = try capture(root, "camera", common + ["--motion-stress", "camera"], freeze: false)

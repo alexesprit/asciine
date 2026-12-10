@@ -15,9 +15,9 @@ for size in 1080x680 3840x2160; do
     for density in normal denser; do
         grid=(--size "$size")
         if [[ $density == denser ]]; then grid+=(--denser); fi
-        for mode in raster rt4; do
+        for mode in raster path-tracing; do
             quality=()
-            if [[ $mode == rt4 ]]; then quality+=(--samples 4 --bounces 2); fi
+            if [[ $mode == path-tracing ]]; then quality+=(--samples 4 --bounces 2); fi
             run "spheres-$size-$density-$mode" --scene spheres --mode "$mode" "${grid[@]}" "${quality[@]}"
             run "ocean-day-$size-$density-$mode" --scene ocean-drive --mode "$mode" \
                 --time-of-day 12:00 --rain-mode off --freeze "${grid[@]}" "${quality[@]}"
@@ -31,10 +31,10 @@ for scene in spheres ocean-drive; do
     if [[ $scene == ocean-drive ]]; then extra+=(--time-of-day 00:00 --rain-mode on); fi
     for samples in 1 4 16; do
         for filter in off adaptive; do
-            run "$scene-4k-s$samples-$filter" --scene "$scene" --mode rt4 --size 3840x2160 --denser \
+            run "$scene-4k-s$samples-$filter" --scene "$scene" --mode path-tracing --size 3840x2160 --denser \
                 --freeze --samples "$samples" --bounces 2 --denoise "$filter" "${extra[@]}"
         done
     done
-    run "$scene-4k-depth4" --scene "$scene" --mode rt4 --size 3840x2160 --denser \
+    run "$scene-4k-depth4" --scene "$scene" --mode path-tracing --size 3840x2160 --denser \
         --samples 4 --bounces 4 "${extra[@]}"
 done

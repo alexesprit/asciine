@@ -234,7 +234,9 @@ public final class AsciineView: ScreenSaverView {
         guard let clock = (scene as? DevelopmentClockScene)?.civilClock else { return nil }
         let pauseTag = developmentPlayback.paused ? " [PAUSED]" : ""
         let freezeTag = clock.frozen ? " [CLOCK FROZEN]" : ""
-        let tech = renderer?.technique == .pathTracing ? "RT4" : (renderer?.backend == .gpu ? "Metal" : "CPU")
+        let tech =
+            renderer?.technique == .pathTracing
+            ? RenderTechnique.pathTracing.title : (renderer?.backend == .gpu ? "Metal" : "CPU")
         return "clock=\(clock.diagnosticText) (\(tech))\(pauseTag)\(freezeTag)" as NSString
     }
 

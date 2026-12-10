@@ -35,13 +35,38 @@ struct RaytraceOptions {
         }
     }
 
-    enum Mode: String {
-        case cpu, raster, rt1, rt2, rt3, rt4
+    enum Mode: String, CaseIterable {
+        case cpu, raster, visibility, shadows, mirror
+        case pathTracing = "path-tracing"
+
+        static let arguments = allCases.map(\.rawValue).joined(separator: "|")
+
+        init?(argument: String) {
+            switch argument {
+            case "rt1": self = .visibility
+            case "rt2": self = .shadows
+            case "rt3": self = .mirror
+            case "rt4": self = .pathTracing
+            default: self.init(rawValue: argument)
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .cpu: return "CPU rasterization"
+            case .raster: return "Metal rasterization"
+            case .visibility: return "Visibility diagnostic"
+            case .shadows: return "Shadow diagnostic"
+            case .mirror: return "Mirror diagnostic"
+            case .pathTracing: return "Metal path tracing"
+            }
+        }
+
         var pass: PathTracingSettings.Pass {
             switch self {
-            case .rt4: return .transport
-            case .rt3: return .mirror
-            case .rt2: return .shadows
+            case .pathTracing: return .transport
+            case .mirror: return .mirror
+            case .shadows: return .shadows
             default: return .visibility
             }
         }
@@ -54,7 +79,7 @@ struct RaytraceOptions {
         }
     }
 
-    var mode = Mode.rt1
+    var mode = Mode.visibility
     var scene = SceneChoice.spheres
     var clock: SceneClock?
     var rain = RainMode.off
@@ -85,7 +110,7 @@ struct RaytraceOptions {
     var roughness: Float = 0.16
     var roadGlyph = RoadGlyph.highlight
     private var denoiseOverride: Denoise?
-    var denoise: Denoise { denoiseOverride ?? (mode == .rt4 ? .adaptive : .off) }
+    var denoise: Denoise { denoiseOverride ?? (mode == .pathTracing ? .adaptive : .off) }
     var motionStress: MotionStress?
     var width = 1080, height = 680
     var scale: CGFloat = 1
@@ -315,8 +340,8 @@ struct RaytraceOptions {
                     moonAngleDegrees = deg
                     oceanOptions = true
                 case "--mode":
-                    guard let mode = Mode(rawValue: value) else {
-                        throw offscreenFailure("Expected --mode cpu|raster|rt1|rt2|rt3|rt4.")
+                    guard let mode = Mode(argument: value) else {
+                        throw offscreenFailure("Expected --mode \(Mode.arguments).")
                     }
                     self.mode = mode
                 case "--motion-stress":
@@ -453,16 +478,17 @@ struct RaytraceOptions {
         guard !hasLampEmissionOverride || (mode.rasterBackend == nil && asset == nil) else {
             throw offscreenFailure("Directional street lamp emission requires ray tracing without --asset.")
         }
-        guard !lampOptions || (scene == .oceanDrive && mode == .rt4 && asset == nil) else {
-            throw offscreenFailure("Street lamp controls require the full Ocean Drive scene in RT4.")
+        guard !lampOptions || (scene == .oceanDrive && mode == .pathTracing && asset == nil) else {
+            throw offscreenFailure("Street lamp controls require the full Ocean Drive scene in path tracing.")
         }
         if lampOptions, lampMode == nil { lampMode = .off }
-        guard !productionLighting || (scene == .oceanDrive && mode == .rt4 && asset == nil && !lampOptions) else {
+        guard !productionLighting || (scene == .oceanDrive && mode == .pathTracing && asset == nil && !lampOptions)
+        else {
             throw offscreenFailure(
-                "--production-lighting requires the full Ocean Drive scene in RT4 without lamp overrides.")
+                "--production-lighting requires the full Ocean Drive scene in path tracing without lamp overrides.")
         }
-        guard nightSkyFill == nil || (scene == .oceanDrive && mode == .rt4) else {
-            throw offscreenFailure("--night-sky-fill requires Ocean Drive in RT4.")
+        guard nightSkyFill == nil || (scene == .oceanDrive && mode == .pathTracing) else {
+            throw offscreenFailure("--night-sky-fill requires Ocean Drive in path tracing.")
         }
         guard !streetLampClose || eyeHeight == nil else {
             throw offscreenFailure("--street-lamp-close sets its own eye height.")
@@ -487,8 +513,8 @@ struct RaytraceOptions {
         if cpuPalms && (!frozen || mode.rasterBackend != nil) {
             throw offscreenFailure("--cpu-palms requires a frozen ray tracing capture.")
         }
-        if outputTransform != nil && mode != .rt4 {
-            throw offscreenFailure("--output-transform requires RT4.")
+        if outputTransform != nil && mode != .pathTracing {
+            throw offscreenFailure("--output-transform requires path tracing.")
         }
         if scene == .aquarium && outputTransform != nil {
             throw offscreenFailure("--output-transform is unavailable for Aquarium.")
@@ -499,8 +525,8 @@ struct RaytraceOptions {
         if denoise != .off || progressive || accumulate != nil
             || hasSamplingOptions
         {
-            guard mode == .rt4 else {
-                throw offscreenFailure("Sampling, denoising and accumulation options require RT4.")
+            guard mode == .pathTracing else {
+                throw offscreenFailure("Sampling, denoising and accumulation options require path tracing.")
             }
         }
         if motionStress != nil {
@@ -508,11 +534,11 @@ struct RaytraceOptions {
                 sequence > 1
                 && (scene == .spheres
                     || (scene == .oceanDrive && (motionStress == .camera || motionStress == .combined)))
-            guard supportsSequence || (scene == .spheres && benchmark), mode == .rt4,
+            guard supportsSequence || (scene == .spheres && benchmark), mode == .pathTracing,
                 !frozen, !window, soak == nil
             else {
                 throw offscreenFailure(
-                    "--motion-stress requires an advancing Ocean Drive or Spheres RT4 sequence, or a Spheres RT4 benchmark."
+                    "--motion-stress requires an advancing Ocean Drive or Spheres path tracing sequence, or a Spheres path tracing benchmark."
                 )
             }
         }
@@ -531,11 +557,11 @@ struct RaytraceOptions {
             else { throw offscreenFailure("Use either --sequence or --accumulate with an offscreen capture.") }
         }
         if referenceSamples != nil {
-            guard mode == .rt4, denoise == .off, !window, !benchmark, soak == nil,
+            guard mode == .pathTracing, denoise == .off, !window, !benchmark, soak == nil,
                 !progressive, accumulate == nil, traceSeed != nil
             else {
                 throw offscreenFailure(
-                    "--reference-spp requires an offscreen RT4 capture with --denoise off and --trace-seed.")
+                    "--reference-spp requires an offscreen path tracing capture with --denoise off and --trace-seed.")
             }
         }
         if benchmarkFrames != nil && !benchmark {
@@ -549,9 +575,9 @@ struct RaytraceOptions {
             throw offscreenFailure("--fresh-only requires --temporal bounded.")
         }
         if dayAt != nil || rainAt != nil {
-            guard scene == .oceanDrive, mode == .rt4, !window, !benchmark, soak == nil,
+            guard scene == .oceanDrive, mode == .pathTracing, !window, !benchmark, soak == nil,
                 max(dayAt ?? 0, rainAt ?? 0) < sequence, rainAt == nil || (!frozen && rain == .off)
-            else { throw offscreenFailure("Lighting and rain steps require an Ocean Drive RT4 sequence.") }
+            else { throw offscreenFailure("Lighting and rain steps require an Ocean Drive path tracing sequence.") }
         }
         if sequenceStep != nil && (sequence == 1 || frozen || motionStress != nil) {
             throw offscreenFailure("--sequence-step requires an advancing sequence without --motion-stress.")
@@ -655,8 +681,8 @@ final class RaytraceExperiment {
             angle: options.moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
         scene.advance(options.time)
         initialCamera = scene.cam
-        if options.aquariumTraceOptions != nil && (options.scene != .aquarium || options.mode != .rt4) {
-            throw offscreenFailure("--aquarium-inspection requires Aquarium RT4.")
+        if options.aquariumTraceOptions != nil && (options.scene != .aquarium || options.mode != .pathTracing) {
+            throw offscreenFailure("--aquarium-inspection requires Aquarium path tracing.")
         }
         if let fields = options.aquariumDiagnostics {
             guard let reef = scene as? ReefScene else {
@@ -820,11 +846,13 @@ func runRaytrace(_ arguments: [String]) throws {
     if arguments == ["--help"] {
         print(
             """
-            asciine-render raytrace [--scene aquarium|spheres|ocean-drive] [--mode cpu|raster|rt1|rt2|rt3|rt4] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)] [--scale N]
+            asciine-render raytrace [--scene aquarium|spheres|ocean-drive] [--mode \(RaytraceOptions.Mode.arguments)] [--size WxH] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)] [--scale N]
+              Diagnostics: visibility (default), shadows, mirror.
+              Compatibility aliases: rt1=visibility, rt2=shadows, rt3=mirror, rt4=path-tracing.
               Legacy alias: --denser (0.5).
               [--time SECONDS] [--freeze] [--out PATH] [--diagnostics NEW_DIR] [--asset PATH | --require-assets]
               Aquarium: [--aquarium-diagnostics '{"directional":4,"sky":0.4,"sandRamp":1}'] (session-only multipliers)
-              Capture-only Aquarium RT4: [--aquarium-inspection JSON] (0...2 multipliers; exposure > 0)
+              Capture-only Aquarium path tracing: [--aquarium-inspection JSON] (0...2 multipliers; exposure > 0)
                 Keys: absorptionRed, absorptionGreen, absorptionBlue, scattering, exposure, fishChroma,
                 anemone, sand, coral, clam, fill, keySide (1 = authored direction).
               [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
@@ -833,19 +861,19 @@ func runRaytrace(_ arguments: [String]) throws {
               [--cloud-coverage 0...1] [--cloud-density 0...1] [--haze 0...1] [--moon-phase 0...1] [--moon-angle DEG]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
-              RT4: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
-              Non-Aquarium RT4 output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
+              Path tracing: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
+              Non-Aquarium path tracing output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
               Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
-              RT4 denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history] [--firefly-filter on|off]
-              RT4 sequence: [--motion-stress fast|camera|combined|cut]
-              RT4 accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
-              RT4 reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
+              Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history] [--firefly-filter on|off]
+              Path tracing sequence: [--motion-stress fast|camera|combined|cut]
+              Path tracing accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
+              Path tracing reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
               Lamp emission: [--street-lamp-emission lambertian|AIM_DEGREES,EXPONENT,TRANSVERSE_SHARPNESS]
               Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
                 [--freeze --camera-motion stationary|translation|rotation]
-              RT4 temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
+              Path tracing temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
               Ocean Drive transitions: [--day-at FRAME] [--rain-at FRAME] [--sequence-step SECONDS]
-              Ocean Drive RT4: [--production-lighting] [--night-sky-fill 0...1]
+              Ocean Drive path tracing: [--production-lighting] [--night-sky-fill 0...1]
               [--street-lamp off|dark|bsdf|area] [--street-lamp-close]
               [--street-lamp-base X,Y,Z] [--street-lamp-height METRES] [--street-lamp-intensity N]
               [--street-lamp-color R,G,B] [--street-lamp-size WIDTH,LENGTH] [--street-lamp-orientation TILT,YAW]
@@ -884,6 +912,7 @@ func runRaytrace(_ arguments: [String]) throws {
 }
 
 private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, options: RaytraceOptions, device: MTLDevice) {
+    print("mode=\(options.mode.rawValue)")
     print("glyph_style=\(options.glyphStyle.rawValue)")
     if let mode = options.outputTransform { print("output_transform=\(mode.rawValue)") }
     let metrics = experiment.metrics
@@ -905,7 +934,7 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
                 acceleration.buildGPU * 1000, acceleration.buildWall * 1000,
                 acceleration.persistentBytes, acceleration.buildScratchBytes))
     }
-    if options.mode == .rt4 {
+    if options.mode == .pathTracing {
         print(
             "samples/cell=\(options.sampling.samples) bounces=\(options.sampling.bounces) seed=\(options.sampling.seed)"
                 + " area_sampling=\(options.areaSampling.rawValue)"
@@ -1161,7 +1190,7 @@ private func saveRaytraceDiagnostics(
     }
     let images =
         ["normals", "depth", "objects", "shadows", "radiance", "raw-radiance", "materials"]
-        + (options.mode == .rt3 ? ["reflections"] : [])
+        + (options.mode == .mirror ? ["reflections"] : [])
     for name in images {
         var image: [UInt8] = []
         image.reserveCapacity(count * 4)

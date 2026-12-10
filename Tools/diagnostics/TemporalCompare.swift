@@ -29,6 +29,7 @@ package enum TemporalCompare {
             "--scene ocean-drive --time-of-day 23:00 --rain-mode off --rain-at 8 --sequence-step 0.5 --require-assets",
     ]
 
+    // Keep the path-tracing alias for historical renderer binaries and exact command provenance.
     package static let commonArguments = [
         "--mode", "rt4", "--size", "720x450", "--denser", "--time", "7.25", "--bounces", "2",
     ]

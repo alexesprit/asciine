@@ -159,6 +159,20 @@ Standalone `--technique path-tracing` renders follow the saver preset.
 See the [temporal accumulation guide](temporal-accumulation.md) for history
 behavior, diagnostic captures, benchmarks, and verification.
 
+### Offscreen ray tracing modes
+
+The `raytrace` subcommand uses `--mode` to select a raster backend, a diagnostic pass, or path tracing.
+
+| Mode | What it shows |
+| --- | --- |
+| `cpu`, `raster` | CPU or Metal rasterization for comparison with a ray-traced frame. |
+| `visibility` | Primary hits and unshadowed diagnostic shading. Use it to inspect geometry, ownership, normals, and depth. This is the subcommand default. |
+| `shadows` | The same primary hit with directional shadow rays. Use the blocker output to inspect light visibility. |
+| `mirror` | Diagnostic shadowing plus one ideal reflection on reflective surfaces. Use the reflection output to identify what the secondary ray hits. |
+| `path-tracing` | The full light-transport estimator, with configurable sampling, bounces, denoising, and accumulation. |
+
+Older commands using `rt1`, `rt2`, `rt3`, and `rt4` continue to select `visibility`, `shadows`, `mirror`, and `path-tracing` respectively. Capture manifests retain the exact invocation. The temporal comparison runner uses `rt4` when invoking renderers so it can replay older binaries and keep command provenance comparable.
+
 ### Time of Day
 
 **Time of Day** in Options applies to Aquarium and Ocean Drive. It defaults
@@ -213,7 +227,7 @@ at a primary surface without changing geometry or the planar medium boundary.
 Resolve applies exposure before output mapping and glyph selection. The gain
 affects surface radiance and in-scattering. Transport, temporal history and
 spatial filtering retain unexposed floating-point HDR radiance.
-`TraceScene.outputTransform` optionally selects the shared RT4 output mapping;
+`TraceScene.outputTransform` optionally selects the shared path tracing output mapping;
 absent selection preserves legacy behavior:
 
 - **Legacy** uses the existing tone-compression parameter. Its curve is
@@ -249,7 +263,7 @@ disabled; bounded runs exercise actual glyph selection, glow and composition.
 Aquarium captures include material tables, linear radiance planes, final pixels,
 camera/light/medium metadata and frozen-history controls. Changing camera depth
 also changes perspective framing, so match surface samples before attributing
-differences to optical distance alone. RT4 captures accept `--camera-z-offset -3...8`.
+differences to optical distance alone. path tracing captures accept `--camera-z-offset -3...8`.
 
 For glyphs representing additive radiance on empty cells, a composite style can
 opt into additive uncovered-glyph presentation. It requires an explicit surface

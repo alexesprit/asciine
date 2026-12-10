@@ -51,7 +51,9 @@ When evaluating throughput changes, build the `before` version as an instrumente
 
 ## Deterministic camera throughput
 
-The offscreen benchmark supports frozen authored views and standalone camera poses for all three scenes and CPU, Metal raster, and RT4. Use the same tool extension when measuring historical engines. Keep historical engine and shader sources unchanged and record the extension and artifact hashes with the results.
+The offscreen benchmark supports frozen authored views and standalone camera poses for all three scenes and CPU, Metal raster, and path tracing. Use the same tool extension when measuring historical engines. Keep historical engine and shader sources unchanged and record the extension and artifact hashes with the results.
+
+New path-tracing logs in the fixed raster and path-tracing benchmark suite use the `-path-tracing.txt` mode suffix. Older results may use `-rt4.txt`.
 
 ```sh
 build/asciine-render raytrace --scene aquarium --mode cpu --size 1080x680 --denser \
@@ -61,7 +63,7 @@ build/asciine-render raytrace --scene aquarium --mode raster --size 1080x680 --d
   --camera-motion translation
 ```
 
-`--camera-motion stationary|translation|rotation` applies frame-indexed poses from the initial camera while simulation stays frozen. It excludes the separate trace camera offset and motion-stress options. Use identical frame counts across comparisons. RT4 accepts `--samples 4 --bounces 2 --temporal bounded`. Spheres has no time-of-day argument; use a fixed time for Aquarium and Ocean Drive.
+`--camera-motion stationary|translation|rotation` applies frame-indexed poses from the initial camera while simulation stays frozen. It excludes the separate trace camera offset and motion-stress options. Use identical frame counts across comparisons. Path tracing accepts `--samples 4 --bounces 2 --temporal bounded`. Spheres has no time-of-day argument; use a fixed time for Aquarium and Ocean Drive.
 
 The tool reports unprofiled completion throughput separately from profiled CPU/GPU stages. These offscreen completions are not display presents. Camera trials additionally report frame-time p95/max and peak growth of Metal allocated bytes during measurement; that counter does not measure CPU allocations. Preserve raw trials, counterbalance artifact order, and repeat suspicious results. Use the saver FPS workflow separately for layer updates, with a quiet desktop and stable display settings. Neither workflow measures energy.
 
