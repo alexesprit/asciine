@@ -47,7 +47,9 @@ final class MetalRasterizer {
     private let glowA, glowB: MTLTexture
     let cells, glow: MTLTexture
 
-    init(device: MTLDevice, width: Int, height: Int, library: MTLLibrary) throws {
+    init(device: MTLDevice, width: Int, height: Int, library: MTLLibrary, cellsFormat: MTLPixelFormat = .rgba8Unorm)
+        throws
+    {
         hud = try library.computePipeline("grid_hud")
         guard
             let staging = device.makeBuffer(
@@ -55,7 +57,7 @@ final class MetalRasterizer {
                 options: [.storageModeShared, .cpuCacheModeWriteCombined])
         else { throw SetupError() }
         self.staging = staging
-        blur = try library.computePipeline("grid_blur")
+        blur = try library.computePipeline("grid_blur", extendedRange: cellsFormat == .rgba16Float)
 
         let depthDesc = MTLDepthStencilDescriptor()
         depthDesc.depthCompareFunction = .greater
@@ -64,7 +66,7 @@ final class MetalRasterizer {
         self.depthState = depthState
 
         let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: width,
+            pixelFormat: cellsFormat, width: width,
             height: height, mipmapped: false)
         desc.storageMode = .private
         desc.usage = [.shaderRead, .shaderWrite]
@@ -104,7 +106,8 @@ final class MetalRasterizer {
 
     func encode(
         _ frame: RasterGridFrame, layout: HUDLayout<MTLBuffer>, compactGlow: Bool, command: MTLCommandBuffer,
-        timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?, preserveExplicitGlyphs: Bool = false
+        timings: GPUStageTimings?, cpuProfile: CPUFrameProfile?, preserveExplicitGlyphs: Bool = false,
+        clampHDRGlow: Bool = false
     ) -> Bool {
         rasterPass.sampleBufferAttachments[0]?.sampleBuffer = nil
         timings?.attachRenderSamples(to: rasterPass, stage: .raster)
@@ -164,7 +167,9 @@ final class MetalRasterizer {
                 dispatch(
                     .postProcessing, pipeline: blur, width: cells.width, height: cells.height,
                     start: index == 0, end: final && layout.height == 0,
-                    bind: { glowTextures.bind(step, index: index, final: final, on: $0) })
+                    bind: {
+                        glowTextures.bind(step, index: index, final: final, clampFinal: final && clampHDRGlow, on: $0)
+                    })
             else { return false }
         }
         // HUD glyphs are written after the scene glow.

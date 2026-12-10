@@ -62,7 +62,32 @@ final class SceneRenderer {
         return (gpu.grid.attributes, gpu.grid.tags, gpu.grid.depth, mapping)
     }
 
+    private(set) var presentationHDR = HDRPresentation.off
+
+    /// Switches the extended-range output capability at runtime without
+    /// recreating the view. Rebuilds the composite pipelines and grid/backend
+    /// resources when the format changes. Gain edits reach raster composition
+    /// and trace resolve without recreating transport history. A failed pipeline
+    /// transition retains the previous effective presentation and resources.
     @discardableResult
+    func selectHDRPresentation(_ hdr: HDRPresentation) -> Bool {
+        guard hdr != presentationHDR else { return true }
+        guard presenter.selectSurfacePixelFormat(hdr.surfacePixelFormat) else { return false }
+        let previous = presentationHDR
+        presentationHDR = hdr
+        if hdr.gridPixelFormat != previous.gridPixelFormat {
+            cpu = nil
+            cellTex = nil
+            glowTex = nil
+            cpuCoverage = nil
+            gpu = nil
+            gpuScene = nil
+            gpuSetupFailed = false
+            discardPathTracing()
+        }
+        return true
+    }
+
     func selectGlyphStyle(_ requested: GlyphStyle) -> String? {
         guard presenter.selectGlyphStyle(requested) else {
             _ = presenter.selectGlyphStyle(.classic)
@@ -197,8 +222,10 @@ final class SceneRenderer {
                     }
                     if let library = gpuLibrary {
                         gpu = try (
-                            adapter.makeGPU(device: device, library: library),
-                            MetalRasterizer(device: device, width: cols, height: rows, library: library)
+                            adapter.makeGPU(device: device, library: library, extendedRange: presentationHDR.enabled),
+                            MetalRasterizer(
+                                device: device, width: cols, height: rows, library: library,
+                                cellsFormat: presentationHDR.gridPixelFormat)
                         )
                     }
                 } catch {
@@ -208,7 +235,7 @@ final class SceneRenderer {
             }
         } else if cellTex == nil || glowTex == nil {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba8Unorm, width: cols,
+                pixelFormat: presentationHDR.gridPixelFormat, width: cols,
                 height: rows, mipmapped: false)
             desc.usage = .shaderRead
             cellTex = device.makeTexture(descriptor: desc)
@@ -225,6 +252,24 @@ final class SceneRenderer {
         discardPathTracing()
     }
 
+    private func effectiveStyle(for scene: RenderScene) -> ASCIICompositeStyle {
+        applyingHDR(to: scene.style)
+    }
+
+    /// Applies the HDR/EDR output capability to a scene-provided composite style
+    /// without letting a scene author HDR policy: keeps the scene's authored
+    /// composite mode (display-space or linear-light) so blending matches SDR,
+    /// and injects the output-mode flag and gain. SDR styles are unchanged.
+    private func applyingHDR(to style: ASCIICompositeStyle, raster: Bool = true) -> ASCIICompositeStyle {
+        guard presentationHDR.enabled else { return style }
+        var updated = style
+        updated.hdrOutput = true
+        updated.hdrGain = presentationHDR.gain
+        updated.hdrRasterGain = raster ? presentationHDR.gain : 1
+        updated.hdrHeadroom = presentationHDR.headroom
+        return updated
+    }
+
     /// Rasterize, resolve and pack the CPU grid before `draw` uploads it.
     @discardableResult
     func renderCPU(_ scene: RenderScene, measure: Bool = false, profile: CPUFrameProfile? = nil) -> FrameTimings? {
@@ -235,7 +280,8 @@ final class SceneRenderer {
         let start = measure ? CACurrentMediaTime() : 0
         let glow = cpu.output.pack(
             compactGlow: scene.style.compactGlow, measure: measure, profile: profile,
-            preserveExplicitGlyphs: glyphStyle.isScalar)
+            preserveExplicitGlyphs: glyphStyle.isScalar, hdr: presentationHDR.enabled,
+            clampHDRGlow: presentationHDR.enabled && presentationHDR.gain <= 0)
         layout.writeLines(formatCount: String.init) {
             cpu.output.drawHUD($0, row: $1 + 2, styled: glyphStyle.isScalar)
         }
@@ -261,7 +307,7 @@ final class SceneRenderer {
             let (cmd, timings) = makeFrame(profileStages: profileStages, cpuProfile: cpuProfile)
         else { return nil }
 
-        let style = scene.style
+        let style = effectiveStyle(for: scene)
         var coverage: MTLTexture?
         if backend == .gpu, let gpu {
             coverage = gpu.grid.tags
@@ -274,7 +320,8 @@ final class SceneRenderer {
             guard
                 gpu.grid.encode(
                     frame, layout: layout, compactGlow: style.compactGlow, command: cmd, timings: timings,
-                    cpuProfile: cpuProfile, preserveExplicitGlyphs: glyphStyle.isScalar)
+                    cpuProfile: cpuProfile, preserveExplicitGlyphs: glyphStyle.isScalar,
+                    clampHDRGlow: presentationHDR.enabled && presentationHDR.gain <= 0)
             else { return nil }
             if collectOverlayStatus, let counter = frame.hudCounter {
                 copyOverlayCounter(counter, command: cmd)
@@ -296,11 +343,25 @@ final class SceneRenderer {
                 }
                 coverage = cpuCoverage
             }
-            cpu.output.cells.withUnsafeBytes {
-                grid.cells.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols * 4)
-            }
-            cpu.output.glow.withUnsafeBytes {
-                grid.glow.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols * 4)
+            if presentationHDR.enabled {
+                cpu.output.hdrCells.withUnsafeBytes {
+                    grid.cells.replace(
+                        region: region, mipmapLevel: 0, withBytes: $0.baseAddress!,
+                        bytesPerRow: cols * 4 * MemoryLayout<Float16>.stride)
+                }
+                cpu.output.hdrGlow.withUnsafeBytes {
+                    grid.glow.replace(
+                        region: region, mipmapLevel: 0, withBytes: $0.baseAddress!,
+                        bytesPerRow: cols * 4 * MemoryLayout<Float16>.stride)
+                }
+            } else {
+                cpu.output.cells.withUnsafeBytes {
+                    grid.cells.replace(
+                        region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols * 4)
+                }
+                cpu.output.glow.withUnsafeBytes {
+                    grid.glow.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cols * 4)
+                }
             }
             if let cpuProfile { cpuProfile.preparation += threadCPUTime() - uploadStart }
         }
@@ -347,7 +408,9 @@ final class SceneRenderer {
     }
 
     func makePathTracer(input: TraceScene, settings: PathTracingSettings) throws -> PathTracer {
-        try PathTracer(device: device, queue: queue, input: input, metrics: metrics, settings: settings)
+        try PathTracer(
+            device: device, queue: queue, input: input, metrics: metrics, settings: settings,
+            hdr: presentationHDR)
     }
 
     func drawTrace(
@@ -364,10 +427,10 @@ final class SceneRenderer {
             lastCommand = nil
             throw previous.error ?? PathTracingError("Prior Metal path tracing command failed.")
         }
-        let style = tracer.compositeStyle ?? fallbackStyle()
+        let style = applyingHDR(to: tracer.compositeStyle ?? fallbackStyle(), raster: false)
         try tracer.encode(
             camera: camera, style: style, command: cmd, timings: timings, samples: samples,
-            preserveExplicitGlyphs: glyphStyle.isScalar)
+            preserveExplicitGlyphs: glyphStyle.isScalar, hdr: presentationHDR)
         guard
             let frame = finish(
                 tracer.grid, style: style,

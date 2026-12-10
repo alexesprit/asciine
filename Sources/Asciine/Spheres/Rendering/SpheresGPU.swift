@@ -11,12 +11,12 @@ final class SpheresGPU: MetalRasterAdapter, RasterGridFrame {
     let resolve: MTLComputePipelineState
     var scenePreparationTime: CFTimeInterval { 0 }
 
-    init(scene: SpheresScene, device: MTLDevice, library: MTLLibrary) throws {
+    init(scene: SpheresScene, device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws {
         self.scene = scene
         guard let draws = SphereDraws(device: device)
         else { throw GridSetupError() }
         self.draws = draws
-        resolve = try library.computePipeline("sphere_resolve")
+        resolve = try library.computePipeline("sphere_resolve", extendedRange: extendedRange)
         raster = try gridPipeline("sphere", device: device, library: library)
     }
 

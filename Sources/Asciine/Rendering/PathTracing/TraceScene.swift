@@ -212,8 +212,17 @@ struct TracePigmentSource {
 enum TraceOutputTransform: String {
     case legacy
     case boundedPeak = "bounded-peak"
+    /// HDR/EDR: stores the SDR-mapped base plus a highlight extension while still
+    /// selecting glyphs from the SDR-mapped appearance (see path_resolve_v3).
+    case extended = "extended"
 
-    var shaderValue: UInt32 { self == .legacy ? 0 : 1 }
+    var shaderValue: UInt32 {
+        switch self {
+        case .legacy: return 0
+        case .boundedPeak: return 1
+        case .extended: return 2
+        }
+    }
 }
 
 /// Scene-owned geometry and material tables for path tracing. Closures supply the
@@ -232,6 +241,8 @@ struct TraceScene {
     /// Linear gain for the final transport resolve, before tone compression and glyph selection.
     var resolveExposure: Float = 1
     /// Nil preserves legacy compression. Sampled once per frame; never changes transport history.
+    /// Note: when the HDR/EDR output capability is active the renderer overrides
+    /// this with `.extended` (scene still owns radiance, exposure and glyph density).
     var outputTransform: (() -> TraceOutputTransform)?
     var needsHistoryReset: (() -> Bool)?
     var appearance: TraceAppearanceSource?

@@ -28,6 +28,7 @@ kernel void grid_blur(
     constant int2 &step [[buffer(0)]],
     texture2d<float, access::read> src [[texture(0)]],
     texture2d<float, access::write> dst [[texture(1)]],
+    constant uint &clampFinal [[buffer(2)]],
     uint2 p [[thread_position_in_grid]]) {
     uint2 size = uint2(src.get_width(), src.get_height());
     if (any(p >= size)) return;
@@ -39,6 +40,14 @@ kernel void grid_blur(
         sum += src.read(uint2(tap)).rgb;
     }
     float3 col = sum * (1.0f / float(2 * radius + 1));
-    if (step.y < 0) col = packRGB(col);
+    if (step.y < 0) {
+        // HDR/EDR passthrough, but at zero intensity the glow saturates exactly
+        // where the SDR path would (historical RGBA8 pack clamps in SDR mode).
+        if (hdrCells) {
+            if (clampFinal != 0u) col = saturate(col);
+        } else {
+            col = packRGB(col);
+        }
+    }
     dst.write(float4(col, 1.0f), p);
 }

@@ -13,5 +13,6 @@ struct ShaderConstantTests {
         #expect(OceanDriveGeometry.Finish.neon.rawValue == OCEAN_NEON)
         #expect(OceanDriveGeometry.Finish.tailLamp.rawValue == OCEAN_TAIL_LAMP)
         #expect(OceanDriveGeometry.Finish.canopyLamp.rawValue == OCEAN_CANOPY_LAMP)
+        #expect(gridHDRCellsFunctionConstant == Int(GRID_HDR_CELLS_FUNCTION_CONSTANT))
     }
 }

@@ -73,6 +73,15 @@ protocol CPURasterScene {
 protocol MetalRasterScene {
     var program: GridProgram { get }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter
+    /// Creates the scene's GPU adapter with the HDR/EDR cell-packing flag so its
+    /// resolve pipeline stores unclamped extended-range values. Defaults to SDR.
+    func makeGPU(device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws -> MetalRasterAdapter
+}
+
+extension MetalRasterScene {
+    func makeGPU(device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws -> MetalRasterAdapter {
+        try makeGPU(device: device, library: library)
+    }
 }
 
 protocol PathTracingScene {

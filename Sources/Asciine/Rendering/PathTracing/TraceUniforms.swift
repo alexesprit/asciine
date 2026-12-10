@@ -73,6 +73,13 @@ struct TraceResolveUniforms {
     let linearLight: UInt32
     let exposure: Float
     let outputTransform: UInt32
+    /// Scene-authored SDR output transform (legacy=0, boundedPeak=1); HDR's
+    /// extended payload reuses it for the preserved SDR base and glyph thresholds.
+    let sdrTransform: UInt32
+    /// HDR intensity: scales the display-domain extension above the knee.
+    let hdrGain: Float
+    /// Display-domain extension knee (shared HDR output-stage constant).
+    let hdrKnee: Float
 }
 
 /// Mirrors `Lighting` in `PathTrace.metal`. `PathTracer` binds it for trace and glyph resolve.

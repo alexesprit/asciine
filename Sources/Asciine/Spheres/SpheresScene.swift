@@ -49,6 +49,10 @@ extension SpheresScene: RenderScene, CPURasterScene, MetalRasterScene {
     var debugDescription: String { String(format: "t=%.1f, three spheres", time) }
     func makeCPU() -> CPURasterAdapter { SpheresCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
-        try SpheresGPU(scene: self, device: device, library: library)
+        try SpheresGPU(scene: self, device: device, library: library, extendedRange: false)
+    }
+
+    func makeGPU(device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws -> MetalRasterAdapter {
+        try SpheresGPU(scene: self, device: device, library: library, extendedRange: extendedRange)
     }
 }

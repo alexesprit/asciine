@@ -38,7 +38,13 @@ package func readOffscreen(_ textures: [MTLTexture], queue: MTLCommandQueue) thr
     guard let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder()
     else { throw offscreenFailure("Could not initialize readback.") }
     let copies = try textures.map { texture in
-        let row = texture.width * (texture.pixelFormat == .rgba32Float ? 16 : 4)
+        let bytesPerPixel: Int
+        switch texture.pixelFormat {
+        case .rgba32Float: bytesPerPixel = 16
+        case .rgba16Float: bytesPerPixel = 8
+        default: bytesPerPixel = 4
+        }
+        let row = texture.width * bytesPerPixel
         let stride = (row + 255) & ~255
         guard let buffer = queue.device.makeBuffer(length: stride * texture.height, options: .storageModeShared)
         else { throw offscreenFailure("Could not allocate readback buffer.") }

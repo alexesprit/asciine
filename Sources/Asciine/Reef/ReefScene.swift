@@ -155,6 +155,10 @@ extension ReefScene: DevelopmentCameraScene, IndependentScene, CPURasterScene, M
     }
     func makeCPU() -> CPURasterAdapter { ReefCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
-        try ReefGPU(device: device, scene: self, library: library)
+        try ReefGPU(device: device, scene: self, library: library, extendedRange: false)
+    }
+
+    func makeGPU(device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws -> MetalRasterAdapter {
+        try ReefGPU(device: device, scene: self, library: library, extendedRange: extendedRange)
     }
 }

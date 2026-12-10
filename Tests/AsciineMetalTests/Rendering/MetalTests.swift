@@ -137,6 +137,276 @@ struct MetalTests {
 
     }
 
+    @Test func hdrCompositeExtendsHighlightsAboveReferenceWhite() throws {
+        let width = 2, height = 4
+        let presenter = try ASCIIPresenter(device: device, pixelFormat: .bgra8Unorm)
+        presenter.resizeAtlas(cw: width, ch: height)
+        let atlas = try #require(presenter.atlas)
+        let glyph = 32  // '@'
+        let row: [UInt8] = [0, 255, 128, 64]
+        let mask = Array(repeating: row, count: height).flatMap { $0 }
+        atlas.replace(
+            region: MTLRegionMake2D(glyph * width, 0, width, height), mipmapLevel: 0, withBytes: mask,
+            bytesPerRow: width)
+
+        func texture(_ format: MTLPixelFormat, usage: MTLTextureUsage, w: Int = 1, h: Int = 1) throws -> MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: format, width: w, height: h, mipmapped: false)
+            descriptor.usage = usage
+            return try #require(device.makeTexture(descriptor: descriptor))
+        }
+        let queue = try #require(device.makeCommandQueue())
+        // A highlight cell carrying extended linear radiance (R > 1) in half-float.
+        let highlight: [Float16] = [2.0, 0.5, 0.25, Float16(Float(glyph) / 255.0)]
+        let cells = try texture(.rgba16Float, usage: .shaderRead)
+        let glow = try texture(.rgba16Float, usage: .shaderRead)
+
+        func draw(to target: MTLTexture, style: ASCIICompositeStyle) throws -> [UInt8] {
+            let region = MTLRegionMake2D(0, 0, 1, 1)
+            highlight.withUnsafeBytes {
+                cells.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8)
+            }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            let command = try #require(queue.makeCommandBuffer())
+            try #require(
+                presenter.encode(
+                    ASCIIGridTextures(cells: cells, glow: glow), style: style, coverage: nil,
+                    origin: .zero, cellSize: SIMD2(width, height), targetSize: CGSize(width: width, height: height),
+                    command: command, pass: pass, timings: nil))
+            command.commit()
+            try complete(command)
+            return try #require(readOffscreen([target], queue: queue).first)
+        }
+
+        // The glyph is fully inked at x = 1, sampled at the mask's 255 column.
+        let pixelX = 1, pixelY = height / 2
+
+        // SDR surface clamps the highlight to reference white (encodes to 255).
+        let sdrTarget = try texture(.bgra8Unorm, usage: .renderTarget, w: width, h: height)
+        presenter.selectSurfacePixelFormat(.bgra8Unorm)
+        let sdrStyle = ASCIICompositeStyle(top: .zero, bottom: .zero, glowStrength: 0, linearLight: true)
+        let sdr = try draw(to: sdrTarget, style: sdrStyle)
+        let sdrRow = width * 4
+        let sdrR = pixelY * sdrRow + pixelX * 4 + 2  // BGRA: R at offset 2.
+        #expect(Int(sdr[sdrR]) >= 254)
+
+        // The half-float surface carries the highlight above 1.0.
+        let hdrTarget = try texture(.rgba16Float, usage: .renderTarget, w: width, h: height)
+        presenter.selectSurfacePixelFormat(.rgba16Float)
+        let hdrStyle = ASCIICompositeStyle(
+            top: .zero, bottom: .zero, glowStrength: 0, linearLight: true,
+            hdrOutput: true, hdrGain: 1, hdrHeadroom: 2)
+        let bytes = try draw(to: hdrTarget, style: hdrStyle)
+        var floats = [Float16](repeating: 0, count: bytes.count / 2)
+        bytes.withUnsafeBytes { raw in
+            for i in floats.indices { floats[i] = raw.loadUnaligned(fromByteOffset: i * 2, as: Float16.self) }
+        }
+        let hdrRowFloats = width * 4
+        let base = pixelY * hdrRowFloats + pixelX * 4  // R is channel 0 in RGBA16F.
+        let r16 = floats[base]
+        #expect(Double(r16) > 1.0)
+        // The dim channel is unchanged by HDR mapping: sRGB-encoded 0.5 linear ≈ 0.735.
+        let g16 = floats[base + 1]
+        #expect(abs(Double(g16) - 0.735) < 0.05)
+    }
+
+    @Test func hdrPresentationTogglesGridAndSurfaceFormatsAndPreservesSDR() throws {
+        let width = 320, height = 192
+        let renderer = try #require(SceneRenderer(device: device, pixelFormat: .bgra8Unorm))
+        renderer.layout(pixels: CGSize(width: width, height: height), scale: 1)
+        let scene = SpheresIndependentScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect)
+        renderer.selectBackend(.gpu)
+
+        func image() throws -> [UInt8] {
+            let target = try #require(
+                device.makeTexture(
+                    descriptor: {
+                        let d = MTLTextureDescriptor.texture2DDescriptor(
+                            pixelFormat: renderer.presentationHDR.surfacePixelFormat, width: width, height: height,
+                            mipmapped: false)
+                        d.usage = .renderTarget
+                        return d
+                    }()))
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let queue = try #require(device.makeCommandQueue())
+            return try #require(readOffscreen([target], queue: queue).first)
+        }
+
+        let sdrImage = try image()
+        #expect(renderer.gridTextures?.cells.pixelFormat == .rgba8Unorm)
+
+        // Enable HDR with an assumed headroom; rendering rebuilds a half-float grid.
+        renderer.selectHDRPresentation(HDRPresentation(enabled: true, gain: 1, headroom: 2))
+        _ = try image()
+        #expect(renderer.gridTextures?.cells.pixelFormat == .rgba16Float)
+
+        // Back to SDR restores the 8-bit grid and re-renders byte-identically.
+        renderer.selectHDRPresentation(.off)
+        #expect(try image() == sdrImage)
+        #expect(renderer.gridTextures?.cells.pixelFormat == .rgba8Unorm)
+    }
+
+    @Test func hdrBrighteningDiagnostic() throws {
+        let width = 643, height = 403
+        let renderer = try #require(SceneRenderer(device: device, pixelFormat: .bgra8Unorm))
+        renderer.layout(pixels: CGSize(width: width, height: height), scale: 1)
+        renderer.selectBackend(.gpu)
+        renderer.hud.showStatus = false
+        let queue = try #require(device.makeCommandQueue())
+        func makeTarget(_ format: MTLPixelFormat) throws -> MTLTexture {
+            let d = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: format, width: width, height: height, mipmapped: false)
+            d.usage = .renderTarget
+            return try #require(device.makeTexture(descriptor: d))
+        }
+        func linear(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        func lumaLinear(_ r: Float, _ g: Float, _ b: Float) -> Float {
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+
+        // Deterministic night Ocean Drive, fixed seed/clock, wet + traffic.
+        func street() -> OceanDriveScene {
+            let s = OceanDriveScene(
+                cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
+                seed: 7, clock: .fixed(0))
+            s.rainMode = .on
+            s.advance(240)
+            return s
+        }
+
+        // Per-pixel display-space RGB codes (extended in HDR modes).
+        func renderRGB(_ mode: HDRPresentation, _ scene: RenderScene) throws -> [Float] {
+            renderer.selectHDRPresentation(mode)
+            let target = try makeTarget(mode.enabled ? .rgba16Float : .bgra8Unorm)
+            try complete(drawOffscreen(renderer, scene, into: target))
+            let bytes = try readOffscreen([target], queue: queue)[0]
+            let n = width * height
+            var rgb = [Float](repeating: 0, count: n * 3)
+            if mode.enabled {
+                bytes.withUnsafeBytes { raw in
+                    var f = [Float16](repeating: 0, count: bytes.count / 2)
+                    for i in f.indices { f[i] = raw.loadUnaligned(fromByteOffset: i * 2, as: Float16.self) }
+                    for p in 0..<n {
+                        rgb[p * 3] = Float(f[p * 4])
+                        rgb[p * 3 + 1] = Float(f[p * 4 + 1])
+                        rgb[p * 3 + 2] = Float(f[p * 4 + 2])
+                    }
+                }
+            } else {
+                for p in 0..<n {
+                    rgb[p * 3] = Float(bytes[p * 4 + 2]) / 255.0  // R
+                    rgb[p * 3 + 1] = Float(bytes[p * 4 + 1]) / 255.0  // G
+                    rgb[p * 3 + 2] = Float(bytes[p * 4]) / 255.0  // B
+                }
+            }
+            return rgb
+        }
+
+        // Phase 1: GPU raster — per-material (tag) mean decoded-linear luma in each mode.
+        let scene = street()
+        let sdrRGB = try renderRGB(.off, scene)
+        let hdr0RGB = try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), scene)
+        let hdr1RGB = try renderRGB(HDRPresentation(enabled: true, gain: 1, headroom: 16), scene)
+        let tags = words(try readOffscreen([renderer.rasterTextures!.tags], queue: queue)[0])
+        // Mirror ASCII.metal: fragment positions are output-pixel centers;
+        // tags are cell-resolution and exclude pixels outside the grid.
+        let pixelTags: [UInt32?] = (0..<width * height).map { pixel in
+            let x = Int(floor((Float(pixel % width) + 0.5 - renderer.originX) / Float(renderer.cellW)))
+            let y = Int(floor((Float(pixel / width) + 0.5 - renderer.originY) / Float(renderer.cellH)))
+            guard x >= 0, y >= 0, x < renderer.cols, y < renderer.rows else { return nil }
+            return tags[y * renderer.cols + x] & 255
+        }
+        #expect(tags.count == renderer.cols * renderer.rows)
+        func classMeanCode(_ finish: UInt32, _ rgb: [Float]) -> Float? {
+            var sum: Float = 0, count = 0
+            for (p, tag) in pixelTags.enumerated() where tag == finish {
+                sum += rgb[p * 3]
+                count += 1
+            }
+            return count > 0 ? sum / Float(count) : nil
+        }
+        func classMeanLuma(_ finish: UInt32, _ rgb: [Float]) -> Float? {
+            var sum: Float = 0, count = 0
+            for (p, tag) in pixelTags.enumerated() where tag == finish {
+                sum += lumaLinear(rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2])
+                count += 1
+            }
+            return count > 0 ? sum / Float(count) : nil
+        }
+        print("RASTER: mean decoded-linear luma by material (SDR | HDR0 | HDR1 | HDR0/SDR | HDR1/SDR)")
+        let materials: [(String, UInt32)] = [
+            ("paving", 2), ("stucco", 3), ("glass", 4), ("window", 5),
+            ("neon", 6), ("bark", 7), ("paint", 8), ("frond", 9), ("sky", 0),
+        ]
+        for (name, finish) in materials {
+            guard let s = classMeanLuma(finish, sdrRGB),
+                let a = classMeanLuma(finish, hdr0RGB), let b = classMeanLuma(finish, hdr1RGB),
+                let sc = classMeanCode(finish, sdrRGB), let ac = classMeanCode(finish, hdr0RGB)
+            else { continue }
+            print(
+                String(
+                    format: "  %-7@  %.6f | %.6f | %.6f | %.6fx | %.6fx",
+                    name, s, a, b, a / s, b / s))
+            // Zero-gain HDR differs only by storage quantization.
+            #expect(abs(ac / sc - 1.0) < 0.01, "HDR0/SDR code ratio for \(name): \(ac / sc)")
+        }
+
+        // Phase 2: path tracing — final-image R-code stats per mode.
+        renderer.selectConfiguration(
+            RenderConfiguration(technique: .pathTracing, backend: .gpu), sceneSupportsPathTracing: true)
+        let traceScene = street()
+        let sdrImg = try renderRGB(.off, traceScene)
+        let hdr0Img = try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), traceScene)
+        let hdr1Img = try renderRGB(HDRPresentation(enabled: true, gain: 1, headroom: 16), traceScene)
+        func sortedR(_ rgb: [Float]) -> [Float] { (0..<width * height).map { rgb[$0 * 3] }.sorted() }
+        func stats(_ label: String, _ r: [Float]) {
+            let n = r.count
+            func p(_ q: Double) -> Float { r[Int(Double(n - 1) * q)] }
+            print(
+                String(
+                    format: "TRACE %@  R code: mean %.4f p10 %.4f p50 %.4f p95 %.4f p99 %.4f max %.4f",
+                    label, r.reduce(0, +) / Float(n), p(0.1), p(0.5), p(0.95), p(0.99), r.last ?? 0))
+        }
+        let sdrR = sortedR(sdrImg), hdr0R = sortedR(hdr0Img), hdr1R = sortedR(hdr1Img)
+        stats("SDR", sdrR)
+        stats("HDR0", hdr0R)
+        stats("HDR1", hdr1R)
+        // Isolate the systematic divergence: which pixels differ between SDR and
+        // HDR0, and how bright is the local cell content (glyph/halo)?
+        var diffCount = 0, diffMeanSDR: Float = 0, diffMeanHDR: Float = 0
+        for p in 0..<width * height where abs(sdrImg[p * 3] - hdr0Img[p * 3]) > 0.02 {
+            diffCount += 1
+            diffMeanSDR += sdrImg[p * 3]
+            diffMeanHDR += hdr0Img[p * 3]
+        }
+        if diffCount > 0 {
+            print(
+                String(
+                    format: "TRACE SDR-vs-HDR0 diff pixels: %d (%.2f%%), mean local SDR %.4f HDR0 %.4f",
+                    diffCount, 100 * Float(diffCount) / Float(width * height), diffMeanSDR / Float(diffCount),
+                    diffMeanHDR / Float(diffCount)))
+        }
+        // Same-mode reproducibility: two fresh tracer builds with the same seed
+        // must be near-identical; this bounds first-frame variance for the
+        // cross-mode comparisons below.
+        let sdrR2 = sortedR(try renderRGB(.off, traceScene))
+        let hdr0R2 = sortedR(try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), traceScene))
+        stats("SDR#2", sdrR2)
+        stats("HDR0#2", hdr0R2)
+        func rp(_ r: [Float], _ q: Double) -> Float { r[Int(Double(r.count - 1) * q)] }
+        // Zero-gain HDR reproduces the SDR tracer composite (remaining deltas are
+        // float16-vs-uchar surface quantization, <1% on mean and p95).
+        #expect(abs(rp(hdr0R, 0.95) / rp(sdrR, 0.95) - 1.0) < 0.015, "HDR0 p95 drift")
+        #expect(abs(hdr0R.reduce(0, +) / Float(hdr0R.count) / (sdrR.reduce(0, +) / Float(sdrR.count)) - 1.0) < 0.015)
+        // Positive gain extends bright highlights without lifting shadows/midtones.
+        #expect(abs(rp(hdr1R, 0.1) / rp(hdr0R, 0.1) - 1.0) < 0.02, "HDR1 shadow lift")
+        #expect(abs(rp(hdr1R, 0.5) / rp(hdr0R, 0.5) - 1.0) < 0.02, "HDR1 midtone lift")
+        #expect((hdr1R.last ?? 0) > (hdr0R.last ?? 0), "HDR1 must extend highlights")
+    }
+
     @Test func nonzeroIndexRangeReadsAsymmetricConstantsAndKeepsNearerSurface() throws {
         let library = try ShaderLibrary.load(SpheresScene.shaders.libraryName, device: device)
         let frame = try IndexedSphereFixture(device: device, library: library)
@@ -327,6 +597,8 @@ extension MetalTests {
         let encoder = try #require(command.makeComputeCommandEncoder())
         var step = SIMD2<Int32>(2, 0)
         encoder.setBytes(&step, length: MemoryLayout.size(ofValue: step), index: 0)
+        var clamp: UInt32 = 0
+        encoder.setBytes(&clamp, length: MemoryLayout<UInt32>.size, index: 2)
         encoder.setTexture(source, index: 0)
         encoder.setTexture(dest, index: 1)
         encoder.setComputePipelineState(blur)

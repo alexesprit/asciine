@@ -28,13 +28,38 @@ static float3 compressTone(float3 color, float compression) {
 // One scalar gain preserves chromaticity and leaves headroom without a hard highlight plateau.
 static float3 mapOutput(float3 color, float compression, uint transform) {
     if (transform == 1u) return color / (1.0f + max(color.r, max(color.g, color.b)));
+    if (transform == 2u) return color;  // Explicit extended transform requests retain passthrough.
     return compressTone(color, compression);
 }
 
-struct ResolvePresentation { uint linearLight; float exposure; uint outputTransform; };
-static_assert(sizeof(ResolvePresentation) == 12 && __builtin_offsetof(ResolvePresentation, exposure) == 4
-    && __builtin_offsetof(ResolvePresentation, outputTransform) == 8,
+struct ResolvePresentation { uint linearLight; float exposure; uint outputTransform; uint sdrTransform; float hdrGain; float hdrKnee; };
+static_assert(sizeof(ResolvePresentation) == 24
+    && __builtin_offsetof(ResolvePresentation, exposure) == 4
+    && __builtin_offsetof(ResolvePresentation, outputTransform) == 8
+    && __builtin_offsetof(ResolvePresentation, sdrTransform) == 12
+    && __builtin_offsetof(ResolvePresentation, hdrGain) == 16
+    && __builtin_offsetof(ResolvePresentation, hdrKnee) == 20,
     "Match the Swift trace resolve uniforms");
+
+// HDR/EDR payload: exact SDR display value (clamped as SDR storage would), plus a
+// display-domain extension above the knee. The extension is defined in display
+// space (never assumes scene-referred radiance 1.0 equals white) and is material
+// agnostic: any surface whose SDR tone-mapped value exceeds the knee extends.
+static float3 hdrPayload(float3 color, float compression, uint sdrTransform,
+                         float gain, float knee) {
+    float3 d = mapOutput(color, compression, sdrTransform);
+    return clamp(d, float3(0.0f), float3(1.0f)) + gain * max(float3(0.0f), d - knee);
+}
+
+// Applies the active output mapping: HDR (transform 2) yields the extended SDR
+// payload; otherwise the historical SDR mapping unchanged.
+static float3 presentationColor(float3 color, float compression,
+                                constant ResolvePresentation &p) {
+    if (p.outputTransform == 2u) {
+        return hdrPayload(color, compression, p.sdrTransform, p.hdrGain, p.hdrKnee);
+    }
+    return mapOutput(color, compression, p.outputTransform);
+}
 
 kernel void path_resolve_v3(
     texture2d<float, access::write> cells [[texture(0)]],
@@ -81,12 +106,20 @@ kernel void path_resolve_v3(
             return;
         }
         if (usesScattering && any(inScatter >= 1.0f / 255.0f)) {
-            cell.color = mapOutput(inScatter, lighting.toneCompression, presentation.outputTransform);
+            cell.color = presentationColor(inScatter, lighting.toneCompression, presentation);
             // A perceptual ramp gives the low-luminance range enough glyph levels.
-            float level = sqrt(saturate(dot(cell.color, temporalLuma)));
+            float3 appearance = presentation.outputTransform == 2u
+                ? mapOutput(inScatter, lighting.toneCompression, presentation.sdrTransform) : cell.color;
+            float level = sqrt(saturate(dot(appearance, temporalLuma)));
             cell.glyph = uchar(ramp[uint(level * 8.0f)]);
         }
-        storeCell(cell, p, cells, glow);
+        if (presentation.outputTransform == 2u) {
+            writeGlyph(cell, p, cells);
+            float3 seed = mapOutput(inScatter, lighting.toneCompression, presentation.sdrTransform);
+            glow.write(float4(seed * ink(cell.glyph), 0.0f), p);
+        } else {
+            storeCell(cell, p, cells, glow);
+        }
         return;
     }
 
@@ -152,9 +185,23 @@ kernel void path_resolve_v3(
         cell.color = result.rgb * result.w;
     }
     float3 surfaceColor = presentation.exposure * cell.color;
+    // HDR keeps the raw SDR-mapped value as the glow seed (SDR saturates it in
+    // the final blur), independent of the extended cell payload.
+    float3 hdrGlowSeed = float3(0.0f);
     if (lighting.toneCompression > 0.0f || presentation.exposure != 1.0f || presentation.outputTransform != 0u) {
-        cell.color = mapOutput(surfaceColor, lighting.toneCompression, presentation.outputTransform);
-        result = resolveInput(cell.color, material.pigment);
+        if (presentation.outputTransform == 2u) {
+            // HDR/EDR: payload = exact SDR tone-mapped display value (clamped as
+            // SDR storage would) plus a display-domain extension above the knee.
+            // Glyph thresholds use the SDR-mapped value so density stays readable.
+            hdrGlowSeed = mapOutput(surfaceColor, lighting.toneCompression, presentation.sdrTransform);
+            cell.color = presentationColor(surfaceColor, lighting.toneCompression, presentation);
+            result = resolveInput(
+                mapOutput(surfaceColor, lighting.toneCompression, presentation.sdrTransform),
+                material.pigment);
+        } else {
+            cell.color = mapOutput(surfaceColor, lighting.toneCompression, presentation.outputTransform);
+            result = resolveInput(cell.color, material.pigment);
+        }
     }
     // Keep glyph thresholds in perceptual steps when presenting linear radiance.
     float level = (presentation.linearLight ? encodeSRGB(result.w) : result.w) * 8.0f;
@@ -188,12 +235,25 @@ kernel void path_resolve_v3(
         history[cellIndex] = {surface, uint4(tag, blocker, glyph, guide & 0xffff), objectID, reflection, directLuma};
     }
     cell.glyph = material.glyph ? uchar(material.glyph) : uchar(ramp[glyph]);
-    if (usesScattering) cell.color = mapOutput(surfaceColor + inScatter, lighting.toneCompression, presentation.outputTransform);
+    if (usesScattering) {
+        cell.color = presentationColor(surfaceColor + inScatter, lighting.toneCompression, presentation);
+        if (presentation.outputTransform == 2u) {
+            hdrGlowSeed = mapOutput(surfaceColor + inScatter, lighting.toneCompression, presentation.sdrTransform);
+        }
+    }
     if (lighting.bloomThreshold > 0.0f) {
         writeGlyph(cell, p, cells);
         float peak = max(cell.color.r, max(cell.color.g, cell.color.b));
         float gain = material.emissionChannel ? smoothstep(lighting.bloomThreshold, 1.0f, peak) : 0.0f;
-        glow.write(float4(cell.color * gain, 0), p);
+        // HDR seeds the bloom glow with the raw SDR-mapped value (as SDR does),
+        // so zero-gain halos match; positive gain lets the halo extend.
+        float3 bloomColor = presentation.outputTransform == 2u ? hdrGlowSeed : cell.color;
+        glow.write(float4(bloomColor * gain, 0), p);
+    } else if (presentation.outputTransform == 2u) {
+        // HDR: write the cell (payload) and seed the glow with the raw SDR value,
+        // matching the SDR path; the final blur saturates it at zero gain.
+        writeGlyph(cell, p, cells);
+        glow.write(float4(hdrGlowSeed * ink(cell.glyph), 0.0f), p);
     } else {
         storeCell(cell, p, cells, glow);
     }

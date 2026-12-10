@@ -48,6 +48,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
                 saverView: saverView, initial: initialDiagnostics.timeOfDay, sidebarWidth: Self.sidebarWidth),
             AquariumDiagnosticsSection(saverView: saverView, sidebarWidth: Self.sidebarWidth),
             OceanDiagnosticsSection(saverView: saverView, initial: initialDiagnostics, sidebarWidth: Self.sidebarWidth),
+            HDRDiagnosticsSection(saverView: saverView),
         ]
         initialDiagnostics.apply(to: saverView)
         let targetScreen =

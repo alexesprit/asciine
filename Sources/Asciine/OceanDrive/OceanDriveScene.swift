@@ -239,6 +239,10 @@ final class OceanDriveScene: DevelopmentCameraScene, IndependentScene, MetalRast
     }
     func makeCPU() -> CPURasterAdapter { OceanDriveCPU(scene: self) }
     func makeGPU(device: MTLDevice, library: MTLLibrary) throws -> MetalRasterAdapter {
-        try OceanDriveGPU(scene: self, device: device, library: library)
+        try OceanDriveGPU(scene: self, device: device, library: library, extendedRange: false)
+    }
+
+    func makeGPU(device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws -> MetalRasterAdapter {
+        try OceanDriveGPU(scene: self, device: device, library: library, extendedRange: extendedRange)
     }
 }

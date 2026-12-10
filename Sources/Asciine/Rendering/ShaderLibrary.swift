@@ -16,13 +16,22 @@ final class ShaderLibrary {
 }
 
 extension MTLLibrary {
+    /// Builds a compute pipeline, supplying the shared HDR/EDR cell-packing
+    /// function constant (false = historical RGBA8 clamp). Kernels that do not
+    /// read packRGB ignore the value; the supplied constant makes every Grid.h
+    /// consumer's requirements satisfied.
     func computePipeline(_ name: String) throws -> MTLComputePipelineState {
-        guard let function = makeFunction(name: name) else { throw MissingShaderFunction(name: name) }
+        try computePipeline(name, extendedRange: false)
+    }
+
+    func computePipeline(_ name: String, extendedRange: Bool) throws -> MTLComputePipelineState {
+        let constants = MTLFunctionConstantValues()
+        var value = extendedRange
+        constants.setConstantValue(&value, type: .bool, index: gridHDRCellsFunctionConstant)
+        let function = try makeFunction(name: name, constantValues: constants)
         return try device.makeComputePipelineState(function: function)
     }
 }
 
-private struct MissingShaderFunction: LocalizedError {
-    let name: String
-    var errorDescription: String? { "Missing Metal function " + name }
-}
+/// Index shared with Grid.h's GRID_HDR_CELLS_FUNCTION_CONSTANT.
+let gridHDRCellsFunctionConstant = 20

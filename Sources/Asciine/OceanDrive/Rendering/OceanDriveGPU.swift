@@ -29,7 +29,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     let resolve: MTLComputePipelineState
     private(set) var scenePreparationTime: CFTimeInterval = 0
 
-    init(scene: OceanDriveScene, device: MTLDevice, library: MTLLibrary) throws {
+    init(scene: OceanDriveScene, device: MTLDevice, library: MTLLibrary, extendedRange: Bool) throws {
         let source = scene.geometry.mesh
         let streetEnd = scene.geometry.streetTriangles.upperBound
         streetIndices = 0..<(streetEnd * 3)
@@ -116,7 +116,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         self.parts = parts
         buffers = mesh
         raster = try gridPipeline("oceanDrive_v2", device: device, library: library)
-        resolve = try library.computePipeline("oceanDrive_resolve")
+        resolve = try library.computePipeline("oceanDrive_resolve", extendedRange: extendedRange)
     }
 
     func prepare(

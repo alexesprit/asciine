@@ -6,6 +6,8 @@ using namespace metal;
 // Slot reserved for the presenter’s atlas selection flag in scene resolve and post-resolve kernels.
 #define GRID_EXPLICIT_GLYPH_BUFFER 7
 
+#include "GridConstants.h"
+
 struct Cell {
     uchar glyph;
     float3 color;
@@ -21,7 +23,14 @@ static inline float ink(uchar glyph) {
     }
 }
 
+// When true (HDR/EDR mode) packRGB preserves the full unclamped value so
+// extended-range radiance survives to the float cells/glow textures and the
+// final EDR composite. When false it reproduces the historical RGBA8 clamp and
+// quantization byte-for-byte for the SDR path.
+constant bool hdrCells [[function_constant(GRID_HDR_CELLS_FUNCTION_CONSTANT)]];
+
 static inline float3 packRGB(float3 color) {
+    if (hdrCells) return color;
     return float3(uchar3(saturate(color) * 255.0f)) / 255.0f;
 }
 

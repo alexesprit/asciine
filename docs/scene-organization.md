@@ -23,6 +23,23 @@ The shared `Geometry/` directory holds the indexed unit sphere used by all Spher
 
 SwiftPM discovers engine, tool, and test sources recursively across `Sources/`, `Tools/`, and `Tests/`. Make organizes native build, shader, quality, verification, benchmark, Blender, and distribution rules under `Tools/make/` and links the `.saver` bundle and `build/asciine-host`. Periphery indexes the SwiftPM tool and host builds. See the [testing guide](testing.md) for scene filters and fixture placement. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands, and the [Aquarium](scenes/aquarium.md) and [Ocean Drive](scenes/ocean-drive.md) guides for scene-specific behavior.
 
+## Output presentation ownership
+
+Scene adapters resolve geometry, material appearance and glyphs. Shared grid
+packing (`Rendering/CPUGrid.swift`, `Rendering/Shaders/Grid.h`) owns storage
+representation, while `Rendering/Renderer.swift` coordinates backend resources
+and the ordering of resolve, glow and composition. Path-trace output mapping and
+glyph selection stay together in `Rendering/Shaders/PathTraceResolve.h`, after
+transport and temporal filtering; they are not scene lighting calculations.
+
+`ASCII/ASCIIPresenter.swift` and `ASCII/ASCII.metal` own atlas coverage and final
+composition. `Host/AsciineView.swift` and `Host/EDRScreen.swift` own physical-display
+capability, IOSurfaces and layer presentation. HDR is an output capability passed
+through these existing owners, not a second scene material system. Reusable
+packing and presentation mechanisms remain shared; scene-specific overlays keep
+their scene adapters. See [HDR color domains and data flow](scene-rendering.md#experimental-hdredr-presentation)
+for representations, intensity semantics and experimental limitations.
+
 ## Blender asset directories
 
 Use each scene's `Assets/Sources/` for editable `.blend` files and `Assets/Runtime/` for generated resources. Ocean Drive uses `Buildings`, `Street`, `Vegetation`, and `Vehicles`. Choose categories that fit the scene and keep category and file names free of spaces for Make packaging. Preserve the exact spelling and relative path on both sides. The exporter replaces the extension and mirrors the full path below `Sources`. Runtime lookups also use the relative path, so two categories can have assets with the same name.

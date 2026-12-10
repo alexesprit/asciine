@@ -162,7 +162,7 @@ final class PathTracer {
 
     init(
         device: MTLDevice, queue: MTLCommandQueue, input: TraceScene, metrics: GridMetrics,
-        settings: PathTracingSettings
+        settings: PathTracingSettings, hdr: HDRPresentation = .off
     ) throws {
         if let failure = PathTracingUnavailable.check(device) { throw PathTracingError(failure.message) }
         self.metrics = metrics
@@ -236,9 +236,12 @@ final class PathTracer {
                 && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirection) == 128
                 && MemoryLayout<TraceFrameUniforms>.offset(of: \.secondaryDirectional) == 144)
         precondition(
-            MemoryLayout<TraceResolveUniforms>.stride == 12
+            MemoryLayout<TraceResolveUniforms>.stride == 24
                 && MemoryLayout<TraceResolveUniforms>.offset(of: \.exposure) == 4
-                && MemoryLayout<TraceResolveUniforms>.offset(of: \.outputTransform) == 8)
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.outputTransform) == 8
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.sdrTransform) == 12
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.hdrGain) == 16
+                && MemoryLayout<TraceResolveUniforms>.offset(of: \.hdrKnee) == 20)
         let library = try ShaderLibrary.load("PathTrace", device: device)
         let constants = MTLFunctionConstantValues()
         var mode = stage
@@ -281,9 +284,11 @@ final class PathTracer {
         constants.setConstantValue(&filter, type: .bool, index: 4)
         var suppressIsolated = settings.suppressIsolated
         constants.setConstantValue(&suppressIsolated, type: .bool, index: 13)
+        var hdrCells = hdr.enabled
+        constants.setConstantValue(&hdrCells, type: .bool, index: gridHDRCellsFunctionConstant)
         resolve = try device.makeComputePipelineState(
             function: library.makeFunction(name: "path_resolve_v3", constantValues: constants))
-        blur = try library.computePipeline("grid_blur")
+        blur = try library.computePipeline("grid_blur", extendedRange: hdr.enabled)
         func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: format, width: metrics.cols, height: metrics.rows, mipmapped: false)
@@ -318,7 +323,8 @@ final class PathTracer {
         } else {
             glyphHistory = nil
         }
-        grid = try ASCIIGridTextures(cells: texture(.rgba8Unorm), glow: texture(.rgba8Unorm))
+        grid = try ASCIIGridTextures(
+            cells: texture(hdr.gridPixelFormat), glow: texture(hdr.gridPixelFormat))
         if usesTemporal {
             let pipeline = try device.makeComputePipelineState(
                 function: library.makeFunction(name: "path_temporal_v2", constantValues: constants))
@@ -343,11 +349,15 @@ final class PathTracer {
     /// before reusing CPU-writable buffers. The caller submits the command buffer.
     func encode(
         camera: Camera, style: ASCIICompositeStyle, command: MTLCommandBuffer, timings counter: GPUStageTimings?,
-        samples: UInt32?, preserveExplicitGlyphs: Bool = false
+        samples: UInt32?, preserveExplicitGlyphs: Bool = false, hdr: HDRPresentation = .off
     ) throws {
         let start = CACurrentMediaTime()
-        let outputTransform = stage == 4 ? input.outputTransform?() ?? .legacy : .legacy
-        if outputTransform != .legacy && !style.linearLight {
+        // HDR is an output capability owned by the renderer: when active it forces
+        // the extended output transform; the scene's authored SDR transform is
+        // retasked as the base curve for the HDR payload and glyph thresholds.
+        let sdrTransform = stage == 4 ? input.outputTransform?() ?? .legacy : .legacy
+        let outputTransform = hdr.enabled ? .extended : sdrTransform
+        if outputTransform == .boundedPeak && !style.linearLight {
             throw PathTracingError("Bounded output requires linear-light ASCII composition.")
         }
         if lastOutputTransform != outputTransform { hasGlyphHistory = false }
@@ -544,7 +554,10 @@ final class PathTracer {
             var presentation = TraceResolveUniforms(
                 linearLight: style.linearLight ? 1 : 0,
                 exposure: stage == PathTracingSettings.Pass.transport.rawValue ? input.resolveExposure : 1,
-                outputTransform: outputTransform.shaderValue)
+                outputTransform: outputTransform.shaderValue,
+                sdrTransform: sdrTransform.shaderValue,
+                hdrGain: hdr.enabled ? hdr.gain : 0,
+                hdrKnee: hdrExtensionKnee)
             encoder.setBytes(&presentation, length: MemoryLayout<TraceResolveUniforms>.stride, index: 9)
             encoder.setTexture(unfilteredAttributes, index: 8)
             if let volume { encoder.setTexture(volume, index: 10) }
@@ -596,7 +609,9 @@ final class PathTracer {
         for (index, step) in glowSteps.enumerated() {
             let final = index == glowSteps.count - 1
             try dispatch(blur, stage: .postProcessing, start: index == 0, end: final) {
-                glowTextures.bind(step, index: index, final: final, on: $0)
+                glowTextures.bind(
+                    step, index: index, final: final,
+                    clampFinal: final && hdr.enabled && hdr.gain <= 0, on: $0)
             }
         }
         if let temporal {

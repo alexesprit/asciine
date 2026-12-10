@@ -122,6 +122,9 @@ public final class AsciineView: ScreenSaverView {
         return pose.instruction(scene: sceneChoice) as NSString
     }
     private var renderConfiguration = RenderConfiguration(backend: .cpu)
+    /// Session HDR/EDR experiment state (development-only; not a saved preference).
+    private var requestedHDR = false
+    private var hdrGain: Float = 1
     private var lastFrame: CFTimeInterval = 0
     private var stopped = false
     private var showHUD = true
@@ -190,6 +193,41 @@ public final class AsciineView: ScreenSaverView {
 
     private func applyDevelopmentPathTracingSettings() {
         renderer?.selectPathTracingSettings(developmentPlayback.pathTracingSettings)
+    }
+
+    /// Session control for the HDR/EDR experiment (standalone development host only).
+    @objc public func applyHDRDiagnostics(_ payload: NSDictionary?) {
+        guard Self.activeHostLifecycle == .standalone, !isPreview, virtualLayout == nil else { return }
+        let fields = payload as? [String: Any] ?? [:]
+        if let raw = fields["enabled"] as? NSNumber { requestedHDR = raw.boolValue }
+        if let raw = fields["gain"] as? NSNumber {
+            let gain = raw.floatValue
+            if gain.isFinite, gain >= 0 { hdrGain = gain }
+        }
+    }
+
+    @objc public func hdrDiagnostics() -> NSDictionary {
+        let screen = EDRScreenInfo.query(window?.screen)
+        let enabled = renderer?.presentationHDR.enabled ?? false
+        let requested = requestedHDR
+        let requestedMode = requested ? "HDR" : "SDR"
+        let effectiveMode = enabled ? "HDR" : "SDR"
+        let mode =
+            requested == enabled
+            ? effectiveMode
+            : "\(requestedMode)→\(effectiveMode)"
+                + (requested && !screen.supportsEDR ? " (no headroom)" : " (surface transition pending)")
+        let summary = String(
+            format: "Mode %@  gain %.2f  headroom current %.2f / potential %.2f",
+            mode, hdrGain, screen.current, screen.potential)
+        return [
+            "enabled": NSNumber(value: requested),
+            "gain": NSNumber(value: hdrGain),
+            "effectiveEnabled": NSNumber(value: enabled),
+            "headroom": NSNumber(value: screen.potential),
+            "currentHeadroom": NSNumber(value: screen.current),
+            "summary": summary,
+        ]
     }
 
     @objc public func developmentPathTracingDiagnostics() -> NSDictionary {
@@ -786,28 +824,34 @@ public final class AsciineView: ScreenSaverView {
     }
 
     /// Two surfaces the size of the view in pixels: one on screen, one to
-    /// draw the next frame into.
-    private func makeTargets(_ device: MTLDevice, width w: Int, height h: Int) -> Bool {
+    /// draw the next frame into. `hdr` selects an extended half-float IOSurface
+    /// for EDR presentation; otherwise the historical 8-bit sRGB surface.
+    private func makeTargets(_ device: MTLDevice, width w: Int, height h: Int, hdr: Bool) -> Bool {
         surfaces = []
         targets = []
+        let pixelFormat: MTLPixelFormat = hdr ? .rgba16Float : .bgra8Unorm
+        let bytesPerElement: Int = hdr ? 8 : 4
+        let iosurfaceFormat: OSType = hdr ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
         // Metal wants each row of a texture over an IOSurface to start on an
         // aligned address; a window can be any width, so pad the rows
-        let align = max(device.minimumLinearTextureAlignment(for: .bgra8Unorm), 64)
-        let row = (w * 4 + align - 1) / align * align
+        let align = max(device.minimumLinearTextureAlignment(for: pixelFormat), 64)
+        let row = (w * bytesPerElement + align - 1) / align * align
         for _ in 0..<2 {
             guard
                 let surface = IOSurface(properties: [
-                    .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: row,
-                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                    .width: w, .height: h, .bytesPerElement: bytesPerElement, .bytesPerRow: row,
+                    .pixelFormat: iosurfaceFormat,
                 ])
             else { return false }
             let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
-            // the colours are chosen for sRGB, on whatever display
-            if let space = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() {
-                IOSurfaceSetValue(ref, kIOSurfaceColorSpace, space)
+            // HDR content is tagged with the extended sRGB color space so values
+            // above reference white are carried into the display headroom.
+            let space = CGColorSpace(name: hdr ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB)
+            if let propertyList = space?.copyPropertyList() {
+                IOSurfaceSetValue(ref, kIOSurfaceColorSpace, propertyList)
             }
             let d = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                pixelFormat: pixelFormat, width: w, height: h, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .shared
             guard let texture = device.makeTexture(descriptor: d, iosurface: ref, plane: 0) else { return false }
@@ -815,6 +859,20 @@ public final class AsciineView: ScreenSaverView {
             targets.append(texture)
         }
         return true
+    }
+
+    /// Marks the canvas layer to carry extended-range float contents and request
+    /// EDR headroom on its display (SDR mode resets these to the defaults).
+    private func applyEDRLayer(_ hdr: Bool) {
+        guard let layer = canvas?.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contentsFormat = hdr ? .RGBA16Float : .RGBA8Uint
+        if #available(macOS 14, *) {
+            // deprecated in macOS 26 in favour of preferredDynamicRange but still honored.
+            layer.wantsExtendedDynamicRangeContent = hdr
+        }
+        CATransaction.commit()
     }
 
     private func runFrame(unlimited: Bool) {
@@ -937,8 +995,19 @@ public final class AsciineView: ScreenSaverView {
         let w = Int(pixels.width.rounded()), h = Int(pixels.height.rounded())
         let size = CGSize(width: w, height: h)
         guard SceneRenderer.supports(pixels: size) else { return false }
-        if targets.count != 2 || targets[0].width != w || targets[0].height != h {
-            guard makeTargets(device, width: w, height: h) else { return false }
+        // Resolve the HDR/EDR output capability for this view's display. The
+        // request is honored only when the screen exposes EDR headroom.
+        let screenInfo = requestedHDR ? EDRScreenInfo.query(window?.screen) : nil
+        let requested = HDRPresentation(
+            enabled: screenInfo?.supportsEDR == true, gain: hdrGain, headroom: screenInfo?.potential ?? 1)
+        renderer.selectHDRPresentation(requested)
+        let hdrPresentation = renderer.presentationHDR
+        let effectiveHDR = hdrPresentation.enabled
+        if targets.count != 2 || targets[0].width != w || targets[0].height != h
+            || targets[0].pixelFormat != hdrPresentation.surfacePixelFormat
+        {
+            guard makeTargets(device, width: w, height: h, hdr: effectiveHDR) else { return false }
+            applyEDRLayer(effectiveHDR)
         }
         let backingScale = canvas.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let scale = virtual?.scale ?? backingScale
@@ -1075,6 +1144,19 @@ public final class AsciineView: ScreenSaverView {
             status += (status.isEmpty ? "" : "\n") + glyphFallback + " Showing Classic."
         } else if renderer.glyphStyle != .classic && (showStatus || glyphStyleOverride != nil) {
             status += (status.isEmpty ? "" : "\n") + renderer.glyphStyle.title
+        }
+        if showStatus, renderer.presentationHDR.enabled || requestedHDR {
+            let screen = EDRScreenInfo.query(window?.screen)
+            let requested = requestedHDR ? "HDR" : "SDR"
+            let effective = renderer.presentationHDR.enabled ? "HDR" : "SDR"
+            let fallback =
+                requestedHDR && !renderer.presentationHDR.enabled
+                ? (screen.supportsEDR ? " (surface transition pending)" : " (no EDR headroom)") : ""
+            status +=
+                (status.isEmpty ? "" : "\n")
+                + String(
+                    format: "HDR %@→%@%@  gain %.2f  headroom %.2f",
+                    requested, effective, fallback, hdrGain, screen.potential)
         }
         hudOverlay.update(
             HUDLayout(

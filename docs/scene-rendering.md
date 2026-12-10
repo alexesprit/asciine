@@ -30,6 +30,71 @@ For procedural skies, `SkyField` evaluates environmental radiance and cloud tran
 
 Each draw writes four floating-point attributes and an unsigned tag under depth testing. Tag zero marks uncovered background. Each scene interprets its own attribute values. The resolve pass writes cell and glow-seed textures at slots 0 and 1 and reads attributes, tags and depth at slots 2 through 4.
 
+## Experimental HDR/EDR presentation
+
+HDR is a per-view output capability, independent of scene and backend. The host
+queries the destination display in the frame path only when HDR is requested.
+Potential headroom above one permits EDR even when current headroom is still one.
+The diagnostics panel can also query capabilities while SDR is active. Current
+headroom is telemetry, not a tone-mapping input. `AsciineView` owns the extended-sRGB,
+RGBA16Float IOSurface and layer EDR request; it falls back to SDR on an incapable
+display. See [display capability](../Sources/Asciine/Host/EDRScreen.swift) and
+[presentation state](../Sources/Asciine/Rendering/HDRPresentation.swift).
+
+`SceneRenderer.selectHDRPresentation` prepares replacement presentation pipelines
+before committing the new effective state. Failure retains the old state and
+matching surface format for retry. Changing formats recreates grid/backend
+resources and tracing history; changing intensity leaves transport history
+intact. `ASCIIPresenter` replaces classic and scalar pipelines atomically. Scenes
+continue to own materials, exposure, lighting, glyph policy, and SDR output
+transforms; HDR adds no material classification or scene-specific calibration.
+
+### Color domains and stage order
+
+| Stage | SDR | HDR |
+| --- | --- | --- |
+| CPU/Metal raster resolve | Scene-authored RGB and glyphs; RGB is display-referred unless the scene opts into linear-light composition | Same resolve and glyph policy; retain extended RGB |
+| Trace transport, history, filtering | Unexposed linear radiance | Identical transport domain; no display headroom in transport |
+| Trace resolve | Apply exposure and the scene's SDR output transform; derive glyph appearance | Use the same SDR mapping for glyphs; store `clamp(D, 0, 1) + gain * max(D - 0.75, 0)` as the payload |
+| Grid upload/storage | RGBA8Unorm cells and blurred glow | RGBA16Float cells and blurred glow; CPU upload uses four Float16 components, eight bytes per cell |
+| ASCII composition | Blend atlas coverage, backing, backdrop and glow in the scene's authored domain; clamp at SDR output | Preserve the same composition domain; permit extended values on the float surface |
+
+`D` is the exposed, scene-mapped RGB, not raw radiance. The trace extension knee
+is fixed output policy. Raster RGB already supplies the available extension:
+composition scales only its portion above one, before atlas blending. Gain one
+preserves that payload; gain zero clamps cell RGB before blending, matching SDR
+storage. Positive raster gains have no effect on values at or below one. Trace
+payloads are already scaled at resolve and are not scaled again by composition.
+The two backends therefore share an intensity control but retain different
+experimental highlight sources; this is not radiometric calibration.
+
+Glow is seeded before final storage clamping and blurred at cell resolution.
+Trace HDR retains the raw SDR-mapped glow seed, including on uncovered scattering
+cells; glyphs on those cells also use the SDR appearance. Zero-gain HDR clamps
+blurred glow at the SDR storage boundary and clamps the final composite. CPU HUD
+writes happen after blur and update both byte and half-float cell representations,
+so text does not seed new glow. CPU byte packing remains available for text and
+diagnostic consumers; HDR arrays are allocated only when used.
+
+Cell alpha always carries the atlas byte divided by 255, including the explicit
+font flag. It is not opacity: the atlas supplies pixel coverage. Tags, cell RGB,
+and glow use cell coordinates; final composites use output pixels. To associate
+a composite sample with a tag, subtract the grid's pixel origin from the output
+pixel center, divide by cell width/height, floor, then bounds-check against the
+grid. Pixels outside the grid have no material class.
+
+For `linearLight` scenes, decode authored backdrop/backing before blending and
+encode the result with sRGB; HDR uses an unsaturated sRGB transfer function.
+Display-space scenes keep display-space blending and write extended sRGB codes
+directly. HDR never forces a scene into linear-light composition. Half-float and
+8-bit storage have different quantization throughout packing, glow and composition.
+Zero gain preserves the SDR mapping but does not guarantee the release visual
+tolerance of one code step at every pixel, especially for linear-light tracing.
+Keep release tolerances unchanged and measure HDR comparisons separately. Headroom currently remains in presentation state and
+reserved uniform storage for diagnostics compatibility but does not alter output.
+Ocean Drive's separate trace overlay still uses SDR packing. Float payloads do
+not create extra raster highlights where the scene supplies none.
+
 ## Simulation time
 
 The host advances live state before the adapters draw it. Stateful live scenes cap elapsed time at six ticks per callback before applying the standalone playback rate. Independent Spheres scales the full elapsed time. Shared Spheres evaluates its scheduled tick directly. Offscreen capture advances the scene explicitly. Reef and independent Spheres restart their Float clocks after six hours to limit precision loss.
@@ -244,10 +309,11 @@ only glyph stabilization, retaining physical radiance history and acceleration
 structures. The callback is sampled once per frame. Earlier tracing stages
 retain legacy output.
 
-Resolved glyph and blurred glow textures use RGBA8. Bounded mapping prevents
-HDR channel clipping at their inputs, but does not provide HDR framebuffer
-composition: later backdrop/glow additions can still exceed one at final sRGB
-encoding. Compositing remains in linear light for scenes that opt in.
+In SDR, resolved glyph and blurred glow textures use RGBA8. Bounded mapping
+prevents channel clipping at their inputs; later backdrop/glow additions can
+still exceed one before the final SDR storage clamp. Experimental HDR instead
+uses the half-float presentation path described above. Compositing remains in
+linear light only for scenes that opt in.
 
 Capture the orange/white fixture or the fixed-noon Aquarium suite in a new output directory:
 

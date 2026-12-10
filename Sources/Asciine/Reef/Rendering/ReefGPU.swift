@@ -91,7 +91,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
             type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: ReefClamShape.strokeCount)
     }
 
-    init(device: MTLDevice, scene: ReefScene, library: MTLLibrary) throws {
+    init(device: MTLDevice, scene: ReefScene, library: MTLLibrary, extendedRange: Bool) throws {
         self.scene = scene
         surfacePipeline = try gridPipeline("reef_surface", device: device, library: library)
         detailPipeline = try gridPipeline("reef_detail", device: device, library: library)
@@ -110,7 +110,7 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
 
         pose = try library.computePipeline("reef_pose")
         generate = try library.computePipeline("reef_geometry")
-        resolve = try library.computePipeline("reef_resolve")
+        resolve = try library.computePipeline("reef_resolve", extendedRange: extendedRange)
         guard let geometry = ReefGPUFrameGeometry(device: device),
             let statusCount = device.makeBuffer(length: 4, options: .storageModePrivate),
             let clamStrokes = device.makeBuffer(

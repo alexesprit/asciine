@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import Metal
 
-/// RGBA8Unorm cell and glow textures in grid resolution. Cell alpha encodes the
+/// Grid-resolution RGBA8Unorm (SDR) or RGBA16Float (HDR) cells and glow. Cell alpha encodes the
 /// atlas index as a byte, with zero for no glyph and the high bit selecting the
 /// Classic atlas in scalar styles. Surface coverage travels separately.
 struct ASCIIGridTextures {
@@ -19,30 +19,41 @@ struct ASCIICompositeStyle {
     var linearLight = false
     /// For radiance-only background glyphs; requires an explicit surface coverage texture.
     var additiveUncoveredGlyphs = false
+    /// HDR/EDR output capability. Preserves the authored composition domain and
+    /// allows values above reference white. Set by the renderer
+    /// as an output capability, never by a scene.
+    var hdrOutput = false
+    /// Trace payload intensity; zero also reproduces the SDR surface clamp.
+    var hdrGain: Float = 1
+    /// Raster highlight scaling before glyph blending; trace payloads are already scaled.
+    var hdrRasterGain: Float = 1
+    /// Display capability metadata, reserved in the shader; not an output clamp.
+    var hdrHeadroom: Float = 1
 }
 
 private struct CompositeUniforms {
-    // Five aligned float4 values shared with the fragment shader.
-    let cell, dimensions, gradientTop, gradientBottom, surfaceBacking: SIMD4<Float>
+    // Six aligned float4 values shared with the fragment shader.
+    let cell, dimensions, gradientTop, gradientBottom, surfaceBacking, hdrParams: SIMD4<Float>
 }
 
 final class ASCIIPresenter {
     private let device: MTLDevice
     private let library: MTLLibrary
-    private let pipeline: MTLRenderPipelineState
+    private var pipeline: MTLRenderPipelineState
     private(set) var atlas: MTLTexture?
     private var experimentalPipeline: MTLRenderPipelineState?
     private var experimentalAtlas: MTLTexture?
     private var glyphStyle = GlyphStyle.classic
-    private let pixelFormat: MTLPixelFormat
+    private var pixelFormat: MTLPixelFormat
 
     init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
         precondition(
-            MemoryLayout<CompositeUniforms>.stride == 80
+            MemoryLayout<CompositeUniforms>.stride == 96
                 && MemoryLayout<CompositeUniforms>.offset(of: \.dimensions) == 16
                 && MemoryLayout<CompositeUniforms>.offset(of: \.gradientTop) == 32
                 && MemoryLayout<CompositeUniforms>.offset(of: \.gradientBottom) == 48
-                && MemoryLayout<CompositeUniforms>.offset(of: \.surfaceBacking) == 64)
+                && MemoryLayout<CompositeUniforms>.offset(of: \.surfaceBacking) == 64
+                && MemoryLayout<CompositeUniforms>.offset(of: \.hdrParams) == 80)
         self.device = device
         self.pixelFormat = pixelFormat
         let lib = try ShaderLibrary.load("ASCII", device: device)
@@ -59,6 +70,28 @@ final class ASCIIPresenter {
         d.fragmentFunction = library.makeFunction(name: fragmentName)
         d.colorAttachments[0].pixelFormat = pixelFormat
         return try device.makeRenderPipelineState(descriptor: d)
+    }
+
+    /// Rebuilds the composite pipelines for a new surface pixel format (used to
+    /// switch the presentation surface between SDR and HDR/EDR at runtime).
+    @discardableResult
+    func selectSurfacePixelFormat(_ format: MTLPixelFormat) -> Bool {
+        guard format != pixelFormat else { return true }
+        do {
+            let next = try Self.makePipeline(
+                device: device, library: library, fragmentName: "ascii_fragment", pixelFormat: format)
+            let scalar =
+                glyphStyle != .classic
+                ? try Self.makePipeline(
+                    device: device, library: library, fragmentName: "scalar_fragment", pixelFormat: format) : nil
+            pipeline = next
+            experimentalPipeline = scalar
+            pixelFormat = format
+            return true
+        } catch {
+            NSLog("Asciine: HDR surface pipeline failed: \(error)")
+            return false
+        }
     }
 
     func resizeAtlas(cw: Int, ch: Int) {
@@ -175,13 +208,17 @@ final class ASCIIPresenter {
     ) -> Bool {
         guard let atlas else { return false }
         let activePipeline = experimentalPipeline ?? pipeline
+        let presentationFlags =
+            (style.linearLight ? 1 : 0) + (style.additiveUncoveredGlyphs ? 2 : 0)
+            + (style.hdrOutput ? 4 : 0)
         var uniforms = CompositeUniforms(
             cell: SIMD4(origin.x, origin.y, Float(cellSize.x), Float(cellSize.y)),
             dimensions: SIMD4(
                 Float(grid.cells.width), Float(grid.cells.height), Float(targetSize.width), Float(targetSize.height)),
             gradientTop: SIMD4(style.top, style.glowStrength),
-            gradientBottom: SIMD4(style.bottom, (style.linearLight ? 1 : 0) + (style.additiveUncoveredGlyphs ? 2 : 0)),
-            surfaceBacking: style.surfaceBacking)
+            gradientBottom: SIMD4(style.bottom, Float(presentationFlags)),
+            surfaceBacking: style.surfaceBacking,
+            hdrParams: SIMD4(style.hdrGain, style.hdrHeadroom, style.hdrRasterGain, 0))
         let compositePass: MTLRenderPassDescriptor
         if let timings, timings.atStageBoundary, let profiledPass = pass.copy() as? MTLRenderPassDescriptor {
             timings.attachRenderSamples(to: profiledPass, stage: .composite)
