@@ -40,7 +40,7 @@ extension ReefScene: PathTracingScene {
         let bubble = material(
             TraceMaterial(pigment: V3(repeating: 1), reflection: .dielectric(1), glyph: .fixed(ch("o"))))
         let particle = Self.traceParticle()
-        let sphere = SphereMesh.sphere
+        let sphere = UnitSphere.mesh
         let bubbleMesh = TraceMesh(
             vertices: sphere.vertices.map { TraceVertex(position: $0.position, normal: $0.normal) },
             indices: sphere.indices, faces: Array(repeating: TraceFace(), count: sphere.indices.count / 3))

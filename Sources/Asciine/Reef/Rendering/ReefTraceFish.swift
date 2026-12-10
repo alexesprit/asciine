@@ -120,12 +120,12 @@ struct ReefTraceFish {
         let pupil = material(TraceMaterial(pigment: Fish.pupilTint, glyph: .fixed(ch("@"))))
         func eye(_ center: V3, _ radius: V3, _ slot: UInt32) {
             let start = UInt32(recipes.count)
-            for point in SphereMesh.sphere.vertices {
+            for point in UnitSphere.mesh.vertices {
                 _ = vertex(
                     SIMD4(2, eyeS, 0, 0), position: center + point.position * radius,
                     normal: simd_normalize(point.normal / radius))
             }
-            let indices = SphereMesh.sphere.indices
+            let indices = UnitSphere.mesh.indices
             for i in stride(from: 0, to: indices.count, by: 3) {
                 geometry.triangle(start + indices[i], start + indices[i + 1], start + indices[i + 2], slot, tag: 0x102)
             }

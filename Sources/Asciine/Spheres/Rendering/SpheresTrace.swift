@@ -7,7 +7,7 @@ extension SpheresScene: PathTracingScene {
     private static func traceTag(_ index: Int) -> UInt32 { (UInt32(index + 1) << 8) | 2 }
 
     func makeTraceInput(device _: MTLDevice) -> TraceScene {
-        let meshes = [Self.groundMesh, .sphere].map { mesh in
+        let meshes = [Self.groundMesh, UnitSphere.mesh].map { mesh in
             TraceMesh(
                 vertices: mesh.vertices.map { TraceVertex(position: $0.position, normal: $0.normal) },
                 indices: mesh.indices, faces: Array(repeating: TraceFace(), count: mesh.indices.count / 3))

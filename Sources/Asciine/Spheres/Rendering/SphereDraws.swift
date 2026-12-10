@@ -9,7 +9,7 @@ struct SphereDraws {
         init?(device: MTLDevice) {
             guard
                 let sphere = IndexedBuffers(
-                    device: device, vertices: SphereMesh.sphere.vertices, indices: SphereMesh.sphere.indices),
+                    device: device, vertices: UnitSphere.mesh.vertices, indices: UnitSphere.mesh.indices),
                 let ground = IndexedBuffers(
                     device: device, vertices: SpheresScene.groundMesh.vertices, indices: SpheresScene.groundMesh.indices
                 )

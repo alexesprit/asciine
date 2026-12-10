@@ -4,7 +4,7 @@ import simd
 final class SpheresCPU: CPURasterAdapter {
     let scene: SpheresScene
     let output: CPUGrid
-    private var vertices = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: SphereMesh.sphere.vertices.count)
+    private var vertices = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: UnitSphere.mesh.vertices.count)
     private static let ramp = Array(".:-=+*#%@".utf8)
 
     init(scene: SpheresScene) {
@@ -14,7 +14,7 @@ final class SpheresCPU: CPURasterAdapter {
             range: SpheresScene.rasterRange)
     }
 
-    private func draw(_ mesh: SphereMesh, center: V3, radius: Float, color: V3, id: UInt16) {
+    private func draw(_ mesh: IndexedTriangleMesh, center: V3, radius: Float, color: V3, id: UInt16) {
         let raster = CameraRaster(
             buffer: output.buf, camera: scene.cam)
         for (i, vertex) in mesh.vertices.enumerated() {
@@ -37,7 +37,8 @@ final class SpheresCPU: CPURasterAdapter {
         buf.clear()
         draw(SpheresScene.groundMesh, center: .zero, radius: 1, color: SpheresScene.groundColor, id: 1)
         for (i, ball) in SphereBall.defaults.enumerated() {
-            draw(.sphere, center: scene.center(at: i), radius: ball.radius, color: ball.color, id: UInt16(i + 2))
+            draw(
+                UnitSphere.mesh, center: scene.center(at: i), radius: ball.radius, color: ball.color, id: UInt16(i + 2))
         }
         let resolveStart = measure ? CACurrentMediaTime() : 0
         let resolveCPU = profile != nil ? threadCPUTime() : 0

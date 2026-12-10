@@ -19,7 +19,7 @@ Create directories as components acquire those responsibilities. A small scene c
 
 Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
 
-The shared `Geometry/` directory holds the indexed unit sphere used by all Spheres adapters and by Aquarium's traced eyes and bubbles. Each scene supplies its own placement, material and other geometry. See the [unit sphere](../Sources/Asciine/Geometry/SphereMesh.swift).
+The shared `Geometry/` directory holds the indexed unit sphere used by all Spheres adapters and by Aquarium's traced eyes and bubbles. Each scene supplies its own placement, material and other geometry. See the [unit sphere](../Sources/Asciine/Geometry/UnitSphere.swift).
 
 SwiftPM discovers engine, tool, and test sources recursively across `Sources/`, `Tools/`, and `Tests/`. Make organizes native build, shader, quality, verification, benchmark, Blender, and distribution rules under `Tools/make/` and links the `.saver` bundle and `build/asciine-host`. Periphery indexes the SwiftPM tool and host builds. See the [testing guide](testing.md) for scene filters and fixture placement. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands, and the [Aquarium](scenes/aquarium.md) and [Ocean Drive](scenes/ocean-drive.md) guides for scene-specific behavior.
 

@@ -3,9 +3,9 @@ import Testing
 
 @testable import AsciineEngine
 
-struct SphereMeshTests {
+struct SpheresGeometryTests {
     @Test func sphereHasTwoFacesPerEdgeAndOutwardWinding() throws {
-        let mesh = SphereMesh.sphere
+        let mesh = UnitSphere.mesh
         try #require(mesh.indices.count.isMultiple(of: 3))
         try #require(mesh.indices.allSatisfy { mesh.vertices.indices.contains(Int($0)) })
         #expect(

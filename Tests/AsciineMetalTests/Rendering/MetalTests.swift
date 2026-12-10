@@ -43,9 +43,9 @@ struct MetalTests {
                 }
             }
         }
-        #expect(MemoryLayout<SphereMesh.Vertex>.stride == 32)
-        #expect(MemoryLayout<SphereMesh.Vertex>.alignment == 16)
-        #expect(MemoryLayout<SphereMesh.Vertex>.offset(of: \.normal) == 16)
+        #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.stride == 32)
+        #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.alignment == 16)
+        #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.offset(of: \.normal) == 16)
         #expect(MemoryLayout<VehiclePose>.stride == 64)
         #expect(MemoryLayout<VehiclePose>.alignment == 16)
         #expect(MemoryLayout<VehiclePose>.offset(of: \.rotation) == 16)
@@ -278,7 +278,7 @@ private final class IndexedSphereFixture: RasterGridFrame {
             V3(20, -2, 0), V3(24, -2, 0), V3(20, 2, 0),
             V3(-2, -2, 0), V3(2, -2, 0), V3(-2, 2, 0),
         ]
-        let vertices = positions.map { SphereMesh.Vertex(position: $0, normal: V3(0, 1, 0)) }
+        let vertices = positions.map { IndexedTriangleMesh.Vertex(position: $0, normal: V3(0, 1, 0)) }
         mesh = try #require(IndexedBuffers(device: device, vertices: vertices, indices: [0, 1, 2, 3, 4, 5]))
     }
 

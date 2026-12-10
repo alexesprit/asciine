@@ -23,7 +23,7 @@ The SwiftPM package targets macOS 14 and uses Swift 5 language mode. The native 
 | `make lint` / `make format` / `make typecheck` | SwiftLint + Ruff checks, `swift-format` + Ruff formatting, and Pyright static typechecking for Blender Python (no Blender installation required). |
 | `make ci` | Static analysis (Swift + Python), `test-all`, parity for all three scenes, visual references, and the capture and inspection CLI checks. |
 
-Use `swift test --filter 'OceanDrive.*Tests|TrafficTests|WeatherTests|PalmPoseTests|RainResolveTests'` for Ocean Drive, `swift test --filter 'SpheresWorldTests|SphereMeshTests|SpanningTests'` for Spheres, or `swift test --filter ReefWorldTests` for Reef. The Make aliases `check-traffic`, `check-weather`, `check-benchmark`, `check-selection`, and `check-temporal-tools` use the release configuration.
+Use `swift test --filter 'OceanDrive.*Tests|TrafficTests|WeatherTests|PalmPoseTests|RainResolveTests'` for Ocean Drive, `swift test --filter 'SpheresWorldTests|SpheresGeometryTests|SpanningTests'` for Spheres, or `swift test --filter ReefWorldTests` for Reef. The Make aliases `check-traffic`, `check-weather`, `check-benchmark`, `check-selection`, and `check-temporal-tools` use the release configuration.
 
 ## Test ownership
 

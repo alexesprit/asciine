@@ -8,7 +8,7 @@ The scene supplies its effective camera, composite style and backend adapters. T
 
 ## Follow a Spheres frame
 
-Start at `SpheresScene`. Its adapters use the same indexed unit sphere and ground plane. Each sphere's radius and center give its object-to-world transform, and the effective camera projects the world geometry onto the cell grid. See the [scene entry point](../Sources/Asciine/Spheres/SpheresScene.swift), [shared unit sphere](../Sources/Asciine/Geometry/SphereMesh.swift), [scene ground plane](../Sources/Asciine/Spheres/Geometry/SpheresGroundMesh.swift), and [camera](../Sources/Asciine/Rendering/Camera.swift).
+Start at `SpheresScene`. Its adapters use the same indexed unit sphere and ground plane. Each sphere's radius and center give its object-to-world transform, and the effective camera projects the world geometry onto the cell grid. See the [scene entry point](../Sources/Asciine/Spheres/SpheresScene.swift), [shared unit sphere](../Sources/Asciine/Geometry/UnitSphere.swift), [scene ground plane](../Sources/Asciine/Spheres/Geometry/SpheresGroundMesh.swift), and [camera](../Sources/Asciine/Rendering/Camera.swift).
 
 | Path | Execution order and intermediate data | Source |
 | --- | --- | --- |

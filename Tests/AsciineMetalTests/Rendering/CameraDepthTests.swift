@@ -79,9 +79,10 @@ extension MetalTests {
                 }
                 bytes = try #require(device.makeBuffer(bytes: data, length: data.count * 16))
             } else {
-                let data = points.map { SphereMesh.Vertex(position: $0, normal: V3(0, 1, 0)) }
+                let data = points.map { IndexedTriangleMesh.Vertex(position: $0, normal: V3(0, 1, 0)) }
                 bytes = try #require(
-                    device.makeBuffer(bytes: data, length: data.count * MemoryLayout<SphereMesh.Vertex>.stride))
+                    device.makeBuffer(bytes: data, length: data.count * MemoryLayout<IndexedTriangleMesh.Vertex>.stride)
+                )
                 var object = (SIMD4<Float>(0, 0, 0, 1), SIMD4<Float>(0.2, 0.3, 0.4, Float(index + 1)))
                 encoder.setVertexBytes(&object, length: MemoryLayout.size(ofValue: object), index: 2)
             }

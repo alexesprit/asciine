@@ -1,18 +1,11 @@
 import Foundation
 import simd
 
-/// Object-space positions and normals with three UInt32 indices per triangle.
-struct SphereMesh {
-    struct Vertex {
-        let position, normal: V3
-    }
-    let vertices: [Vertex]
-    let indices: [UInt32]
-
+enum UnitSphere {
     /// Unit sphere centered at the origin, with outward normals equal to the positions.
-    static let sphere: SphereMesh = {
+    static let mesh: IndexedTriangleMesh = {
         let slices = 24, stacks = 16
-        var vertices = [Vertex(position: V3(0, 1, 0), normal: V3(0, 1, 0))]
+        var vertices = [IndexedTriangleMesh.Vertex(position: V3(0, 1, 0), normal: V3(0, 1, 0))]
         var indices: [UInt32] = []
         func ring(_ latitude: Int, _ longitude: Int) -> UInt32 {
             UInt32(1 + (latitude - 1) * slices + longitude % slices)
@@ -22,11 +15,11 @@ struct SphereMesh {
             for longitude in 0..<slices {
                 let phi = Float(longitude) * TAU / Float(slices)
                 let p = V3(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi))
-                vertices.append(Vertex(position: p, normal: p))
+                vertices.append(IndexedTriangleMesh.Vertex(position: p, normal: p))
             }
         }
         let bottom = UInt32(vertices.count)
-        vertices.append(Vertex(position: V3(0, -1, 0), normal: V3(0, -1, 0)))
+        vertices.append(IndexedTriangleMesh.Vertex(position: V3(0, -1, 0), normal: V3(0, -1, 0)))
         for longitude in 0..<slices {
             let next = longitude + 1
             indices += [0, ring(1, next), ring(1, longitude)]
@@ -37,6 +30,6 @@ struct SphereMesh {
             }
             indices += [bottom, ring(stacks - 1, longitude), ring(stacks - 1, next)]
         }
-        return SphereMesh(vertices: vertices, indices: indices)
+        return IndexedTriangleMesh(vertices: vertices, indices: indices)
     }()
 }
