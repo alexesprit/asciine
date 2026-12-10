@@ -49,6 +49,16 @@ Keep the Aquarium release references in `Tests/visual/reference/` read-only. Onl
 
 When evaluating throughput changes, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
 
+## Native fly-camera input checks
+
+The packaged lifecycle check opens real AppKit windows, activates the development
+host and captures the pointer. Run it serially in a logged-in graphical session;
+concurrent pointer clicks, focus changes or modifier shortcuts can legitimately
+release capture. Synthetic keys are posted through the normal AppKit event queue.
+The responder probe identifies the test's own events by their integer Core Graphics timestamps:
+W/Escape must be consumed while unrelated Space/P/R keys must be forwarded. This
+keeps permitted desktop input from being misreported as a camera-key leak.
+
 ## Deterministic camera throughput
 
 The offscreen benchmark supports frozen authored views and standalone camera poses for all three scenes and CPU, Metal raster, and path tracing. Use the same tool extension when measuring historical engines. Keep historical engine and shader sources unchanged and record the extension and artifact hashes with the results.

@@ -844,10 +844,14 @@ print(
 
 private func checkDevelopmentFlyCamera() {
     final class KeyProbe: NSView {
-        var deliveredKeys: [String] = []
+        var deliveredKeys: [(key: String, timestamp: CGEventTimestamp)] = []
         override var acceptsFirstResponder: Bool { true }
-        override func keyDown(with event: NSEvent) { deliveredKeys.append("down:\(event.keyCode)") }
-        override func keyUp(with event: NSEvent) { deliveredKeys.append("up:\(event.keyCode)") }
+        override func keyDown(with event: NSEvent) { record(event, phase: "down") }
+        override func keyUp(with event: NSEvent) { record(event, phase: "up") }
+        private func record(_ event: NSEvent, phase: String) {
+            guard let timestamp = event.cgEvent?.timestamp else { fail("Missing keyboard event timestamp.") }
+            deliveredKeys.append(("\(phase):\(event.keyCode)", timestamp))
+        }
     }
     Settings.scene = .aquarium
     Settings.backend = .cpu
@@ -883,14 +887,17 @@ private func checkDevelopmentFlyCamera() {
         else { fail("Missing \(title) control.") }
         return button
     }
-    func key(_ code: UInt16, type: NSEvent.EventType) {
+    @discardableResult
+    func key(_ code: UInt16, type: NSEvent.EventType) -> CGEventTimestamp {
         guard
             let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
                 isARepeat: false, keyCode: code)
         else { fail("Could not create fly-camera key event.") }
+        guard let timestamp = event.cgEvent?.timestamp else { fail("Missing synthetic keyboard timestamp.") }
         NSApp.postEvent(event, atStart: false)
+        return timestamp
     }
     func capture() {
         window.makeKeyAndOrderFront(nil)
@@ -942,17 +949,30 @@ private func checkDevelopmentFlyCamera() {
         capture()
         window.makeFirstResponder(probe)
         probe.deliveredKeys.removeAll()
-        key(13, type: .keyDown)
+        // Non-camera keys are intentionally forwarded; desktop input can also arrive here.
+        let forwarded = [UInt16(49), 35, 15].flatMap {
+            [key($0, type: .keyDown), key($0, type: .keyUp)]
+        }
+        let movementDown = key(13, type: .keyDown)
         pump(0.12)
-        key(13, type: .keyUp)
+        let movementUp = key(13, type: .keyUp)
         pump(0.05)
         guard scene.cam.pos != authored.pos, scene.time == time else {
             fail("Fly camera did not move independently of paused playback in \(choice).")
         }
-        key(53, type: .keyDown)
+        let escape = key(53, type: .keyDown)
         pump(0.05)
-        guard probe.deliveredKeys.isEmpty else {
-            fail("Captured WASD/Escape leaked to the normal responder in \(choice): \(probe.deliveredKeys).")
+        // AppKit round-trips integer CG timestamps, not the original floating-point seconds.
+        let consumed = Set([movementDown, movementUp, escape])
+        let leaked = probe.deliveredKeys.filter { consumed.contains($0.timestamp) }
+        guard leaked.isEmpty else {
+            fail("Captured WASD/Escape leaked to the normal responder in \(choice): \(leaked).")
+        }
+        let delivered = Set(probe.deliveredKeys.map(\.timestamp))
+        guard delivered.isSuperset(of: forwarded) else {
+            fail(
+                "Unrelated Space/P/R keys did not reach the normal responder in \(choice): posted=\(forwarded), delivered=\(probe.deliveredKeys)."
+            )
         }
         guard !window.acceptsMouseMovedEvents else { fail("Escape did not release camera capture.") }
         let framing = scene.cam
