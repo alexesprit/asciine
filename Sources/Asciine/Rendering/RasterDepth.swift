@@ -1,3 +1,4 @@
+/// Accepted forward depths in scene units, including the near plane and excluding the far plane.
 struct RasterRange {
     var near: Float = Camera.nearDistance
     var far: Float = .infinity
@@ -14,6 +15,8 @@ enum RasterDepth {
 
     @inline(__always) func decode(_ depth: Float) -> Float { self == .reciprocal ? -1 / depth : depth }
 
+    /// Applies a signed offset in forward-depth units after clipping. Negative values
+    /// pull a detail toward the eye and may place it inside the near plane.
     @inline(__always) func biased(_ depth: Float, by bias: Float, in range: RasterRange) -> Float {
         if bias == 0 { return depth }
         let z = max(decode(depth), range.near)
@@ -30,6 +33,8 @@ struct RasterPlane {
 
     @inline(__always) func fraction(from a: Float, to b: Float) -> Float { (z - a) / (b - a) }
 
+    /// Clips an ordered polygon against one view-depth half-space, preserving vertex order.
+    /// The intersection callback receives the fraction along the edge from its first vertex.
     func clip<Vertex>(
         _ polygon: [Vertex], depth: (Vertex) -> Float, intersection: (Vertex, Vertex, Float) -> Vertex
     ) -> [Vertex] {

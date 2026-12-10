@@ -10,7 +10,9 @@ Before finishing, check the actual diff against the same boundaries. If it intro
 
 In the existing `review` workflow for rendering changes, trace a representative graphics concept from the normal entry point to its consumer. Check that established graphics terms lead to the implementation, related mathematical operations can be read together, and names describe what the code computes.
 
-At changed stage boundaries, verify execution order, producer and consumer, coordinate spaces, units, and packed representations. Trace Swift pipeline creation and resource bindings to the corresponding Metal entry point and mirrored layout. Check that algorithm code, orchestration, and resource lifetime stay with their existing owners. Report concrete navigation and readability problems through the existing review findings.
+At changed stage boundaries, verify execution order, producer and consumer, coordinate spaces, units, and packed representations. Trace Swift pipeline creation and resource bindings to the corresponding Metal entry point and mirrored layout. Check that algorithm code, orchestration, and resource lifetime stay with their existing owners.
+
+Check that files and symbols make related operations easy to find and keep cohesive algorithms readable in execution order. At the declaration that owns a non-obvious contract, look for concise source documentation of inputs, guarantees, assumptions, approximations, or side effects that affect callers or readers. Verify the documentation against the implementation. Report concrete issues with navigation, algorithm locality, or documentation through the existing review findings.
 
 # Documentation
 

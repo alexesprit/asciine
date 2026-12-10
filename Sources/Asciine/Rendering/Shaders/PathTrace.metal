@@ -33,6 +33,8 @@ struct Vertex {
     float3 normal;
 };
 
+/// Reconstructed surface. Distance is measured along the unit world-space ray.
+/// The slot addresses the instance table and areaLightIndex follows TraceFace’s one-based convention.
 struct Hit {
     uint tag, material, slot;
     float distance;
@@ -150,6 +152,8 @@ static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes
     return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.areaLightIndex, !back};
 }
 
+/// Offsets the world-space origin along the geometric normal toward the outgoing side
+/// to reduce self-intersections. Bias is in scene units.
 static ray secondaryRay(float3 point, float3 normal, float3 direction, float bias = 0.002f) {
     ray r;
     r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * bias;
@@ -207,6 +211,7 @@ static float4 resolveInput(float3 radiance, float3 pigment) {
     return float4(radiance / illumination, illumination);
 }
 
+/// Advances the RNG state once and returns a 24-bit sample in [0, 1).
 static float random(thread uint &state) {
     state = hash(state + 0x9e3779b9u);
     return float(state >> 8) * (1.0f / 16777216.0f);
@@ -214,6 +219,7 @@ static float random(thread uint &state) {
 
 #include "PathTraceBSDF.h"
 
+/// Re-aims from the offset origin and stops short of the target to exclude the emitter itself.
 static ray finiteShadowRay(float3 point, float3 normal, float3 direction, float3 target) {
     ray shadow = secondaryRay(point, normal, direction, min(0.002f, 0.5f * distance(point, target)));
     float3 segment = target - shadow.origin;

@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// Indexed unit sphere in object space, shared by Spheres and Reef.
+/// Object-space positions and normals with three UInt32 indices per triangle.
 struct SphereMesh {
     struct Vertex {
         let position, normal: V3
@@ -9,6 +9,7 @@ struct SphereMesh {
     let vertices: [Vertex]
     let indices: [UInt32]
 
+    /// Unit sphere centered at the origin, with outward normals equal to the positions.
     static let sphere: SphereMesh = {
         let slices = 24, stacks = 16
         var vertices = [Vertex(position: V3(0, 1, 0), normal: V3(0, 1, 0))]

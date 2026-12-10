@@ -1,4 +1,5 @@
-// Homogeneous medium below a plane. Segment lengths are world-space distances.
+/// Returns the length below boundaryY. Distance is the full world-space segment
+/// length, and the relative endpoint heights give the fraction below the plane.
 static float wetLength(float3 from, float3 to, float distance, float boundaryY) {
     float a = from.y - boundaryY, b = to.y - boundaryY;
     bool wetA = a < 0.0f, wetB = b < 0.0f;
@@ -16,6 +17,8 @@ static float3 distantTransmittance(float3 from, float3 direction, constant Mediu
     return waterTransmittance(from, from + direction * d, d, medium);
 }
 
+/// Approximates single scattering along the primary ray. Samples light visibility
+/// at each interval midpoint and integrates view transmittance across the interval.
 static float4 primaryInScatter(ray primary, float distance, constant Lighting &lighting,
                                constant Medium &medium, instance_acceleration_structure scene) {
     if (!any(lighting.directional > 0.0f)) return 0.0f;

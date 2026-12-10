@@ -1,6 +1,8 @@
 #pragma once
 
-// Parameters are near, far (0 for infinite perspective), surface maximum, and orthographic.
+/// Replaces gridPosition.z (forward depth) with clip-space z. After division by w,
+/// near maps to one and far to zero, before the surface viewport scales that range.
+/// The parameter layout is defined by MetalRasterDepth.shaderParameters.
 static inline float4 rasterClipPosition(float4 gridPosition, float4 params) {
     float z = gridPosition.z;
     gridPosition.z = params.w != 0.0f
@@ -9,6 +11,7 @@ static inline float4 rasterClipPosition(float4 gridPosition, float4 params) {
     return gridPosition;
 }
 
+/// Decodes a covered depth attachment value to forward depth in scene units.
 static inline float rasterLinearDepth(float depth, float4 params) {
     if (depth > as_type<float>(as_type<uint>(params.z) + 1u)) {
         return params.x * ((1.0f - depth) / (1.0f - params.z));
@@ -19,7 +22,8 @@ static inline float rasterLinearDepth(float depth, float4 params) {
     return params.y == 0.0f ? params.x / z : params.x * params.y / (params.x + z * (params.y - params.x));
 }
 
-// Detail bias can place visible geometry in the interval between the eye and the near plane.
+/// Encodes an already biased forward depth. The detail viewport can use the reserved
+/// upper interval for geometry between the eye and the near plane.
 static inline float rasterBiasedDepth(float z, float4 params) {
     if (z < params.x) return 1.0f - (1.0f - params.z) * (z / params.x);
     float w = params.w != 0.0f ? 1.0f : z;

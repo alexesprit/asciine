@@ -6,13 +6,16 @@ struct RaytraceSampling: Equatable {
     var samples: UInt32 = 1
     var bounces: UInt32 = 2
     var seed: UInt32 = 7
+    /// First sample index in the deterministic random sequence for the current frame.
     // periphery:ignore - Read by path_trace_v3.
     var firstSample: UInt32 = 0
+    /// Number of previous samples in the progressive radiance average.
     var history: UInt32 = 0
 }
 
 private struct TemporalMotion {
-    // Rigid: current world hit to prior world. Deforming: prior mesh vertex to prior world.
+    /// Maps a rigid current-world hit or a deforming prior-mesh point into prior world.
+    /// A zero in the last column’s w marks unavailable correspondence.
     var priorPoint: simd_float4x4
     // periphery:ignore - Read by path_temporal_v2.
     let priorNormal: simd_float3x3
@@ -111,6 +114,9 @@ private enum TemporalReset: UInt32 {
     case lighting = 3
 }
 
+/// Owns the acceleration and frame resources for one trace grid. Bounded radiance
+/// history follows validated surfaces across cells. Glyph history uses same-cell
+/// hysteresis during resolve, with a motion-dependent margin for supported deforming surfaces.
 final class PathTracer {
     private let input: TraceScene
     private let overlay: TraceOverlay?
@@ -332,6 +338,9 @@ final class PathTracer {
         }
     }
 
+    /// Encodes acceleration updates, tracing, optional temporal reuse, glyph resolve,
+    /// and glow in command order. The caller must complete the preceding frame
+    /// before reusing CPU-writable buffers. The caller submits the command buffer.
     func encode(
         camera: Camera, style: ASCIICompositeStyle, command: MTLCommandBuffer, timings counter: GPUStageTimings?,
         samples: UInt32?, preserveExplicitGlyphs: Bool = false
@@ -482,7 +491,6 @@ final class PathTracer {
             if temporalReset == .continuous, let prior {
                 let byID = Dictionary(uniqueKeysWithValues: prior.instances.map { ($0.id, $0) })
                 let deformingMesh = input.deformation?.mesh
-                // Renderer waits for the previous frame before reusing CPU-writable buffers.
                 let mapped = temporal.motion.contents().bindMemory(
                     to: TemporalMotion.self, capacity: acceleration.capacity)
                 for (index, instance) in instances.enumerated() {
@@ -609,6 +617,8 @@ final class PathTracer {
         }
     }
 
+    /// Invalidates radiance, reprojection pose, and glyph history for the next frame.
+    /// The bounded temporal path keeps advancing its random sequence across resets.
     func resetHistory() {
         if temporal == nil { sampleIndex = 0 }
         invalidateTransport = true

@@ -30,7 +30,7 @@ static inline float glyphIndex(uchar glyph, uint atlasFlag = 0) {
 }
 
 static inline void writeGlyph(Cell cell, uint2 p, texture2d<float, access::write> cells, uint atlasFlag = 0) {
-    // Same cell format as CPUGrid.pack. Alpha stores the atlas index.
+    // Same packed cell format as ASCIIGridTextures and CPUGrid.pack in Swift.
     cells.write(float4(packRGB(cell.color), glyphIndex(cell.glyph, atlasFlag)), p);
 }
 

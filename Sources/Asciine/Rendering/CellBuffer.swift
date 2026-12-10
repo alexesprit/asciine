@@ -53,6 +53,7 @@ final class CellBuffer {
 
     @inline(__always) func linearDepth(at index: Int) -> Float { depthEncoding.decode(depth[index]) }
 
+    /// Clears visibility and presentation. Surface attributes are valid only under surface coverage.
     func clear() {
         for i in 0..<count {
             depth[i] = farDepth
@@ -137,8 +138,9 @@ final class CellBuffer {
         }
     }
 
-    /// A filled triangle sampled at cell centres. Barycentric weights are
-    /// screen-affine for both encoded vertex depth and the submitted attributes.
+    /// Samples a filled triangle at cell centers using screen-affine barycentric weights.
+    /// Each vertex carries grid x/y and encoded z. Luminance and scene parameters are
+    /// interpolated as submitted, including any weights applied by the scene before rasterization.
     func tri(_ a: Vtx, _ b: Vtx, _ c: Vtx, mat m: UInt8, oid id: UInt16) {
         let x0 = a.s.x, y0 = a.s.y, x1 = b.s.x, y1 = b.s.y, x2 = c.s.x, y2 = c.s.y
         let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)

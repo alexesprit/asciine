@@ -1,6 +1,7 @@
 import Metal
 import simd
 
+/// Mesh-local vertex. The intersection shader interpolates and transforms the vertex normals.
 struct TraceVertex {
     let position, normal: V3
 }
@@ -8,10 +9,13 @@ struct TraceVertex {
 struct TraceFace {
     var tag: UInt32 = 0
     var material: UInt32 = 0
+    /// One-based index into the prepared area-light table. Zero means no matching emitter.
     // periphery:ignore - Read by path_trace to find the matching area-light PDF.
     var areaLightIndex: UInt32 = 0
 }
 
+/// Indexed triangles in mesh space. Each face record shares the primitive index
+/// of the corresponding triple in the index buffer.
 struct TraceMesh {
     let vertices: [TraceVertex]
     let indices: [UInt32]
@@ -54,7 +58,9 @@ struct TraceInstance: Equatable {
     let tag: UInt32
     let materialBase: UInt32
     let translation: V3
+    /// Mesh-to-world transforms for position vectors and normals, respectively.
     let linear, normal: simd_float3x3
+    /// Stable identity used with mesh and tag to establish frame-to-frame correspondence.
     var id: UInt64 = 0
     var emissionGains = SIMD2<Float>(repeating: 1)
 
@@ -68,7 +74,7 @@ struct TraceGloss: Equatable {
     var darkening: Float = 0
 }
 
-// World-space spotlight. Cone angles are stored as cosines for the Metal shader.
+/// World-space spotlight. Cone angles are stored as cosines for the Metal shader.
 struct TraceSpotLight: Equatable {
     let positionAndRange: SIMD4<Float>
     let directionAndOuterCos: SIMD4<Float>
@@ -133,8 +139,9 @@ struct TraceLighting: Equatable {
     }
 }
 
-/// Homogeneous medium below a horizontal plane. The cap gives directional
-/// and environment sources a finite optical distance independent of visibility.
+/// Homogeneous medium below a world-space y plane. Absorption and scattering
+/// coefficients are per scene unit. Distant lights use a finite optical segment,
+/// independent of the ray segment used to test visibility.
 struct TraceMedium {
     let absorption: V3
     let boundaryY: Float
@@ -209,6 +216,8 @@ enum TraceOutputTransform: String {
     var shaderValue: UInt32 { self == .legacy ? 0 : 1 }
 }
 
+/// Scene-owned geometry and material tables for path tracing. Closures supply the
+/// live instance transforms and lighting when the renderer encodes a frame.
 struct TraceScene {
     let meshes: [TraceMesh]
     let materials: [TraceMaterial]

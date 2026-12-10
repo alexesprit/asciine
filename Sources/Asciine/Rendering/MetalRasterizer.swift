@@ -23,7 +23,8 @@ protocol RasterGridFrame {
     var resolve: MTLComputePipelineState { get }
     var rasterDepth: MetalRasterDepth { get }
     func draw(on raster: MTLRenderCommandEncoder)
-    /// Bind the scene inputs. MetalRasterizer supplies the fixed grid texture slots.
+    /// Binds scene-specific resolve inputs. `MetalRasterizer` binds output cells
+    /// and glow seed at textures 0 and 1, then input attributes, tags, and depth at 2–4.
     func bindResolve(_ encoder: MTLComputeCommandEncoder)
     var hudCounter: HUDCounter<MTLBuffer>? { get }
 }
@@ -32,6 +33,9 @@ extension RasterGridFrame {
     var hudCounter: HUDCounter<MTLBuffer>? { nil }
 }
 
+/// Owns one grid’s attachments and reusable resolve, glow, and HUD storage.
+/// Tag zero means uncovered, where attributes are undefined. The depth attachment
+/// clears to zero and uses a greater-than test for reversed depth.
 final class MetalRasterizer {
     private let hud: MTLComputePipelineState
     private let staging: MTLBuffer

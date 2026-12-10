@@ -1,4 +1,5 @@
 // Surface scattering directions, lobe probabilities and solid-angle PDFs.
+/// Draws a cosine-weighted direction about a unit normal using two random samples.
 static float3 cosineDirection(float3 normal, thread uint &state) {
     float radius = sqrt(random(state));
     float theta = 6.28318530718f * random(state);
@@ -16,6 +17,7 @@ static float3 mirrorDirection(Hit hit, float3 incoming) {
 static float reflectionProbability(Material m, Hit hit, ray r, constant Lighting &lighting) {
     if (!m.variableGloss) return m.reflectivity;
     float grazing = 1.0f - saturate(dot(hit.normal, -r.direction));
+    // Schlick-style approximation with an authored normal-incidence reflectance.
     float fresnel = 0.035f + 0.965f * grazing * grazing * grazing * grazing * grazing;
     return lighting.glossCoverage * fresnel;
 }
@@ -86,8 +88,9 @@ static float dielectricReflectance(float from, float to, float cosine, float cos
     return 0.5f * (s * s + p * p);
 }
 
-// Fresnel is the exact unpolarized reflection probability for an ideal
-// interface. Transmission carries the radiance-mode squared index ratio.
+/// Samples the exact unpolarized Fresnel probability for an ideal interface.
+/// Total internal reflection consumes no random sample. The caller applies the
+/// radiance-mode squared index ratio when transmitted is true.
 static float3 dielectricDirection(float3 incoming, float3 normal, float from, float to,
                                   thread uint &state, thread bool &transmitted) {
     float eta = from / to;

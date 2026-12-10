@@ -2,7 +2,9 @@ import AppKit
 import CoreText
 import Metal
 
-/// RGBA8Unorm outputs from either backend. Cell alpha holds the glyph atlas index.
+/// RGBA8Unorm cell and glow textures in grid resolution. Cell alpha encodes the
+/// atlas index as a byte, with zero for no glyph and the high bit selecting the
+/// Classic atlas in scalar styles. Surface coverage travels separately.
 struct ASCIIGridTextures {
     let cells, glow: MTLTexture
 }
@@ -12,7 +14,8 @@ struct ASCIICompositeStyle {
     var compactGlow = false
     let glowStrength: Float
     var surfaceBacking: SIMD4<Float> = .zero
-    /// Blend linear cell and glow values, then encode sRGB for the unorm output.
+    /// Treat cell and glow RGB as linear, decode the authored backdrop and backing
+    /// from sRGB, then encode the composed result as sRGB for the unorm output.
     var linearLight = false
     /// For radiance-only background glyphs; requires an explicit surface coverage texture.
     var additiveUncoveredGlyphs = false
@@ -162,6 +165,9 @@ final class ASCIIPresenter {
         return tex
     }
 
+    /// Composites grid-sized inputs into a pixel-sized target. Origin, cell size,
+    /// and target size are in pixels. Optional integer coverage marks surfaces
+    /// with nonzero tags independently of glyph selection.
     func encode(
         _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?,
         origin: SIMD2<Float>, cellSize: SIMD2<Int>, targetSize: CGSize,

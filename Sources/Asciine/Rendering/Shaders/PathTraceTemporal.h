@@ -13,7 +13,7 @@ static_assert(sizeof(TemporalMotion) == 112, "Match the host motion stride");
 
 struct TemporalHistory {
     float4 radianceAndQ;  // W is the sum of squared normalized sample weights.
-    float4 surface;
+    float4 surface;  // XYZ: world-space normal. W: forward depth for reprojection.
     uint4 identity;
     packed_float3 direct;
     uint blocker;
@@ -23,12 +23,15 @@ struct TemporalHistory {
 };
 static_assert(sizeof(TemporalHistory) == 80, "Match the host temporal history stride");
 
+/// Reconstructs the world hit at a cell center from forward depth along the camera axis.
 static float3 surfacePoint(uint2 p, float depth, constant CameraRay &camera) {
     float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
     return camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz
         + displacement * (camera.firstCell.w != 0.0f ? 1.0f : depth);
 }
 
+/// Picks the nearest compatible history texel among the four around the reprojected
+/// center. Depth, normal and identity gates keep samples on the corresponding surface.
 static uint nearestHistory(const device TemporalHistory *history, float4 clip, float3 normal,
                            uint4 identity, uint primitive, uint2 size, constant CameraRay &camera,
                            thread TemporalHistory &prior) {

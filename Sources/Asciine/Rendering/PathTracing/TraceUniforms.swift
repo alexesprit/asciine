@@ -1,6 +1,6 @@
 import simd
 
-// Mirrors Material in PathTrace.metal. TraceAcceleration uploads the material table.
+/// Mirrors `Material` in `PathTrace.metal`. `TraceAcceleration` uploads the material table.
 struct TraceMaterialUniforms {
     // periphery:ignore - Read by the Metal path tracing kernels.
     let pigment: V3
@@ -18,6 +18,7 @@ struct TraceMaterialUniforms {
     let variableGloss: UInt8
     // periphery:ignore - Read by the Metal path tracing kernels.
     let highlightGlyph: UInt8
+    /// Diffuse transmission probability packed as UNorm16.
     // periphery:ignore - Read by the Metal path tracing kernels.
     let thinTransmission: UInt16
     // periphery:ignore - Read by the Metal path tracing kernels.
@@ -66,7 +67,7 @@ struct TraceMaterialUniforms {
     }
 }
 
-// Mirrors ResolvePresentation in PathTraceResolve.h, bound by PathTracer at buffer 9.
+/// Mirrors `ResolvePresentation` in `PathTraceResolve.h`, bound by `PathTracer` at resolve buffer 9.
 struct TraceResolveUniforms {
     // periphery:ignore - Read by the Metal resolve kernel.
     let linearLight: UInt32
@@ -74,7 +75,7 @@ struct TraceResolveUniforms {
     let outputTransform: UInt32
 }
 
-// Mirrors Lighting in PathTrace.metal. PathTracer binds it for trace and glyph resolve.
+/// Mirrors `Lighting` in `PathTrace.metal`. `PathTracer` binds it for trace and glyph resolve.
 struct TraceFrameUniforms {
     // periphery:ignore - Read by the Metal path tracing kernels.
     let direction: V3

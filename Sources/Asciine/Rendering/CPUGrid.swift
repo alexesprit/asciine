@@ -6,7 +6,7 @@ final class CPUGrid {
     let buf: CellBuffer
     private var cols: Int { buf.cols }
     private var rows: Int { buf.rows }
-    /// RGB and glyph index. Scalar styles use the high bit to select the Classic atlas.
+    /// Byte representation of `ASCIIGridTextures.cells` for texture upload.
     private(set) var cells: [UInt8]
     /// soft light around the characters, rgba per cell
     private(set) var glow: [UInt8]

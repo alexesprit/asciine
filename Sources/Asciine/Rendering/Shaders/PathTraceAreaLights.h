@@ -36,11 +36,14 @@ static float emitterCosine(AreaLight light, Material emitter, float3 toward) {
     return emitter.twoSided ? abs(cosine) : cosine;
 }
 
-// Triangle selection mass times the uniform-area PDF, converted to solid angle.
+/// Converts triangle selection mass times uniform-area density to inverse steradians.
+/// The inputs use world-space distance squared and a positive emitter cosine.
 static float areaLightSolidAnglePDF(AreaLight light, uint mass, float distanceSquared, float lightCos, uint bins) {
     return (float(mass) / float(bins)) * (distanceSquared / (light.area * lightCos));
 }
 
+/// Estimates next-event radiance from one emissive triangle. Eligible calls advance
+/// the RNG three times, including the light-selection draw when primaryPick overrides it.
 static float3 sampleAreaLight(Hit hit, ray r, instance_acceleration_structure scene, Meshes meshes,
                           constant Lighting &lighting, uint primaryPick, bool continues, thread uint &state,
                           thread uint &shadowCount, bool inClearVolume = false) {

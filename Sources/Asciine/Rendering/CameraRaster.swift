@@ -22,8 +22,8 @@ struct CameraRaster {
     private func intersection(_ a: Vtx, _ b: Vtx, fraction: Float, plane: Float, affine: Bool) -> Vtx {
         var position = lerp(a.s, b.s, fraction)
         position.z = plane
-        // Convert the view-space edge fraction to its projected fraction for affine
-        // triangle attributes. Detail endpoints follow the original edge.
+        // Normalizing the projected edge gives the second endpoint weight t * wB / wCut.
+        // This preserves the screen-affine attribute across clipping. Detail endpoints follow the 3D edge.
         let attributeFraction = affine && !camera.orthographic ? fraction * b.s.z / plane : fraction
         return Vtx(s: position, lum: lerp(a.lum, b.lum, attributeFraction), p: lerp(a.p, b.p, attributeFraction))
     }
@@ -34,6 +34,8 @@ struct CameraRaster {
         return vertex
     }
 
+    /// Clips vertices whose x/y are grid coordinates and whose z is forward depth.
+    /// Encodes depth after clipping. The submitted luminance and parameters remain screen-affine.
     func tri(_ a: Vtx, _ b: Vtx, _ c: Vtx, mat: UInt8, oid: UInt16) {
         let first = min(a.s.z, b.s.z, c.s.z), last = max(a.s.z, b.s.z, c.s.z)
         guard last >= range.near && first < range.far else { return }
@@ -62,6 +64,7 @@ struct CameraRaster {
         }
     }
 
+    /// Clips a detail segment in view space and returns grid x/y with unencoded forward z.
     func segment(_ a: Vtx, _ b: Vtx) -> (Vtx, Vtx)? {
         if range.contains(a.s.z) && range.contains(b.s.z) { return (a, b) }
         guard max(a.s.z, b.s.z) >= range.near && min(a.s.z, b.s.z) < range.far else { return nil }

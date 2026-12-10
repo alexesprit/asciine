@@ -12,7 +12,8 @@ struct CameraRay {
 };
 static_assert(sizeof(CameraRay) == 80, "Match the Swift CameraRay layout");
 
-// Perspective rays share an origin. Orthographic rays share a direction.
+/// Constructs a world-space ray through an integer cell index at its center.
+/// Perspective rays share the eye. Orthographic rays use the supplied unit forward vector.
 static inline void cameraCellRay(uint2 p, constant CameraRay &cam, thread float3 &origin, thread float3 &dir) {
     float3 displacement = cam.firstCell.xyz + float(p.x) * cam.stepX.xyz + float(p.y) * cam.stepY.xyz;
     bool ortho = cam.firstCell.w != 0.0f;
