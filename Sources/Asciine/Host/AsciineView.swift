@@ -413,15 +413,21 @@ public final class AsciineView: ScreenSaverView {
         private var resolve = 0.0
         private var glow = 0.0
         private var packing = 0.0
+        private var technique: RenderTechnique?
+        private var mixedTechniques = false
 
-        mutating func record(_ frame: FrameTiming) -> String? {
+        mutating func record(_ frame: FrameTiming) -> (values: String, technique: String)? {
             defer { previous = frame }
             guard let last = previous else {
                 start = frame.entry
                 return nil
             }
             callbacks += 1
-            if last.updatedLayer { updates += 1 }
+            if last.updatedLayer {
+                updates += 1
+                if let technique, technique != last.technique { mixedTechniques = true }
+                technique = last.technique
+            }
             let wall = last.exit - last.entry
             callback += wall
             maxCallback = max(maxCallback, wall)
@@ -447,9 +453,10 @@ public final class AsciineView: ScreenSaverView {
             let result =
                 ([values[0], String(callbacks), String(updates)] + values[1...6]
                 + [String(gpuCount)] + values[7...]).joined(separator: " ")
+            let techniqueLabel = mixedTechniques ? "mixed" : technique?.rawValue ?? "unavailable"
             self = EnergySample()
             start = frame.entry
-            return result
+            return (result, techniqueLabel)
         }
     }
 
@@ -462,7 +469,8 @@ public final class AsciineView: ScreenSaverView {
             "\(ProcessInfo.processInfo.processIdentifier) \(profileID) \(displayID ?? 0) \(Int(size.width)) \(Int(size.height)) \(renderer?.cols ?? 0) \(renderer?.rows ?? 0) \(cellScale == .denser ? 1 : 0) \(frameLimit.rawValue) \(showHUD ? 1 : 0) 0 \(showPerformance ? 1 : 0) 0 \(isThumbnail ? 1 : 0)"
         let reef =
             "\(benchmarkReef?.displayID ?? 0) \(benchmarkReef == nil ? 0 : 1) \(benchmarkReef?.seed ?? 0)"
-        let row = "\(stamp) \(fields) \(sample) \(reef) \(renderer?.backend.telemetryID ?? 0) \(cellScale.rawValue)"
+        let row =
+            "\(stamp) \(fields) \(sample.values) \(reef) \(renderer?.backend.telemetryID ?? 0) \(cellScale.rawValue) \(sample.technique)"
         Self.energyLog.notice("ASCIINE_ENERGY \(row, privacy: .public)")
     }
 

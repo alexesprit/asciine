@@ -85,6 +85,41 @@ def trial():
     }
 
 
+def trace_workload():
+    return {
+        "requestedBackend": "gpu",
+        "effectiveBackend": "gpu",
+        "requestedTechnique": "path-tracing",
+        "effectiveTechnique": "path-tracing",
+        "trace": {
+            "samples": 4,
+            "bounces": 2,
+            "seed": 7,
+            "temporal": "off",
+            "freshOnly": False,
+            "progressive": False,
+            "denoise": "adaptive",
+            "areaSampling": "power",
+            "multipleImportance": True,
+            "fireflyFilter": True,
+            "reflectionHistory": False,
+            "outputTransform": "authored",
+        },
+    }
+
+
+def aquarium_trace():
+    return {
+        "showsTransportBackdrop": True,
+        "absorption": None,
+        "exposureOverride": 1.5,
+        "scatteringOverride": None,
+        "keySideOverride": None,
+        "fill": 1,
+        "pigments": None,
+    }
+
+
 def write_runtime(directory):
     binary = directory / "asciine-render"
     binary.write_text("#!/bin/sh\nprintf '%s\\n' '" + json.dumps(PROTOCOL) + "'\n")
@@ -166,6 +201,80 @@ class BenchmarkTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"Inconsistent {key}"):
                     self.parse(result)
 
+    def test_coherent_gpu_and_latency_errors(self):
+        result = trial()
+        for sample in result["samples"]:
+            sample["gpuMS"] *= 1_000
+        result["timings"]["gpuMSPerFrame"] *= 1_000
+        with self.assertRaisesRegex(ValueError, "GPU command duration exceeds"):
+            self.parse(result)
+
+        result = trial()
+        for sample in result["samples"]:
+            sample["latencyMS"] *= 1_000
+        for key in ("medianLatencyMS", "p95LatencyMS", "maxLatencyMS"):
+            result["timings"][key] *= 1_000
+        with self.assertRaisesRegex(ValueError, "Summed serialized frame latency"):
+            self.parse(result)
+
+        # GPU work may overlap the end of preparation after command commit.
+        result = trial()
+        result["samples"][0]["gpuMS"] = 1.2
+        result["timings"]["gpuMSPerFrame"] = 0.75
+        self.parse(result)
+
+    def test_cpu_clock_bounds_and_bracketing(self):
+        result = trial()
+        timings = result["timings"]
+        timings["processCPUMSPerFrame"] = 8
+        self.parse(result)
+        timings["threadCPUMSPerFrame"] = 2.1
+        result["durationsMS"]["cpuClockBracketing"] = 0.21
+        self.parse(result)
+        result["durationsMS"]["cpuClockBracketing"] = 0
+        with self.assertRaisesRegex(ValueError, "Calling-thread CPU time exceeds elapsed wall time"):
+            self.parse(result)
+        timings["threadCPUMSPerFrame"] = 1
+        timings["processCPUMSPerFrame"] = 0.5
+        with self.assertRaisesRegex(ValueError, "Calling-thread CPU time exceeds process CPU time"):
+            self.parse(result)
+        result["durationsMS"]["cpuClockBracketing"] = -1
+        with self.assertRaisesRegex(ValueError, "Invalid CPU clock bracketing"):
+            self.parse(result)
+
+    def test_profile_stage_records(self):
+        plan = PLAN | {"profile": True}
+        result = trial() | {"plan": plan}
+        for stages in (
+            None,
+            [{}],
+            [{}, None],
+            [{}, {"trace": -1}],
+            [{}, {"trace": True}],
+            [{}, {"trace": float("nan")}],
+        ):
+            with self.subTest(stages=stages), self.assertRaisesRegex(ValueError, "Invalid stage records"):
+                parse_result(json.dumps(result | {"stageSamplesMS": stages}), PROTOCOL, plan, result["arguments"])
+        overlapping = [{"raster": 0.4, "composite": 0.4}, {}]
+        parse_result(json.dumps(result | {"stageSamplesMS": overlapping}), PROTOCOL, plan, result["arguments"])
+        with self.assertRaisesRegex(ValueError, "Unexpected stage records"):
+            self.parse(trial() | {"stageSamplesMS": overlapping})
+
+    def test_technique_configuration(self):
+        result = trial()
+        result["workload"].update(trace_workload())
+        with self.assertRaisesRegex(ValueError, "Missing aquarium trace"):
+            self.parse(result)
+        result["workload"]["aquarium"]["trace"] = aquarium_trace()
+        self.parse(result)
+        for trace in (None, {}, {"samples": 4}):
+            with self.subTest(trace=trace), self.assertRaisesRegex(ValueError, "Missing workload trace"):
+                self.parse(result | {"workload": result["workload"] | {"trace": trace}})
+        result = trial()
+        result["workload"]["camera"]["zOffset"] = 1
+        with self.assertRaisesRegex(ValueError, "unsupported camera Z offset"):
+            self.parse(result)
+
     def test_nearest_rank_p95_with_outlier(self):
         result = trial()
         plan = PLAN | {"measuredFrames": 20}
@@ -185,8 +294,10 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_scene_configuration_compatibility(self):
         aquarium = trial()
-        aquarium["workload"]["aquarium"]["trace"] = {"exposureOverride": 1.5}
+        aquarium["workload"].update(trace_workload())
+        aquarium["workload"]["aquarium"]["trace"] = aquarium_trace()
         ocean = trial()
+        ocean["workload"].update(trace_workload())
         ocean["workload"].update(
             scene="ocean-drive",
             aquarium=None,
@@ -197,7 +308,19 @@ class BenchmarkTests(unittest.TestCase):
                 "moonPhaseOverride": 0.5,
                 "moonHourAngleOverrideRadians": None,
                 "weatherOverride": {"cloudCoverage": 0.25},
-                "trace": {"wetnessOverride": 0.5, "roughness": 0.25, "wind": True},
+                "trace": {
+                    "emission": "transport",
+                    "roadGlyph": "highlight",
+                    "wetnessOverride": 0.5,
+                    "roughness": 0.25,
+                    "cpuPalms": False,
+                    "wind": True,
+                    "frozen": False,
+                    "visibleRain": True,
+                    "nightSkyFill": 0.36,
+                    "lampEmission": {"kind": "lambertian"},
+                    "lampDiagnostic": None,
+                },
             },
         )
         for result, group, key, value in (

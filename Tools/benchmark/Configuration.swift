@@ -6,15 +6,17 @@ func scenarioSettings(_ path: URL, cellScale: CellScale, fps: Int, reefs: [Bench
     -> [String: Any]
 {
     let bindings = reefs.map(\.values)
+    let technique = RenderTechnique.rasterization.rawValue
     var settings = try updateSettings(
         path,
         [
             // Older comparison artifacts still read the audio and swim height settings.
             "cellScale": cellScale.rawValue, "frameLimit": fps, "music": false, "hud": true,
             "showPerformance": false, "lowest": 0.0, "benchmarkReefs": bindings,
-            "scene": SceneChoice.aquarium.rawValue, "backend": backend,
+            "scene": SceneChoice.aquarium.rawValue, "backend": backend, "technique": technique,
         ], normalizeBackend: false)
     settings["backend"] = backend
+    settings["technique"] = technique
     settings["music"] = false
     settings["lowest"] = 0.0
     settings["benchmarkReefs"] = bindings

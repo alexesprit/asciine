@@ -62,7 +62,7 @@ build/asciine-render raytrace --benchmark-trial --mode cpu --scene aquarium \
   --benchmark-prewarm-ms 250 --benchmark-warmup 30 --benchmark-frames 120
 ```
 
-The renderer emits one JSON object after a successful trial and exits with an error for failed commands, invalid timestamps or unexpected fallback. Aquarium and Ocean Drive require a fixed or cycle clock. Ocean Drive requires its bundled assets. Trials use built-in rasterization or path-tracing scenes and an offscreen SDR target. Scheduled lighting and rain transitions and custom sequence steps are available through sequence capture. `--benchmark-profile` explicitly opts in to detailed timings. The renderer's `raytrace --benchmark-protocol` reports version identifiers without initializing Metal.
+The renderer emits one JSON object after a successful trial and exits with an error for failed commands, invalid timestamps or unexpected fallback. Aquarium and Ocean Drive require a fixed or cycle clock. Ocean Drive requires its bundled assets. Trials use built-in rasterization or path-tracing scenes and an offscreen SDR target. A nonzero `--camera-z-offset` requires path tracing. Scheduled lighting and rain transitions and custom sequence steps are available through sequence capture. `--benchmark-profile` explicitly opts in to detailed timings. The renderer's `raytrace --benchmark-protocol` reports version identifiers without initializing Metal.
 
 | Result field | Meaning |
 | --- | --- |
@@ -75,9 +75,13 @@ The renderer emits one JSON object after a successful trial and exits with an er
 | `timings.gpuMSPerFrame` | Mean Metal command-buffer GPU end minus start time, sampled after completion. Covers encoded GPU work including final ASCII composition and any encoded acceleration updates. Queue delay before execution and CPU preparation are outside this interval. |
 | `samples`, `timings.*LatencyMS` | Ordered per-frame wall latency through the synchronous Metal wait, preparation and GPU duration. Frame latency excludes subsequent collection and pool release. Median, nearest-rank p95 and maximum describe the frame sample. Independent processes provide trial repetitions. |
 | `completedFrames`, `durationsMS`, `allocations`, `environment` | Successful frame count, setup/prewarm/warmup/measurement timing, Metal allocated bytes and optional peak growth for camera trials, and device, OS and thermal observations. |
-| `stageSamplesMS` | Optional per-frame stage samples in milliseconds. Absent stages have no sample. |
+| `stageSamplesMS` | Null or absent when unprofiled. Profiled trials provide one object per measured frame with finite nonnegative milliseconds for available stages. Omit unavailable stages, including all keys for a frame with no samples. |
 
-The runner recomputes loop and completion rates from elapsed duration, and GPU time, preparation time and latency summaries from raw frame samples. It validates these aggregates after the trial process exits.
+The runner recomputes loop and completion rates from elapsed duration, and GPU time, preparation time and latency summaries from raw frame samples. It validates these aggregates after the trial process exits. GPU duration fits inside its frame latency within 1 µs of clock conversion allowance. GPU execution can begin before the end of preparation. Frame latencies are disjoint and must fit inside the measured loop, allowing floating-point roundoff.
+
+Calling-thread CPU time fits inside process CPU time and inside the measured wall interval plus `durationsMS.cpuClockBracketing`, with an additional 10 µs per trial for accounting precision. The bracket measures wall time between the enclosing CPU clock reads and the existing loop boundaries. Historical schema 2 results without the bracket use a 1 ms trial-level allowance. Concurrent process threads can accumulate more CPU time than elapsed wall time. Stage intervals can overlap and are interpreted individually.
+
+`--benchmark-observe` is a diagnostic for verifying a trial's last rendered scene time and native Metal clock values. Use ordinary trials for performance comparisons.
 
 The legacy `--benchmark` diagnostic suite and `--benchmark-layer` window workload still use their existing protocols. The [native host](testing.md#visual-and-throughput-verification) reports layer updates. Actual presentation requires display instrumentation. The [energy workflow](energy-benchmark.md) measures system rail power and energy separately.
 

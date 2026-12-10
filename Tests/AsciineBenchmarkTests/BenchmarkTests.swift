@@ -25,6 +25,16 @@ struct BenchmarkTests {
         """
     }
 
+    private func telemetry(end: Int, backend: Int, technique: String? = nil) -> String {
+        let fields = [
+            "\(end) 1 1 1 960 600 192 60 1 30 1 0 0 0 0",
+            "1 30 30 1 1 1 1 1 1 30 1 1 1 1",
+            "1 1 7 \(backend) 0.5",
+        ]
+        let message = (fields + (technique.map { [$0] } ?? [])).joined(separator: " ")
+        return #"{"eventMessage":"ASCIINE_ENERGY \#(message)"}"#
+    }
+
     @Test func plansTrialsAndValidatesOptions() throws {
         func labels(_ order: String, repetitions: String = "2") throws -> [String] {
             try BenchmarkPlan([
@@ -110,6 +120,7 @@ struct BenchmarkTests {
         let settings = output.appendingPathComponent("settings.plist")
         let legacySettings: [String: Any] = [
             "music": true, "volume": 0.2, "preset": "twilight", "hud": false, "lowest": 0.7, "denser": true,
+            "technique": "path-tracing",
         ]
         try PropertyListSerialization.data(fromPropertyList: legacySettings, format: .xml, options: 0).write(
             to: settings)
@@ -123,6 +134,7 @@ struct BenchmarkTests {
         let stored = try readSettings(settings)
         #expect(stored["music"] as? Bool == true && stored["preset"] as? String == "twilight")
         #expect(stored["lowest"] as? Double == 0.7)
+        #expect(stored["technique"] as? String == "path-tracing")
         let binding = BenchmarkReef(
             displayID: 1, displayUUID: "display", displayName: "Test", width: 960, height: 600, seed: 2_770_075_649)
         let quarter = try updateSettings(settings, ["cellScale": 0.25])
@@ -134,6 +146,55 @@ struct BenchmarkTests {
         #expect(scenario["lowest"] as? Double == 0 && scenario["scene"] as? String == "aquarium")
         #expect(bindings?.first.flatMap(BenchmarkReef.init)?.seed == binding.seed)
         #expect(scenario["cellScale"] as? Double == 1 && scenario["denser"] as? Bool == false)
+        #expect(scenario["technique"] as? String == "rasterization")
+        #expect(try readSettings(settings)["technique"] as? String == "rasterization")
+    }
+
+    @Test func energyRequiresEffectiveRasterizationTelemetry() throws {
+        let binding = BenchmarkReef(
+            displayID: 1, displayUUID: "display", displayName: "Test", width: 960, height: 600, seed: 7)
+        let expected: [String: Any] = [
+            "backend": "gpu", "frameLimit": 30, "hud": true, "cellScale": 0.5,
+            "lowest": 0, "music": false, "showPerformance": false, "benchmarkReefs": [binding.values],
+            "technique": "rasterization",
+        ]
+        let raster = try parseFrames(telemetry(end: 20, backend: 1, technique: "rasterization"))
+        #expect(try verifyFrames(raster, expected: expected, count: 1, benchmark: true).count == 1)
+        for technique in ["path-tracing", "mixed", "unavailable", nil] {
+            let rows = try parseFrames(telemetry(end: 20, backend: 1, technique: technique))
+            #expect(throws: BenchmarkError.self) {
+                try verifyFrames(rows, expected: expected, count: 1, benchmark: true)
+            }
+        }
+        #expect(throws: BenchmarkError.self) {
+            try parseFrames(telemetry(end: 20, backend: 1, technique: "unknown"))
+        }
+    }
+
+    @Test func fpsTelemetryDetectsEarlyMismatchEvenWithCleanTail() throws {
+        let binding = BenchmarkReef(
+            displayID: 1, displayUUID: "display", displayName: "Test", width: 960, height: 600, seed: 7)
+        let expected: [String: Any] = [
+            "backend": "gpu", "frameLimit": 30, "hud": true, "cellScale": 0.5,
+            "lowest": 0, "music": false, "showPerformance": false, "benchmarkReefs": [binding.values],
+        ]
+        let clean = try parseFrames((101...161).map { telemetry(end: $0, backend: 1) }.joined(separator: "\n"))
+        let before = try parseFrames(telemetry(end: 100, backend: 0))
+        let wrong = try parseFrames(telemetry(end: 101, backend: 0))
+        #expect(try verifyFPSTelemetry(before + clean, start: 100, end: 160.5, expected: expected)["end"] == 101)
+        #expect(throws: BenchmarkError.self) {
+            try verifyFPSTelemetry(wrong + clean.dropFirst(), start: 100, end: 160.5, expected: expected)
+        }
+        #expect(throws: BenchmarkError.self) {
+            try verifyFPSTelemetry(clean.suffix(30).map { $0 }, start: 100, end: 160.5, expected: expected)
+        }
+        #expect(throws: BenchmarkError.self) {
+            try verifyFPSTelemetry(clean.filter { $0["end"] != 120 }, start: 100, end: 160.5, expected: expected)
+        }
+        #expect(throws: BenchmarkError.self) {
+            try verifyFPSTelemetry(Array(clean.dropLast()), start: 100, end: 160.5, expected: expected)
+        }
+        #expect(try verifyFPSTelemetry(clean, start: 100.01, end: 101.01, expected: expected)["end"] == 101)
     }
 
     @Test func comparesLegacyAndCurrentRunsWithRecordedCellScales() throws {
@@ -156,6 +217,7 @@ struct BenchmarkTests {
                 var configuration: [String: Any] = ["backend": backend]
                 configuration["cellScale"] = backend == "gpu" ? scale.rawValue : nil
                 configuration["denser"] = backend == "cpu" ? scale.legacyDenser : nil
+                configuration["technique"] = backend == "gpu" ? "rasterization" : nil
                 try saveJSON(configuration, to: directory.appendingPathComponent("configuration.json"))
             }
         }

@@ -121,7 +121,10 @@ private func activate(start: Double, expected: [String: Any], displays: [Display
     let cellScale = CellScale(saved: expected["cellScale"], legacyDenser: expected["denser"])
     let hint =
         cellScale.legacyDenser == nil ? " The selected saver must support --cell-scale \(cellScale.rawValue)." : ""
-    try waitUntil("Did not see all full-size rendering views with the requested settings and backend." + hint) {
+    let message =
+        "Did not see all full-size rendering views with the requested settings and backend. "
+        + "Live energy trials require an instrumented saver that reports effective rasterization." + hint
+    try waitUntil(message) {
         (try? activeViews(since: start, expected: expected, displays: displays)) != nil
     }
 }

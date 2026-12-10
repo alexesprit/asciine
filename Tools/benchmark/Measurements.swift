@@ -12,6 +12,7 @@ private let allFrameFields = frameFields + reefFrameFields + ["backend"]
 struct Frame {
     let values: [String: Double]
     let hasBackend: Bool
+    var technique: String?
 
     subscript(_ key: String) -> Double { values[key]! }
     var identity: String { "\(self["pid"]):\(self["view"])" }
@@ -20,6 +21,9 @@ struct Frame {
     func matches(_ expected: [String: Any], benchmark: Bool) -> Bool {
         let scale = CellScale(saved: expected["cellScale"], legacyDenser: expected["denser"])
         guard self["cellScale"] == scale.rawValue else { return false }
+        if let intendedTechnique = expected["technique"] as? String, technique != intendedTechnique {
+            return false
+        }
         var fields = ["fps": "frameLimit", "hud": "hud"]
         if benchmark {
             guard hasBackend else { return false }
@@ -49,7 +53,15 @@ func parseFrames(_ raw: String) throws -> [Frame] {
         guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
             let message = event["eventMessage"] as? String, message.hasPrefix("ASCIINE_ENERGY ")
         else { return nil }
-        let tokens = message.split(whereSeparator: \.isWhitespace).dropFirst()
+        var tokens = message.split(whereSeparator: \.isWhitespace).dropFirst()
+        var technique: String?
+        if tokens.count == allFrameFields.count + 2, let label = tokens.popLast() {
+            let value = String(label)
+            guard RenderTechnique(rawValue: value) != nil || value == "mixed" || value == "unavailable" else {
+                throw BenchmarkError("Invalid effective technique in ASCIINE_ENERGY telemetry.")
+            }
+            technique = value
+        }
         var values = tokens.compactMap { Double($0) }
         let hasCellScale = tokens.count == allFrameFields.count + 1
         guard values.count == tokens.count, values.allSatisfy(\.isFinite),
@@ -72,7 +84,7 @@ func parseFrames(_ raw: String) throws -> [Frame] {
             }
             fields["cellScale"] = denser == 1 ? CellScale.denser.rawValue : CellScale.normal.rawValue
         }
-        return Frame(values: fields, hasBackend: tokens.count >= allFrameFields.count)
+        return Frame(values: fields, hasBackend: tokens.count >= allFrameFields.count, technique: technique)
     }
 }
 
@@ -180,6 +192,7 @@ func summarizeFrames(
             "peak_interval_ms": view.map { $0["max_interval_ms"] }.max()!,
             "peak_callback_ms": view.map { $0["max_callback_ms"] }.max()!,
         ]
+        summary["technique"] = first.technique
         summary["gpu_ms"] = gpuSamples > 0 ? total("gpu_ms") / gpuSamples as Any : NSNull()
         for metric in ["callback_ms", "cpu_ms", "wait_ms", "geometry_ms", "resolve_ms", "glow_ms", "packing_ms"] {
             summary[metric] = total(metric) / callbacks

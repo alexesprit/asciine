@@ -44,6 +44,7 @@ func compareRuns(cpu: String, gpu: String) throws {
         "| --- | --- | ---: | ---: | ---: |",
     ]
     var includesLegacyHybrid = false
+    var hasUnverifiedTechnique = false
     var workloadMismatches: [String] = []
     for (name, cellScale, _) in scenarios {
         let a = try load(cpu, name, "summary"), b = try load(gpu, name, "summary")
@@ -65,6 +66,15 @@ func compareRuns(cpu: String, gpu: String) throws {
         configB.removeValue(forKey: "denser")
         let backendA = configA.removeValue(forKey: "backend") as? String ?? "cpu"
         let backendB = configB.removeValue(forKey: "backend") as? String ?? ""
+        for technique in [configA.removeValue(forKey: "technique"), configB.removeValue(forKey: "technique")] {
+            if let technique {
+                guard technique as? String == RenderTechnique.rasterization.rawValue else {
+                    throw BenchmarkError("Expected a rasterization energy result for \(name).")
+                }
+            } else {
+                hasUnverifiedTechnique = true
+            }
+        }
         includesLegacyHybrid = includesLegacyHybrid || backendB == "hybrid"
         // Music is muted during all measured rendering scenarios.
         configA.removeValue(forKey: "volume")
@@ -89,6 +99,15 @@ func compareRuns(cpu: String, gpu: String) throws {
             else {
                 throw BenchmarkError("Display, grid or scene mismatch for \(name).")
             }
+            for view in [viewA, viewB] {
+                if let technique = view["technique"] {
+                    guard technique as? String == RenderTechnique.rasterization.rawValue else {
+                        throw BenchmarkError("Expected effective rasterization telemetry for \(name) on \(display).")
+                    }
+                } else {
+                    hasUnverifiedTechnique = true
+                }
+            }
             if throughputMismatch(rateA, rateB) { workloadMismatches.append("\(name) on \(display)") }
             fpsA += rateA
             fpsB += rateB
@@ -103,6 +122,11 @@ func compareRuns(cpu: String, gpu: String) throws {
     var heading = ["# CPU → GPU", "", "Each cell includes the GPU minus CPU delta.", ""]
     if includesLegacyHybrid {
         heading += ["This comparison includes results from the earlier Hybrid implementation.", ""]
+    }
+    if hasUnverifiedTechnique {
+        heading += [
+            "Some historical runs lack effective technique evidence. Their rendering technique is unverified.", "",
+        ]
     }
     if !workloadMismatches.isEmpty {
         heading += [
