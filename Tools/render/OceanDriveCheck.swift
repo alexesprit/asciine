@@ -147,6 +147,15 @@ private func compareStreet(
     }
     guard scene.traffic.cars == poses else { throw snapshotError("Drawing advanced traffic.") }
     let layers = try readOffscreen([grid.cells, raster.tags, raster.depth, grid.glow, raster.attributes], queue: queue)
+    // Validate both backends before owner matching, rain gates, or allowed mismatch counts.
+    for i in 0..<buf.count {
+        let raw = layers[2].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 4, as: Float.self) }
+        let light = layers[4].withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 16 + 12, as: Float.self) }
+        try validateRasterSample(
+            material: buf.mat[i], rawDepth: buf.depth[i], depth: buf.linearDepth(at: i), lighting: buf.lum[i])
+        try validateRasterSample(
+            material: layers[1][i * 4], rawDepth: raw, depth: raster.mapping.linearDepth(raw), lighting: light)
+    }
     try checkStreetGlow(
         output.glow, materials: buf.mat, cols: scene.cols, rows: scene.rows, night: scene.environment == .midnight)
     let gpuMaterials = buf.mat.indices.map { layers[1][$0 * 4] }
@@ -188,7 +197,7 @@ private func compareStreet(
             let gpuDepth = layers[2].withUnsafeBytes {
                 raster.mapping.linearDepth($0.loadUnaligned(fromByteOffset: offset, as: Float.self))
             }
-            depthDelta = abs(gpuDepth - buf.linearDepth(at: i))
+            depthDelta = try parityDelta(gpuDepth, buf.linearDepth(at: i))
             if depthDelta > 0.015 {
                 depth += 1
             } else if buf.mat[i] == OceanDriveGeometry.Finish.frond.rawValue
@@ -198,7 +207,7 @@ private func compareStreet(
                     $0.loadUnaligned(fromByteOffset: i * 16 + 12, as: Float.self)
                 }
                 palmCells += 1
-                if abs(gpuLight - buf.lum[i]) > 0.0001 { palmLightingDifferences += 1 }
+                if try parityDelta(gpuLight, buf.lum[i]) > 0.0001 { palmLightingDifferences += 1 }
             }
         }
         // Rain composites with the depth-winning surface, and one owner can contain overlapping surfaces.

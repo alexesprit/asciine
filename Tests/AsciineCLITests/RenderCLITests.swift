@@ -245,6 +245,59 @@ struct SnapshotInspectCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-ocean-drive to enable render CLI tests"))
 struct OceanCaptureCLITests {
+    @Test func canonicalSnapshotTrafficAndHistoricalCompatibility() throws {
+        let files = FileManager.default
+        let root = RenderCLIHelper.repoRoot.appendingPathComponent("build/traffic-fixture-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        // Keep captures and comparison evidence under build for inspection.
+        let on = root.appendingPathComponent("on"), off = root.appendingPathComponent("off")
+        for (directory, environment) in [(on, "0"), (off, "1")] {
+            let result = try RenderCLIHelper.run(
+                ["snapshot", "capture", directory.path, "fixture", "--scene", "ocean-drive"],
+                environmentOverrides: ["ASCIINE_OCEAN_NO_TRAFFIC": environment])
+            try #require(result.status == 0, "\(result.stderr)")
+        }
+        func manifest(_ directory: URL) throws -> [String: Any] {
+            try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: directory.appendingPathComponent("manifest.json")))
+                    as? [String: Any])
+        }
+        var saved = try manifest(off)
+        var frames = try #require(saved["frames"] as? [[String: Any]])
+        #expect(frames.count == 6)
+        for frame in frames {
+            let input = try #require(frame["input"] as? [String: Any])
+            #expect(input["trafficEnabled"] as? Bool == true)
+        }
+        let compare = ["snapshot", "compare", on.path, off.path]
+        let identical = try RenderCLIHelper.run(compare + [root.appendingPathComponent("identical").path])
+        #expect(identical.status == 0, "\(identical.stderr)")
+        for (key, value) in [("different", false as Bool?), ("historical", nil)] {
+            for i in frames.indices {
+                var input = try #require(frames[i]["input"] as? [String: Any])
+                input["trafficEnabled"] = value
+                frames[i]["input"] = input
+            }
+            saved["frames"] = frames
+            try JSONSerialization.data(withJSONObject: saved).write(to: off.appendingPathComponent("manifest.json"))
+            let result = try RenderCLIHelper.run(compare + [root.appendingPathComponent(key).path])
+            #expect(result.status == 2)
+            #expect(
+                result.stderr.contains(
+                    key == "historical" ? "traffic configuration is unknown" : "fixture inputs differ"))
+        }
+        let inspection = try RenderCLIHelper.run([
+            "snapshot", "inspect", off.path, "--backend", "gpu", "--tick", "90", "--owner", "30",
+            "--out", root.appendingPathComponent("inspection").path,
+        ])
+        #expect(inspection.status == 0, "\(inspection.stderr)")
+        // Even two historical captures must not silently infer a matching unknown configuration.
+        try Data(contentsOf: off.appendingPathComponent("manifest.json")).write(
+            to: on.appendingPathComponent("manifest.json"))
+        let unknown = try RenderCLIHelper.run(compare + [root.appendingPathComponent("both-historical").path])
+        #expect(unknown.status == 2 && unknown.stderr.contains("traffic configuration is unknown"))
+    }
+
     @Test func snapshotCaptureRecordsBuildReceiptsAndRejectsStaleReceipts() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-snapshot-provenance-\(UUID().uuidString)")

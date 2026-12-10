@@ -37,21 +37,15 @@ func checkSpanning(device: MTLDevice) throws {
         command.waitUntilCompleted()
         guard command.status == .completed, let tags = renderer.rasterTextures?.tags else { throw GridSetupError() }
         let bytes = try readOffscreen([tags], queue: queue)[0]
-        let mismatches = cpu.indices.filter { cpu[$0] != UInt16(bytes[4 * $0 + 1]) }
+        let mismatches = cpu.indices.filter { cpu[$0] != rasterOwner(bytes, cell: $0) }
         // Metal's top-left rule and the CPU's edge epsilon can disagree at a silhouette.
         let cols = renderer.cols
         for i in mismatches {
-            let gpu = UInt16(bytes[4 * i + 1])
-            let touchesEdge = (-1...1).contains { dy in
-                (-1...1).contains { dx in
-                    let x = i % cols + dx, y = i / cols + dy
-                    guard (0..<cols).contains(x), (0..<renderer.rows).contains(y) else { return false }
-                    return cpu[y * cols + x] == gpu || UInt16(bytes[4 * (y * cols + x) + 1]) == cpu[i]
-                }
-            }
+            let touchesEdge = spanningOwnerTouchesEdge(
+                cpu, tags: bytes, cell: i, cols: cols, rows: renderer.rows)
             try requireSpan(touchesEdge, "\(display.id) interior ownership mismatch at cell \(i)")
         }
-        return cpu.indices.map { SIMD2(cpu[$0], UInt16(bytes[4 * $0 + 1])) }
+        return cpu.indices.map { SIMD2(cpu[$0], rasterOwner(bytes, cell: $0)) }
     }
     let continuous = try owners(region("continuous", 0, 640))
     let edgeDifferences = continuous.filter { $0.x != $0.y }.count

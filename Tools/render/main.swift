@@ -83,8 +83,7 @@ if CommandLine.arguments.dropFirst().first == "snapshot" {
     do {
         exit(
             try runSnapshots(
-                Array(CommandLine.arguments.dropFirst(2)),
-                options: SceneOptions(environment: ProcessInfo.processInfo.environment)))
+                Array(CommandLine.arguments.dropFirst(2))))
     } catch {
         FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
         exit(2)

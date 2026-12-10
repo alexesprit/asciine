@@ -45,6 +45,7 @@ struct SnapshotFrame: Codable {
         let scale, lowest: Float  // Format 1 records the historical minimum swim height.
         let denser: Bool
         let timeOfDay: String?
+        let trafficEnabled: Bool?
 
         var name: String { "\(backend)-\(preset)-\(tick)" }
     }
@@ -108,7 +109,7 @@ func readSnapshotStages(_ directory: URL, _ name: String, expected: Int) throws 
     return raw as Data
 }
 
-func runSnapshots(_ args: [String], options: SceneOptions) throws -> Int32 {
+func runSnapshots(_ args: [String]) throws -> Int32 {
     if args.first == "inspect" {
         try inspectSnapshot(Array(args.dropFirst()))
         return 0
@@ -137,8 +138,7 @@ func runSnapshots(_ args: [String], options: SceneOptions) throws -> Int32 {
         guard clock == nil || choice.supportsTimeOfDay else {
             throw snapshotError("--time-of-day requires an Aquarium or Ocean Drive snapshot.")
         }
-        var options = options
-        options.clock = clock ?? .fixed(choice == .aquarium ? 43_200 : 0)
+        let options = SceneOptions(clock: clock ?? .fixed(choice == .aquarium ? 43_200 : 0))
         let directory = try newSnapshotDirectory(args[1])
         try captureSnapshots(in: directory, revision: args[2], choice: choice, options: options)
         return 0
@@ -209,7 +209,8 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
                 seed: seed, tick: tick, ticksPerSecond: ticksPerSecond,
                 width: width, height: height, cols: cols, rows: rows,
                 cellWidth: renderer.cellW, cellHeight: renderer.cellH,
-                scale: scale, lowest: 0, denser: false, timeOfDay: timeOfDay)
+                scale: scale, lowest: 0, denser: false, timeOfDay: timeOfDay,
+                trafficEnabled: choice == .oceanDrive ? options.trafficEnabled : nil)
             let camera = scene.cam, time = scene.time
             let command = try drawOffscreen(renderer, scene, into: target)
             command.waitUntilCompleted()

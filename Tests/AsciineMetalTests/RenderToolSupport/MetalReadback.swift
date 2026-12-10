@@ -33,26 +33,35 @@ package func drawOffscreen(
     return command
 }
 
-// Validation only: keep all render textures private and read them through a blit.
+/// Reads mip 0, slice 0 of 2D validation textures through a completed blit.
+/// Returns tightly packed row-major native bytes, preserving channel order and float bits.
+/// Blit rows are padded to 256 bytes; that padding is omitted from the result.
+/// Supports RGBA32Float, RGBA16Float, RGBA8Unorm, BGRA8Unorm, R32Uint,
+/// Depth32Float, R8Uint and R8Unorm. Other formats throw before encoding.
+/// Submission failures propagate after command completion; no color conversion occurs.
 package func readOffscreen(_ textures: [MTLTexture], queue: MTLCommandQueue) throws -> [[UInt8]] {
-    guard let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder()
-    else { throw offscreenFailure("Could not initialize readback.") }
     let copies = try textures.map { texture in
         let bytesPerPixel: Int
         switch texture.pixelFormat {
         case .rgba32Float: bytesPerPixel = 16
         case .rgba16Float: bytesPerPixel = 8
-        default: bytesPerPixel = 4
+        case .rgba8Unorm, .bgra8Unorm, .r32Uint, .depth32Float: bytesPerPixel = 4
+        case .r8Uint, .r8Unorm: bytesPerPixel = 1
+        default: throw offscreenFailure("Unsupported readback pixel format: \(texture.pixelFormat.rawValue).")
         }
         let row = texture.width * bytesPerPixel
         let stride = (row + 255) & ~255
         guard let buffer = queue.device.makeBuffer(length: stride * texture.height, options: .storageModeShared)
         else { throw offscreenFailure("Could not allocate readback buffer.") }
+        return (texture, buffer, row, stride)
+    }
+    guard let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder()
+    else { throw offscreenFailure("Could not initialize readback.") }
+    for (texture, buffer, _, stride) in copies {
         blit.copy(
             from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
             sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
             to: buffer, destinationOffset: 0, destinationBytesPerRow: stride, destinationBytesPerImage: 0)
-        return (texture, buffer, row, stride)
     }
     blit.endEncoding()
     command.commit()
