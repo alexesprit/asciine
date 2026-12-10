@@ -47,6 +47,7 @@ private struct SnapshotReport: Encodable {
     let passed: Bool
     let referenceRevision, candidateRevision: String
     let referenceSystem, candidateSystem, referenceDevice, candidateDevice: String
+    let referenceBuildProvenance, candidateBuildProvenance: [SnapshotArtifactProvenance]
     let frames: [FrameResult]
 }
 
@@ -158,7 +159,9 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
     let summary = SnapshotReport(
         passed: passed, referenceRevision: ref.revision, candidateRevision: cand.revision,
         referenceSystem: ref.system, candidateSystem: cand.system,
-        referenceDevice: ref.device, candidateDevice: cand.device, frames: results)
+        referenceDevice: ref.device, candidateDevice: cand.device,
+        referenceBuildProvenance: ref.buildProvenance ?? [], candidateBuildProvenance: cand.buildProvenance ?? [],
+        frames: results)
     try writeSnapshotJSON(summary, to: report.appendingPathComponent("report.json"))
 
     var lines = [
@@ -188,6 +191,23 @@ func compareSnapshots(reference: URL, candidate: URL, report: URL) throws -> Boo
             var stages = frame.stages.filter { !$0.passed }.map { "[\($0.stage.rawValue)](\($0.differenceImage))" }
             if !frame.cameraMatches { stages.append("camera") }
             lines.append("- \(frame.input.name) · \(stages.joined(separator: ", "))")
+        }
+    }
+    // Differences in build provenance are reported without changing image/stage verdicts.
+    for (label, provenance) in [("Reference", ref.buildProvenance), ("Candidate", cand.buildProvenance)] {
+        lines += ["", "## \(label) build provenance", ""]
+        guard let provenance, !provenance.isEmpty else {
+            lines.append("Unavailable: this manifest has no build provenance.")
+            continue
+        }
+        for artifact in provenance {
+            lines += [
+                "### \(artifact.artifact)", "",
+                "Status: \(artifact.status). SHA-256: \(artifact.sha256 ?? "unavailable").", "",
+            ]
+            if let receipt = artifact.buildReceipt {
+                lines += ["````text", receipt.trimmingCharacters(in: .newlines), "````", ""]
+            }
         }
     }
     try (lines.joined(separator: "\n") + "\n").write(

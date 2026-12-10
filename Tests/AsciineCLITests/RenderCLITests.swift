@@ -1,4 +1,5 @@
 import Compression
+import CryptoKit
 import Foundation
 import Testing
 
@@ -28,9 +29,10 @@ private enum RenderCLIHelper {
     static func run(
         _ arguments: [String],
         cwd: URL = repoRoot,
-        environmentOverrides: [String: String?] = [:]
+        environmentOverrides: [String: String?] = [:],
+        binary: URL? = nil
     ) throws -> Result {
-        let binary = try #require(renderBinary, "Set ASCIINE_RENDER_BIN to run render CLI tests.")
+        let binary = try #require(binary ?? renderBinary, "Set ASCIINE_RENDER_BIN to run render CLI tests.")
         let process = Process()
         process.executableURL = binary
         process.arguments = arguments
@@ -119,6 +121,45 @@ struct SnapshotInspectCLITests {
         let identical = try RenderCLIHelper.run(args + [root.appendingPathComponent("identical").path])
         #expect(identical.status == 0, "\(identical.stderr)")
 
+        // Provenance differences diagnose environments; they never change the pixel verdict.
+        for (directory, receipt) in [
+            (reference, "Xcode old; Swift old; Metal old"), (candidate, "Xcode new; Swift new; Metal new"),
+        ] {
+            manifest["buildProvenance"] = [
+                [
+                    "artifact": "asciine-render", "sha256": "fixture", "status": "recorded", "buildReceipt": receipt,
+                ]
+            ]
+            try JSONSerialization.data(withJSONObject: manifest).write(
+                to: directory.appendingPathComponent("manifest.json"))
+        }
+        let provenanceReport = root.appendingPathComponent("provenance")
+        let provenanceResult = try RenderCLIHelper.run(args + [provenanceReport.path])
+        #expect(provenanceResult.status == 0, "\(provenanceResult.stderr)")
+        let report = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: provenanceReport.appendingPathComponent("report.json")))
+                as? [String: Any])
+        let referenceProvenance = try #require(report["referenceBuildProvenance"] as? [[String: Any]])
+        let candidateProvenance = try #require(report["candidateBuildProvenance"] as? [[String: Any]])
+        #expect(referenceProvenance.first?["buildReceipt"] as? String == "Xcode old; Swift old; Metal old")
+        #expect(candidateProvenance.first?["buildReceipt"] as? String == "Xcode new; Swift new; Metal new")
+        let markdown = try String(contentsOf: provenanceReport.appendingPathComponent("report.md"), encoding: .utf8)
+        #expect(markdown.contains("Xcode old; Swift old; Metal old"))
+        #expect(markdown.contains("Xcode new; Swift new; Metal new"))
+
+        try manifestData.write(to: reference.appendingPathComponent("manifest.json"))
+        let legacyReport = root.appendingPathComponent("legacy")
+        let legacyResult = try RenderCLIHelper.run(args + [legacyReport.path])
+        #expect(legacyResult.status == 0, "\(legacyResult.stderr)")
+        let legacy = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: legacyReport.appendingPathComponent("report.json")))
+                as? [String: Any])
+        #expect((legacy["referenceBuildProvenance"] as? [[String: Any]])?.isEmpty == true)
+        let legacyMarkdown = try String(contentsOf: legacyReport.appendingPathComponent("report.md"), encoding: .utf8)
+        #expect(legacyMarkdown.contains("Unavailable: this manifest has no build provenance."))
+        try manifestData.write(to: candidate.appendingPathComponent("manifest.json"))
+        manifest.removeValue(forKey: "buildProvenance")
+
         // Coverage is categorical: even one changed cell must still fail.
         var changed = Data(repeating: 0, count: 36)
         changed[0] = 1
@@ -204,6 +245,69 @@ struct SnapshotInspectCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-ocean-drive to enable render CLI tests"))
 struct OceanCaptureCLITests {
+    @Test func snapshotCaptureRecordsBuildReceiptsAndRejectsStaleReceipts() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-snapshot-provenance-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let source = try #require(RenderCLIHelper.renderBinary)
+        let binary = root.appendingPathComponent("asciine-render")
+        try files.copyItem(at: source, to: binary)
+        try files.copyItem(
+            at: source.deletingLastPathComponent().appendingPathComponent("Shaders"),
+            to: root.appendingPathComponent("Shaders"))
+        // Ocean Drive's normal resource loader needs the same authored runtime assets.
+        try files.copyItem(
+            at: source.deletingLastPathComponent().appendingPathComponent("OceanDrive"),
+            to: root.appendingPathComponent("OceanDrive"))
+        let receiptURL = URL(fileURLWithPath: binary.path + ".build.txt")
+        // Own the receipt fixture: supported direct SwiftPM builds may have no receipts.
+        let fixture = "Synthetic Xcode, Swift and Metal build provenance\n"
+        let shaders = try files.contentsOfDirectory(
+            at: root.appendingPathComponent("Shaders"), includingPropertiesForKeys: nil
+        )
+        .filter { $0.pathExtension == "metallib" }
+        for artifact in [binary] + shaders {
+            let digest = SHA256.hash(data: try Data(contentsOf: artifact)).map { String(format: "%02x", $0) }.joined()
+            try (digest + "\n" + fixture).write(
+                to: URL(fileURLWithPath: artifact.path + ".build.txt"), atomically: true, encoding: .utf8)
+        }
+
+        func capture(_ name: String) throws -> [[String: Any]] {
+            let output = root.appendingPathComponent(name)
+            let result = try RenderCLIHelper.run(
+                ["snapshot", "capture", output.path, "fixture", "--scene", "ocean-drive"], binary: binary)
+            try #require(result.status == 0, "\(result.stderr)")
+            let manifest = try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: output.appendingPathComponent("manifest.json")))
+                    as? [String: Any])
+            #expect(manifest["format"] as? Int == 1)
+            return try #require(manifest["buildProvenance"] as? [[String: Any]])
+        }
+
+        let recorded = try capture("recorded")
+        #expect(recorded.count == 3)
+        #expect(recorded.allSatisfy { $0["status"] as? String == "recorded" })
+        let executable = try #require(recorded.first { $0["artifact"] as? String == "asciine-render" })
+        let receipt = try #require(executable["buildReceipt"] as? String)
+        #expect(receipt.hasSuffix(fixture))
+        for shader in recorded where (shader["artifact"] as? String)?.hasPrefix("Shaders/") == true {
+            #expect((shader["buildReceipt"] as? String)?.hasSuffix(fixture) == true)
+        }
+
+        try files.removeItem(at: receiptURL)
+        let missing = try #require(try capture("missing").first { $0["artifact"] as? String == "asciine-render" })
+        #expect(missing["status"] as? String == "receipt-unavailable")
+        #expect(missing["sha256"] as? String == executable["sha256"] as? String)
+        #expect(missing["buildReceipt"] == nil)
+
+        try (String(repeating: "0", count: 64) + "\nIncorrect toolchain\n").write(
+            to: receiptURL, atomically: true, encoding: .utf8)
+        let stale = try #require(try capture("stale").first { $0["artifact"] as? String == "asciine-render" })
+        #expect(stale["status"] as? String == "receipt-mismatch")
+        #expect(stale["buildReceipt"] == nil)
+    }
+
     @Test func deterministicFixedTimeCapturesAndOptions() throws {
         let files = FileManager.default
         let dir = files.temporaryDirectory.appendingPathComponent("asciine-ocean-cap-\(UUID().uuidString)")

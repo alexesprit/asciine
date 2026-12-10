@@ -23,6 +23,28 @@ LEGACY_OBJECTS := $(addprefix $(METAL_DIR)/legacy/,$(GRID_UNITS))
 ASCII_OBJECT := $(METAL_DIR)/ASCII/ASCII.air
 SHADER_MAKEFILES := Makefile Tools/make/shaders.mk
 
+# Receipts bind compiler evidence to bytes, not to the tools selected at capture time.
+# Link receipts retain each AIR producer, including mixed or unavailable input provenance.
+define metal_build_receipt
+@set -eu; \
+	{ shasum -a 256 "$@"; \
+		printf '%s\n' 'Xcode selected at build invocation:'; \
+		xcodebuild -version 2>&1 || printf '%s\n' 'Unknown Xcode version'; \
+		printf '%s\n' 'Metal $(1) driver:'; \
+		$(METAL_XCRUN) -sdk macosx $(1) --version 2>&1 || printf '%s\n' 'Unknown Metal driver version'; \
+		for input in $(filter %.air,$^); do \
+			printf '\nAIR input: %s\n' "$$input"; \
+			digest=$$(shasum -a 256 "$$input" | awk '{print $$1}'); \
+			if [ -f "$$input.build.txt" ] && [ "$$(awk 'NR == 1 {print $$1; exit}' "$$input.build.txt")" = "$$digest" ]; then \
+				cat "$$input.build.txt"; \
+			else \
+				printf '%s\n' 'Unknown AIR compiler (missing or mismatched receipt)'; \
+			fi; \
+		done; \
+	} > "$@.build.txt.tmp"; \
+	mv "$@.build.txt.tmp" "$@.build.txt"
+endef
+
 # Match MTLCompileOptions.mathMode = .safe on macOS 15+, and
 # fastMathEnabled = false (which also selects precise functions) on 13-14.
 $(GRID_OBJECTS): MATH_FLAGS := -fmetal-math-mode=safe -fmetal-math-fp32-functions=fast
@@ -32,6 +54,7 @@ $(LEGACY_OBJECTS): $(METAL_DIR)/legacy/%.air: $(ASCIINE_SRC)/%.metal
 $(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT): $(SHADER_MAKEFILES)
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal $(METAL_FLAGS) $(MATH_FLAGS) -MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
+	$(call metal_build_receipt,metal)
 
 $(SHADER_DIR)/ASCII.metallib: $(ASCII_OBJECT)
 
@@ -50,6 +73,7 @@ $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
 		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -fmetal-math-mode=safe \
 		-MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
+	$(call metal_build_receipt,metal)
 
 $(SHADER_DIR)/OceanDriveTrace.metallib: $(METAL_DIR)/OceanDriveTrace.air
 
@@ -58,10 +82,12 @@ $(METAL_DIR)/OceanDriveTrace.air: $(ASCIINE_SRC)/OceanDrive/Rendering/TraceShade
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
 		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -I$(call scene_shader_dir,OceanDrive) \
 		-fmetal-math-mode=safe -fmetal-math-fp32-functions=fast -MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
+	$(call metal_build_receipt,metal)
 
 $(SHADER_LIBS):
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metallib $(filter %.air,$^) -o $@
+	$(call metal_build_receipt,metallib)
 
 -include $(addsuffix .d,$(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT) $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air $(METAL_DIR)/OceanDriveTrace.air)
 

@@ -1,4 +1,5 @@
 import AsciineRenderToolSupport
+import CryptoKit
 import Foundation
 import Metal
 @testable import AsciineEngine
@@ -9,6 +10,31 @@ struct SnapshotManifest: Codable {
     let system: String
     let device: String
     let frames: [SnapshotFrame]
+    // Absent in older format-1 captures. Provenance is diagnostic, not a comparison input.
+    let buildProvenance: [SnapshotArtifactProvenance]?
+}
+
+/// Build receipts follow the benchmark convention: their first token is the artifact's SHA-256.
+/// A missing or stale receipt never borrows versions from the capture-time toolchain.
+struct SnapshotArtifactProvenance: Codable {
+    let artifact: String
+    let sha256: String?
+    let status: String
+    let buildReceipt: String?
+
+    static func read(_ url: URL, artifact: String) -> Self {
+        guard let data = try? Data(contentsOf: url) else {
+            return Self(artifact: artifact, sha256: nil, status: "artifact-unavailable", buildReceipt: nil)
+        }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard let receipt = try? String(contentsOfFile: url.path + ".build.txt", encoding: .utf8) else {
+            return Self(artifact: artifact, sha256: digest, status: "receipt-unavailable", buildReceipt: nil)
+        }
+        guard receipt.split(whereSeparator: \.isWhitespace).first == Substring(digest) else {
+            return Self(artifact: artifact, sha256: digest, status: "receipt-mismatch", buildReceipt: nil)
+        }
+        return Self(artifact: artifact, sha256: digest, status: "recorded", buildReceipt: receipt)
+    }
 }
 
 struct SnapshotFrame: Codable {
@@ -154,6 +180,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
     let timeOfDay =
         choice == .aquarium || (choice == .oceanDrive && options.clock != .fixed(0)) ? options.clock.argument : nil
     var frames: [SnapshotFrame] = []
+    var shaderNames: Set<String> = ["ASCII"]
 
     for backend in choice.supportedBackends {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -171,6 +198,7 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
                 "Fixture expected grid \(cols)x\(rows), got \(renderer.cols)x\(renderer.rows).")
         }
         let scene = choice.make(cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+        if let libraryName = scene.gpuBackend?.program.libraryName { shaderNames.insert(libraryName) }
         renderer.hud.showStatus = false
         var previousTick = 0
         for tick in [90, 435, 900] {
@@ -203,10 +231,18 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
             frames.append(SnapshotFrame(input: input, camera: values))
         }
     }
+    let executable =
+        Bundle.main.executableURL
+        ?? URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0]).standardizedFileURL
+    let provenance =
+        [SnapshotArtifactProvenance.read(executable, artifact: "asciine-render")]
+        + (try shaderNames.sorted().map { name in
+            SnapshotArtifactProvenance.read(try ShaderLibrary.url(name), artifact: "Shaders/\(name).metallib")
+        })
     let manifest = SnapshotManifest(
         format: 1, revision: revision,
         system: ProcessInfo.processInfo.operatingSystemVersionString,
-        device: device.name, frames: frames)
+        device: device.name, frames: frames, buildProvenance: provenance)
     try writeSnapshotJSON(manifest, to: directory.appendingPathComponent("manifest.json"))
     print("Captured \(frames.count) frames in \(directory.path)")
 }
