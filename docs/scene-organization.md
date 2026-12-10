@@ -5,7 +5,7 @@ Start in `Sources/Asciine/<Scene>/<Scene>Scene.swift`. The entry point owns the 
 | Location within the scene | Ownership | Example |
 | --- | --- | --- |
 | `World/` | Simulation state, time, environmental inputs and entity behavior | `Reef/World/Fish.swift`, `OceanDrive/World/OceanDriveWeather.swift` |
-| `Geometry/` | Backend-independent shapes, rest poses, mesh data and construction | `Spheres/Geometry/SphereMesh.swift`, `OceanDrive/Geometry/PalmRig.swift` |
+| `Geometry/` | Backend-independent shapes, rest poses, mesh data and construction | `Spheres/Geometry/SpheresGroundMesh.swift`, `OceanDrive/Geometry/PalmRig.swift` |
 | `Rendering/` | One file per backend adapter, plus projection, draw preparation, shading and scene-specific effects | `Rendering/ReefCPU.swift`, `Rendering/ReefGPU.swift`, Ocean Drive's `LampReflections.swift` |
 | `Rendering/Shaders/` | Scene Metal sources, private shader headers and grid program identity | `Spheres.metal` provides the scene entry points. Reef splits raster, resolve and geometry into three compilation units. |
 | `Diagnostics/` | Scene-specific payloads, validation, application and summaries for development controls | `OceanDrive/Diagnostics/OceanDriveDiagnostics.swift` |
@@ -19,6 +19,8 @@ Create directories as components acquire those responsibilities. A small scene c
 
 Keep an effect with its scene as long as it interprets that scene's materials, weather, entities or shader layout. Use shared rendering infrastructure for established cross-scene contracts and services such as grid targets, indexed buffers and the ASCII compositor. Keep the host responsible for scene selection and shared-session lifetime.
 
+The shared `Geometry/` directory holds the indexed unit sphere used by all Spheres adapters and by Aquarium's traced eyes and bubbles. Each scene supplies its own placement, material and other geometry. See the [unit sphere](../Sources/Asciine/Geometry/SphereMesh.swift).
+
 SwiftPM discovers engine, tool, and test sources recursively across `Sources/`, `Tools/`, and `Tests/`. Make organizes native build, shader, quality, verification, benchmark, Blender, and distribution rules under `Tools/make/` and links the `.saver` bundle and `build/asciine-host`. Periphery indexes the SwiftPM tool and host builds. See the [testing guide](testing.md) for scene filters and fixture placement. See the [rendering guide](scene-rendering.md) for runtime contracts and validation commands, and the [Aquarium](scenes/aquarium.md) and [Ocean Drive](scenes/ocean-drive.md) guides for scene-specific behavior.
 
 ## Blender asset directories
@@ -29,9 +31,11 @@ Register a Blender asset scene in [scenes.py](../Tools/blender/scenes.py) with i
 
 ## Developing Metal shaders
 
-Place a scene's `.metal` files directly in its `Rendering/Shaders/` directory. Register the scene directory name in `SHADER_SCENES` in `Tools/make/shaders.mk` and use the same name in its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared cell writers and raster varyings. Keep scene-specific declarations in local headers. Maintain the Swift buffer stride, offset and numeric constant checks when editing a shader interface. The headless shader constant suite imports the original camera and Ocean Drive headers to compare their values directly with Swift.
+Place scene raster shaders directly in `Rendering/Shaders/`. Register the scene directory name in `SHADER_SCENES` in `Tools/make/shaders.mk` and use the same name in its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared cell writers and raster varyings. Keep scene-specific declarations in local headers. Reef's scene library also exports its trace deformation and backdrop kernels. Ocean Drive compiles its trace palm and overlay kernels separately from `Rendering/TraceShaders/`. See the [library rules](../Tools/make/shaders.mk).
 
-The shared `PathTrace.metal` translation unit contains light transport and includes `PathTraceTemporal.h` and `PathTraceResolve.h` in that order. ASCII resolve uses reprojection helpers defined by the temporal stage.
+The shared `PathTrace.metal` translation unit contains the primary trace kernel and path continuation. Its private headers group BSDF evaluation and sampling, area lights and MIS, and homogeneous-medium transport. It includes `PathTraceTemporal.h` before `PathTraceResolve.h`, which uses the temporal stage's reprojection helpers. See the [trace shader](../Sources/Asciine/Rendering/Shaders/PathTrace.metal) and [trace data flow](scene-rendering.md#trace-data-flow).
+
+Keep the Swift buffer stride, offset and numeric constant checks when editing a shader interface. `Camera.swift` groups projection and the cell-center ray basis, mirrored by `Camera.h` in Metal. The headless shader constant suite imports `CameraConstants.h` and the Ocean Drive constants header to compare numeric values directly with Swift. See the [Swift camera](../Sources/Asciine/Rendering/Camera.swift), [Metal camera](../Sources/Asciine/Rendering/Shaders/Camera.h), and [constant checks](../Tests/AsciineEngineTests/Rendering/ShaderConstantTests.swift).
 
 Run `make saver` with full Xcode and its Metal toolchain installed. If xcode-select points at Command Line Tools, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command so SwiftPM and Metal use the same Xcode selection. To rebuild one scene library, run e.g. `make build/Shaders/Reef.metallib`. Each translation unit produces an AIR object and a dependency file tracking its included headers. The build links the shared grid kernels into every scene library. Grid and scene units use safe math with contraction disabled. Each scene also has a `-legacy.metallib` for macOS 13–14, where disabling fast math selected precise single-precision functions. On macOS 15 and newer the renderer used safe math with the default fast functions. ASCII presentation compiles separately with default math options.
 

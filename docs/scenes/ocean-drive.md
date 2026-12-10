@@ -153,5 +153,7 @@ The CPU visits candidate tiles. Metal reconstructs the same candidates inside th
 
 While rain is falling, pavement cells caught in headlight beams can flash for five simulation ticks (about 83 ms). The flashes pick up the beam color and fade from `:` to `'`. Rain intensity controls how often they appear. The path-traced overlay uses the shadow-tested headlight contribution at the primary surface hit.
 
+For raster road lighting, follow `RasterRoadLighting.reflectedLight` in Swift and `vehicleLightOnRoad` in Metal. Both reconstruct the road point from forward depth and the cell's unnormalized ray. For rain, CPU resolve draws the candidates in `RainDrawing`. Metal raster calls the rain helpers from `oceanDrive_resolve`, and path tracing calls them from `trace_ocean_overlay` after glyph resolve. See [Swift road lighting](../../Sources/Asciine/OceanDrive/Rendering/OceanDriveRoadLighting.swift), [Metal road lighting](../../Sources/Asciine/OceanDrive/Rendering/Shaders/OceanDriveRoadLighting.h), [CPU rain](../../Sources/Asciine/OceanDrive/Rendering/RainDrawing.swift), [raster resolve](../../Sources/Asciine/OceanDrive/Rendering/Shaders/OceanDrive.metal), and [trace overlay](../../Sources/Asciine/OceanDrive/Rendering/TraceShaders/OceanDriveTrace.metal).
+
 Run `make check-weather` for headless mode, persistence, replay, trajectory and resource-bound checks. `swift test --filter OceanDriveContinuityTests` checks state preservation through resize. `make check-ocean-drive` compares rain glyphs and colors across CPU and Metal.
 
