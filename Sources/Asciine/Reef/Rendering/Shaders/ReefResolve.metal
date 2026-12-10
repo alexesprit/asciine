@@ -20,6 +20,7 @@ struct Neighborhood {
         return neighbor != 0 && depth.read(uint2(other)) > cutoff ? 1.0f : 0.0f;
     }
 
+    // CPU counterpart: CellBuffer.rim in ReefCPUResolve.swift.
     Rim rim() const {
         float z = rasterLinearDepth(depth.read(uint2(p)), u.depth);
         float cutoff = rasterBiasedDepth(max(0.0f, z - 0.02f), u.depth);

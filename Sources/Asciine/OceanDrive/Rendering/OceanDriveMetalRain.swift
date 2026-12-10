@@ -1,5 +1,6 @@
 import simd
 
+/// Birth samples shared by oceanDrive_resolve and the post-resolve trace_ocean_overlay.
 struct OceanDriveMetalRain {
     let grid: SIMD3<UInt32>
     let splash: SIMD2<UInt32>

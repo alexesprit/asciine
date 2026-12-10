@@ -145,6 +145,7 @@ extension ReefCPU {
 private extension CellBuffer {
     /// Is this cell on the visible rim of its object, and which way does the
     /// rim run? The gradient points into the object.
+    /// Metal counterpart: Neighborhood.rim in ReefResolve.metal.
     @inline(__always) func rim(_ c: Int, _ r: Int) -> (edge: Bool, gx: Float, gy: Float) {
         let i = r * cols + c
         let id = oid[i]

@@ -16,6 +16,7 @@ kernel void pose_trace_palms(const device TraceVertex *rest [[buffer(0)]],
 #include "OceanDriveRain.h"
 #include "OceanDriveConstants.h"
 
+// OceanDriveTrace.swift supplies the scene inputs. PathTracer runs this after glyph resolve.
 kernel void trace_ocean_overlay(texture2d<float, access::read_write> cells [[texture(0)]],
                                texture2d<float, access::read> attributes [[texture(1)]],
                                texture2d<uint, access::read> tags [[texture(2)]],
