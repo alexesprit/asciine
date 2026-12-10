@@ -150,6 +150,74 @@ Snapshot capture requires a new directory and writes both backends' intermediate
 
 ![Spheres on the GPU at simulation tick 435](media/spheres.png)
 
+### Experimental image reference preview
+
+The offscreen `image-reference` command evaluates PNG/JPEG photographs, concept
+art and external renders through the production ASCII presenter. It requires
+Metal, but creates no scene, camera, geometry or rendering backend.
+
+```sh
+make build/asciine-render
+build/asciine-render image-reference reference.jpg --out build/reference.png
+build/asciine-render image-reference reference.png --size 960x600 --scale 1 \
+  --cell-scale 0.5 --glyph-style classic --sampling area \
+  --out build/reference-area.png --comparison build/reference-comparison.png
+```
+
+`--size` is in points, `--scale` sets backing resolution, and the default is the
+oriented source size at scale one. All four `--cell-scale` presets and all five
+`--glyph-style` choices use the production grid and atlas. The image fits inside
+the output without stretching or cropping; unused space is black. Comparison
+columns are **source | cell center | area average**, each at the output size.
+PNG paths must differ from the input and each other. Parent directories must
+already exist.
+
+ImageIO applies EXIF orientation. CoreGraphics converts the decoded image's
+color profile into linear sRGB; transparency is composited over black in linear
+light. Cell-center sampling reads the source pixel containing the actual grid
+cell center. Area sampling integrates source-pixel overlap with the full cell
+footprint in linear light, including black beyond the image bounds. Both honor
+the production grid's padded origin. The comparison's source column uses the
+same oriented, color-converted, opaque image, scaled continuously for display.
+
+The tooling policy selects a Classic atlas index by nearest measured ink to the
+square root of relative linear luminance (Rec. 709 coefficients). Scalar styles
+reuse the presenter's existing ink-based remapping of those indices. Glyph ink
+retains sampled RGB; luminance does not replace hue. Half-float cell textures
+carry linear RGB and the normalized atlas byte; the production presenter blends
+atlas coverage over black in linear light and encodes the final SDR sRGB PNG.
+Out-of-sRGB colors clip at SDR output. This does not preserve HDR image metadata,
+extended output range, or the source's full average brightness through sparse
+font coverage.
+
+The command reuses `GridMetrics`, `CellFont` through `ASCIIPresenter`,
+`GlyphMasks.nearest`, the supported atlas styles, ASCII composition, offscreen
+readback and PNG export. The tool reads the presenter's 96-slot Classic atlas
+and follows the existing `ASCIIGridTextures` alpha-byte contract. Its small
+atlas-ink measurement mirrors the presenter's private style-remapping mechanism;
+no shared interface was expanded for this experiment.
+
+Ordinary images provide no depth, normals, ownership, material identity,
+illumination separate from reflectance, emission, or temporal correspondence.
+The tool supplies no geometric coverage or inferred glow. Native scene glyph
+policies and backdrops therefore remain distinct from this reference policy.
+Results can guide composition, palette and feature size, but cannot predict a
+native scene's lighting, simulation or material-dependent glyphs.
+
+Run `make check-image-reference` for synthetic gradients, boundaries, thin lines,
+saturated colors, transfer functions, transparency, EXIF rotation, aspect fit,
+determinism, and all density/style combinations. To retain generated fixtures
+and comparison PNGs under the ignored build directory:
+
+```sh
+ASCIINE_REFERENCE_ARTIFACTS="$PWD/build/image-reference/fixtures" make check-image-reference
+```
+
+Input is limited to 40 million pixels; scaled output to 16 million pixels,
+16–16384 pixels per side, and scale to `(0, 4]`. Determinism is checked for decoded
+output pixels on the same machine and font/toolchain, not PNG metadata or font
+rasterization across OS releases.
+
 ### Record an offscreen clip
 
 `--video START,DURATION,FPS` advances the simulation to the start time in seconds, then streams raw BGRA frames. Pipe those frames into FFmpeg to encode a clip. Match FFmpeg's input size to the render size multiplied by the backing scale, and match its input frame rate to the capture rate.

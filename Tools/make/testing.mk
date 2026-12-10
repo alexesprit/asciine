@@ -23,13 +23,13 @@ define run_visual_check
 endef
 
 .PHONY: ci test test-metal test-host test-foreground test-all check check-host check-selection check-weather check-traffic check-benchmark check-performance
-.PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools check-reef check-spheres check-ocean-drive check-snapshot-inspect check-visual
+.PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools check-reef check-spheres check-ocean-drive check-snapshot-inspect check-image-reference check-visual
 
 # Build native artifacts in parallel (honoring -j), then run verification stages sequentially
 # so the SwiftPM scratch directory and shader staging in this worktree never race.
 ci:
 	$(MAKE) shaders saver $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-config $(TOOLS_DIR)/asciine-lifecycle-check
-	$(MAKE) -j1 lint format typecheck unused check-performance test-all check-raytrace check-reef check-spheres check-ocean-drive check-snapshot-inspect
+	$(MAKE) -j1 lint format typecheck unused check-performance test-all check-raytrace check-reef check-spheres check-ocean-drive check-snapshot-inspect check-image-reference
 
 test: $(TOOLS_DIR)/asciine-config
 	env -u ASCIINE_RUN_HOST -u ASCIINE_RUN_METAL -u ASCIINE_RENDER_BIN \
@@ -93,6 +93,9 @@ check-reef: $(TOOLS_DIR)/asciine-render
 check-ocean-drive: $(TOOLS_DIR)/asciine-render
 	$(TOOLS_DIR)/asciine-render --scene ocean-drive --compare
 	sh Tools/testing/run-integration.sh AsciineCLITests.OceanCaptureCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
+
+check-image-reference: $(TOOLS_DIR)/asciine-render
+	sh Tools/testing/run-integration.sh AsciineCLITests.ImageReferenceCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
 
 check-snapshot-inspect: $(TOOLS_DIR)/asciine-render
 	sh Tools/testing/run-integration.sh AsciineCLITests.SnapshotInspectCLITests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(abspath $(TOOLS_DIR)/asciine-render)"
