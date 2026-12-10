@@ -17,11 +17,12 @@ The SwiftPM package targets macOS 14 and uses Swift 5 language mode. The native 
 | `make test` | Optimized headless tests. |
 | `swift test list` | Test identifiers for the current checkout and toolchain. |
 | `swift test --filter AsciineEngineTests` | Engine tests without CLI or benchmark targets executing. |
-| `make test-metal` | Required offscreen GPU integration. Builds the seven native libraries and runs the selected Swift Testing suite. |
-| `make test-host` | Required WindowServer integration, including native lifecycle and packaged saver subprocesses. |
-| `make test-all` | Optimized headless, Metal, and host tests in that order. |
+| `make test-metal` | Required offscreen GPU integration. Builds the native shader libraries and runs the selected Swift Testing suite. |
+| `make test-host` | Non-interactive AppKit and packaged saver integration. Requires a graphical login session and a Metal device with path-tracing support. |
+| `make test-all` | All non-interactive suites in order: optimized headless, offscreen Metal, then AppKit and packaged host. |
 | `make lint` / `make format` / `make typecheck` | SwiftLint + Ruff + rumdl checks, `swift-format` + Ruff + rumdl formatting, and Pyright static typechecking for Blender Python (no Blender installation required). |
-| `make ci` | Static analysis (Swift, Python and Markdown), `test-all`, parity for all three scenes, and the capture and inspection CLI checks. No historical references required. |
+| `make ci` | Non-interactive static analysis (Swift, Python, and Markdown), `test-all`, same-build scene parity, and capture and inspection CLI checks. |
+| `make test-foreground` | Native Options, window visibility and fly-camera smoke tests. Requires a graphical login session, supported Metal device, and explicit desktop-owner authorization. |
 
 Markdown uses pinned `rumdl` through the same `uv` development environment as Ruff and Pyright. `make lint` and `make format` are read-only; `make lint:fix` applies supported fixes then re-lints, and `make format:fix` formats in place. `rumdl` scans repository Markdown, including `AGENTS.md`, hidden skills and untracked nonignored files, while respecting Git ignores for build output, local captures and benchmarks. Configuration lives in `pyproject.toml`: GFM tables and YAML frontmatter are supported, relative files and heading links are checked locally, and prose has no line-length limit or paragraph reflow. Code blocks are not run or delegated to external formatters. Bare GitHub video attachment URLs and independent top-level agent instruction sections retain their existing conventions. Lefthook invokes these Make targets directly; CI uses the same checks.
 
@@ -29,7 +30,7 @@ Use `swift test --filter 'OceanDrive.*Tests|TrafficTests|WeatherTests|PalmPoseTe
 
 ## Test ownership
 
-`AsciineEngine` recursively discovers Swift files under `Sources/Asciine`. SwiftPM builds `AsciineEngine`, shared CLI/diagnostic/host-UI libraries (`AsciineCLI`, `AsciineDiagnostics`, `AsciineRenderToolSupport`, `AsciineHostUI`), and the Swift developer executables (`asciine-render`, `asciine-config`, `asciine-lifecycle-check`, `dmg-background`, and `asciine-benchmark`). Make owns shader compilation, `.saver` linking and packaging, and `build/asciine-host` (kept separate from `AsciineEngine` so dynamic `.saver` loading does not register duplicate `@objc(AsciineView)` classes). `make -j8` parallelizes native shader, saver, and tool builds; `make ci` builds native artifacts in parallel and runs verification stages sequentially to avoid shared test-scratch or WindowServer collisions.
+`AsciineEngine` recursively discovers Swift files under `Sources/Asciine`. SwiftPM builds `AsciineEngine`, shared CLI/diagnostic/host-UI libraries (`AsciineCLI`, `AsciineDiagnostics`, `AsciineRenderToolSupport`, `AsciineHostUI`), and the Swift developer executables (`asciine-render`, `asciine-config`, `asciine-lifecycle-check`, `dmg-background`, and `asciine-benchmark`). Make owns shader compilation, `.saver` linking and packaging, and `build/asciine-host` (kept separate from `AsciineEngine` so dynamic `.saver` loading does not register duplicate `@objc(AsciineView)` classes). `make -j8` parallelizes native shader, saver, and tool builds. `make ci` runs verification stages sequentially within each worktree to avoid collisions in SwiftPM scratch and shader staging.
 
 Engine tests use `@testable import AsciineEngine` and put files under the corresponding scene and component directories, such as `Spheres/World`, `OceanDrive/Geometry`, or `Host/SettingsTests.swift`. Keep shared projection, layout, raster, and packing tests under `Rendering`. `AsciineBenchmarkTests` covers offline benchmark logic and its shared command/settings code. `AsciineCLITests` covers subprocess CLI contracts for saver selection, settings environment isolation, snapshot inspection, Ocean Drive capture/asset validation, raytrace capture, and temporal diagnostics (`make test` prebuilds `build/asciine-config` and passes `ASCIINE_CONFIG_BIN` to avoid recursive Make inside tests). `make test-host` verifies `DevelopmentWindowController` and `AsciineView` under real AppKit alongside packaged `.saver` host isolation checks. Normal non-Blender development and CI never execute project Python scripts; Blender asset compatibility fixtures live under `Tests/cli/` and run via `make check-ocean-blender` or `make check-ocean-assets`.
 
@@ -39,9 +40,13 @@ For a new scene, start with a small literal geometry or time fixture and a stabl
 
 `make shaders` builds the native libraries in `build/Shaders/`. The Metal suite stages that directory beside its Xcode SwiftPM test executable for the duration of the run. It uses the normal bundle-relative production loader. The Make build includes both the current and legacy variants. The suite verifies both variants load and create pipelines and uses the variant selected by the running OS for rendering.
 
-The Metal and AppKit suites are disabled during an ordinary `swift test`. The wrappers discover suite identifiers, explicitly enable the required suite and check that every selected test starts and the test command succeeds. A missing library, device, graphical session, or suite is a failure in required mode. Choose `METAL_TEST_SHADERS=/absolute/path` with `make test-metal` when using a separately prepared directory of canonical libraries.
+`make test` uses SwiftPM discovery for all suites and clears `ASCIINE_RUN_METAL`, `ASCIINE_RUN_HOST`, and `ASCIINE_RENDER_BIN` so integration tests stay disabled even when these variables are set in the invoking shell. Gate new integration suites with the matching opt-in and run them through their dedicated target. Those wrappers discover suite identifiers, explicitly enable the required suite and check that every selected test starts, runs without skips, and succeeds. A missing library, device, graphical session, or suite is a failure in required mode. Choose `METAL_TEST_SHADERS=/absolute/path` with `make test-metal` when using a separately prepared directory of canonical libraries.
 
-Use Metal tests for fields that cross the shader ABI, hardware clipping and depth, resolves and compositing, and offscreen resource lifetime. Give each fixture independent frame resources, wait for command completion and check errors before readback. The suite serializes actual draws because Spheres shares its immutable GPU mesh cache. Use native host tests for AppKit and run-loop behavior. Keep bundle loading, actual saver callbacks, preferences, and shared-world registries in isolated subprocesses. The packaged check renders both backends in preview, full-size, and virtual multi-display modes.
+Use Metal tests for fields that cross the shader ABI, hardware clipping and depth, resolves and compositing, and offscreen resource lifetime. Give each fixture independent frame resources, wait for command completion and check errors before readback. The suite serializes actual draws because Spheres shares its immutable GPU mesh cache. The raytrace `--check-preview` diagnostic renders the asset preview into a Metal texture and exercises its reload and camera logic without launching the preview window.
+
+Use native host tests for AppKit and run-loop behavior. `check-host` exercises CPU and Metal rasterization. `check-raytrace-host` exercises path tracing. Both run as part of `test-host`. The packaged subprocesses load the real signed bundle, attach saver views to unordered windows, run the animation callbacks, require frames to reach the layers in preview, full-size and virtual display modes, and construct the configure sheet. The native test processes check AppKit state and observe process-local activation and key/main window notifications between samples. Settings and shared-world registries are isolated by subprocess, with custom plists or ephemeral settings. This covers layer submission and attachment. Physical presentation and display headroom depend on the real display.
+
+Native checks also cover full-size and thumbnail stop/restart, shared-world and viewport lifetime, small-image boundaries, native HUD layout (including a 2× fixture), Ocean Drive reframing, diagnostic controls, sidebar sizing, renderer switches, and settings restored in a fresh unordered window. The foreground smoke covers diagnostic visibility driven by the development controller's timer, which starts when the controller shows its window.
 
 ## Visual and throughput verification
 
@@ -51,15 +56,25 @@ Use `make check-visual VISUAL_SCENE=<scene>` for separate reference-dependent re
 
 When evaluating throughput changes, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
 
-## Native fly-camera input checks
+## Foreground smoke and manual verification
 
-The packaged lifecycle check opens real AppKit windows, activates the development
-host and captures the pointer. Run it serially in a logged-in graphical session;
-concurrent pointer clicks, focus changes or modifier shortcuts can legitimately
-release capture. Synthetic keys are posted through the normal AppKit event queue.
-The responder probe identifies the test's own events by their integer Core Graphics timestamps:
-W/Escape must be consumed while unrelated Space/P/R keys must be forwarded. This
-keeps permitted desktop input from being misreported as a camera-key leak.
+After the desktop owner explicitly authorizes the run, use:
+
+```sh
+ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground
+```
+
+This target checks the real Options sheet or fallback panel, its raster and traced previews, and preview teardown. It also checks development window visibility, app hide/unhide, minimize/restore and close. It sends the system-wide `com.apple.screensaver.willstop` notification to verify that standalone views ignore it. Run from an unlocked desktop with the installed screen saver idle.
+
+Headless fly-camera tests exercise world-space movement, pose persistence and export, scene replacement, reset, and held-input cleanup. The foreground smoke exercises the production local event monitor and pointer capture. The responder probe identifies posted keyboard events by their integer Core Graphics timestamps. W and Escape must be consumed while Space, P, and R must be forwarded. The harness transfers key-window status to a second native window to verify focus-loss release, and checks capture cleanup on restart and close.
+
+The Copy check snapshots readable representations on the general pasteboard and aborts before copying if a representation cannot be read. It restores the saved bytes only while the test's pasteboard change count remains current. This preserves materialized data and cannot recreate the original owner, deferred providers, or file promises. AppKit provides no atomic conditional restore, so another writer can still race the final check and clear.
+
+An exclusive, nonblocking kernel lock at `/private/tmp/asciine-foreground-<uid>.lock` coordinates cooperating foreground processes across worktrees for the same macOS user. On contention, let the other run finish and invoke the target again. The operating system releases the lock when its process exits, including on interruption or crash. Leave the lock file in place so processes always lock the same file. The lock cannot protect against keyboard, pointer, focus or clipboard activity from the desktop owner or unrelated applications. Run with a quiet desktop. The commands used for performance benchmarking are separate opt-in workflows with their own requirements.
+
+Verify physical monitor arrangement, hotplug, system screen saver activation and dismissal, System Settings hosting, and physical HDR/EDR output manually with the owner's permission. `make run-screensaver` installs and selects the built saver and starts the system screen saver. Interactive development, Options, preview and raytrace window commands also use the desktop.
+
+The raytrace `--benchmark-layer` option orders a native window, and `make check-fps` orders its benchmark window outside the desktop bounds. The system saver energy benchmark can replace the installed saver and settings temporarily, activate the screen saver, close System Settings, and post a dismissal key. These are separate from correctness verification.
 
 ## Deterministic camera throughput
 

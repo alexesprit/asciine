@@ -9,10 +9,23 @@ import Testing
     .enabled(
         if: ProcessInfo.processInfo.environment["ASCIINE_RUN_HOST"] == "1", "Run make test-host to enable this suite"))
 struct NativeHostTests {
+    private static let focusObservers = [
+        NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+        NSWindow.didBecomeMainNotification,
+    ].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notification in
+            Issue.record("Native host tests received unexpected AppKit notification \(notification.name.rawValue).")
+        }
+    }
+
     init() throws {
+        _ = Self.focusObservers
         try #require(CGSessionCopyCurrentDictionary() != nil, "A graphical macOS login session is required")
         try #require(!NSScreen.screens.isEmpty, "WindowServer must provide a screen")
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        let app = NSApplication.shared
+        if app.activationPolicy() != .prohibited { app.setActivationPolicy(.prohibited) }
+        try #require(app.activationPolicy() == .prohibited, "Could not prohibit activation for the test application")
+        try #require(!app.isActive && app.keyWindow == nil && app.mainWindow == nil)
     }
 
     @Test func realWindowHUDTruncatesDisplayNameAndKeepsNativeTextInside() throws {

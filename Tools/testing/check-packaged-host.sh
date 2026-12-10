@@ -1,19 +1,24 @@
 #!/bin/sh
 set -eu
 
-saver=$1
 sandbox=$(mktemp -d "$PWD/build/lifecycle.XXXXXX")
 trap 'rm -r "$sandbox"' EXIT
 
 settings="$sandbox/settings.plist"
+if [ "$1" = "--foreground" ]; then
+    build/asciine-lifecycle-check --settings "$settings" --foreground
+    exit 0
+fi
+
+saver=$1
 smoke() {
     result=0
     output=$(build/asciine-host "$saver" --settings "$settings" --require-backend "$backend" "$@") || result=$?
     printf '%s\n' "$output"
-    test "$result" -eq 0
+    test "$result" -eq 0 || return "$result"
     case "$output" in
-        *'configure sheet: yes'*) ;;
-        *) return 1 ;;
+        *'configure sheet: yes'*'AppKit inactive; windows unordered and without focus'*) ;;
+        *) printf '%s\n' 'Packaged host did not verify its configure sheet and non-interactive window state.' >&2; return 1 ;;
     esac
 }
 
@@ -48,9 +53,9 @@ for backend in cpu gpu; do
     plutil -insert backend -string "$backend" "$settings"
     plutil -insert scene -string aquarium "$settings"
     printf 'Packaged %s backend\n' "$backend"
-    smoke --preview --frames 30
-    smoke --frames 30
-    smoke --layout Tests/layouts/laptop.json --frames 8
+    smoke --require-technique rasterization --preview --frames 30
+    smoke --require-technique rasterization --frames 30
+    smoke --require-technique rasterization --layout Tests/layouts/laptop.json --frames 8
 done
 
 # Verify automated host modes default to isolated ephemeral settings (not persistent dev settings)

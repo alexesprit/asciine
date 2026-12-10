@@ -22,17 +22,18 @@ define run_visual_check
 		$(TOOLS_DIR)/asciine-render snapshot compare "$(2)" "$$run/candidate" "$$run/report"
 endef
 
-.PHONY: ci test test-metal test-host test-all check check-host check-selection check-weather check-traffic check-benchmark
+.PHONY: ci test test-metal test-host test-foreground test-all check check-host check-selection check-weather check-traffic check-benchmark
 .PHONY: raytrace check-raytrace check-raytrace-host check-temporal-tools check-reef check-spheres check-ocean-drive check-snapshot-inspect check-visual
 
 # Build native artifacts in parallel (honoring -j), then run verification stages sequentially
-# so shared SwiftPM test scratch, Metal shader staging, and WindowServer host tests never race.
+# so the SwiftPM scratch directory and shader staging in this worktree never race.
 ci:
 	$(MAKE) shaders saver $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-config $(TOOLS_DIR)/asciine-lifecycle-check
-	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-raytrace-host check-reef check-spheres check-ocean-drive check-snapshot-inspect
+	$(MAKE) -j1 lint format typecheck unused test-all check-raytrace check-reef check-spheres check-ocean-drive check-snapshot-inspect
 
 test: $(TOOLS_DIR)/asciine-config
-	ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST)
+	env -u ASCIINE_RUN_HOST -u ASCIINE_RUN_METAL -u ASCIINE_RENDER_BIN \
+		ASCIINE_CONFIG_BIN="$(abspath $(TOOLS_DIR)/asciine-config)" $(SWIFT_TEST)
 
 test-all: shaders
 	$(MAKE) -j1 test
@@ -63,8 +64,15 @@ check: check-selection check-host
 check-host: $(SAVER) $(TOOLS_DIR)/asciine-host $(TOOLS_DIR)/asciine-lifecycle-check
 	sh Tools/testing/check-packaged-host.sh "$(abspath $(SAVER))"
 
-test-host: check-host
+test-host:
+	$(MAKE) -j1 check-host check-raytrace-host
 	sh Tools/testing/run-integration.sh AsciineHostTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
+
+test-foreground:
+	@test "$$ASCIINE_FOREGROUND_AUTHORIZED" = 1 || { \
+		echo 'Foreground tests can take focus and capture the pointer. With the desktop owner’s permission, run ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground.' >&2; exit 1; }
+	$(MAKE) $(TOOLS_DIR)/asciine-lifecycle-check
+	sh Tools/testing/check-packaged-host.sh --foreground
 
 raytrace: $(TOOLS_DIR)/asciine-render $(TOOLS_DIR)/asciine-host | $(TOOL_SHADERS)
 

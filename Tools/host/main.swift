@@ -198,6 +198,19 @@ if let fpsBackend {
 
 atexit { cleanupEphemeralSettings() }
 
+let nonInteractive = frames > 0 && fpsBackend == nil && !options
+if nonInteractive {
+    // Observe transitions for the life of this subprocess, including between timer samples.
+    for name in [
+        NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+        NSWindow.didBecomeMainNotification,
+    ] {
+        _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notification in
+            hostFail("Frame verification received unexpected AppKit notification \(notification.name.rawValue).")
+        }
+    }
+}
+
 guard let bundle = Bundle(path: path), bundle.load(),
     let cls = bundle.principalClass as? ScreenSaverView.Type
 else {
@@ -268,7 +281,17 @@ if let fpsTrialHome {
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(hidden ? .prohibited : .regular)
+if nonInteractive {
+    guard CGSessionCopyCurrentDictionary() != nil, !NSScreen.screens.isEmpty else {
+        hostFail("Frame verification requires a graphical login session.")
+    }
+    if app.activationPolicy() != .prohibited { app.setActivationPolicy(.prohibited) }
+    guard app.activationPolicy() == .prohibited else {
+        hostFail("Could not prohibit activation for frame verification.")
+    }
+} else {
+    app.setActivationPolicy(hidden ? .prohibited : .regular)
+}
 
 if interactiveDevelopmentMode {
     let initialRect = NSRect(origin: .zero, size: NSSize(width: 960, height: 640))
@@ -364,10 +387,10 @@ if options {
     app.run()
 }
 
-if hidden {
+if fpsBackend != nil {
     window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
     window.orderBack(nil)
-} else {
+} else if !hidden {
     window.center()
     window.makeKeyAndOrderFront(nil)
     app.activate(ignoringOtherApps: true)
@@ -382,6 +405,13 @@ views.forEach { diagnostics.apply(to: $0) }
 let began = Date()
 let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     guard frames > 0 else { return }
+    if nonInteractive {
+        guard app.activationPolicy() == .prohibited, !app.isActive,
+            app.keyWindow == nil, app.mainWindow == nil,
+            app.windows.allSatisfy({ !$0.isVisible && !$0.isKeyWindow && !$0.isMainWindow }),
+            !window.acceptsMouseMovedEvents
+        else { hostFail("Frame verification unexpectedly presented or focused an AppKit window.") }
+    }
     let shown = views.map { ($0.value(forKey: "framesDrawn") as? Int) ?? -1 }.min() ?? -1
     let waited = Date().timeIntervalSince(began)
     if shown >= frames || waited > 10 {
@@ -406,6 +436,12 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             String(
                 format: "%d frames reached the layer in %.1f s; configure sheet: %@", shown, waited,
                 sheet ? "yes" : "no"))
+        if nonInteractive {
+            guard app.windows.allSatisfy({ !$0.isVisible }) else {
+                hostFail("Reading the configure sheet presented an AppKit window.")
+            }
+            print("AppKit inactive; windows unordered and without focus.")
+        }
         hostExit(shown >= frames && agrees ? 0 : 1)
     }
 }

@@ -62,16 +62,17 @@ help:
 		'Verification:' \
 		'  make test               Run optimized headless Swift tests' \
 		'  make test-metal         Run offscreen Metal GPU integration tests' \
-		'  make test-host          Run graphical native host and packaged saver tests' \
-		'  make test-all           Run headless, Metal, and host test suites' \
-		'  make ci                 Run full static analysis, tests, and parity (no historical captures required)' \
+		'  make test-host          Run non-interactive AppKit and packaged saver tests' \
+		'  make test-all           Run all non-interactive test suites' \
+		'  make ci                 Run non-interactive static analysis, tests, and same-build parity' \
+		'  ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground  Run foreground smoke tests with the desktop owner’s permission' \
 		'  make check-visual       Compare VISUAL_SCENE (default: aquarium) against VISUAL_REFERENCE (default: Tests/visual/reference/<scene>)' \
 		'  build/asciine-render snapshot <capture|compare|inspect> ...  Manage captures (see docs/visual-regression.md)' \
 		'  make check-reef         Run Aquarium CPU/GPU parity checks' \
 		'  make check-spheres      Run Spheres CPU/GPU and spanning parity checks' \
 		'  make check-ocean-drive  Run Ocean Drive parity and CLI capture checks' \
 		'  make check-raytrace     Run Metal path tracing, preview, and temporal diagnostic checks' \
-		'  make check-raytrace-host Run packaged saver path-tracing host lifecycle checks' \
+		'  make check-raytrace-host Run non-interactive packaged saver path-tracing lifecycle checks' \
 		'  make check-snapshot-inspect Run offline snapshot inspection CLI checks' \
 		'  make check-weather      Run headless Ocean Drive weather tests' \
 		'  make check-traffic      Run headless Ocean Drive traffic tests' \

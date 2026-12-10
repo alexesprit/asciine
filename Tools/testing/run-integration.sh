@@ -68,4 +68,8 @@ run_tests --skip-build --disable-xctest --filter "$filter" >"$report/executed" 2
 cat "$report/executed"
 executed=$(awk '/^◇ Test .* started\.$/ && !/^◇ Test (case |run started)/ { count++ } END { print count+0 }' "$report/executed")
 printf '%s selected %s, executed %s\n' "$suite" "$selected" "$executed"
+if awk '$2 == "Test" && / skipped[:.]?( |$)/ { skipped = 1 } END { exit !skipped }' "$report/executed"; then
+    printf 'Required integration suite %s reported a skipped test\n' "$suite" >&2
+    exit 1
+fi
 test "$status" -eq 0 && test "$selected" -eq "$executed"

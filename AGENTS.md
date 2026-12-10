@@ -33,7 +33,7 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make bootstrap` | Installs Homebrew dev dependencies (`Brewfile`), Python dev environment (`uv`), and Git hooks. |
 | `make run` | Opens the local working-tree saver in the interactive standalone development app with isolated development settings. |
 | `make run-screensaver` | Installs, selects, and starts the production system screensaver. |
-| `make ci` | Runs lint, formatting, Python typechecking, unused-code analysis, full test suites and same-build parity checks without historical references. |
+| `make ci` | Runs non-interactive static analysis, test suites, and same-build parity checks. |
 | `make lint` | Runs SwiftLint on Swift sources/tools/tests, Ruff on Blender Python scripts, and rumdl on repository Markdown. |
 | `make lint:fix` | Applies supported SwiftLint, Ruff, and rumdl fixes and checks for remaining violations. |
 | `make format` | Checks `swift-format`, Ruff, and rumdl formatting without modifying files. |
@@ -42,8 +42,9 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make unused` | Runs Periphery across engine, SwiftPM tools, and host targets and fails on unused-code findings. |
 | `make test` | Runs optimized headless Swift tests. |
 | `make test-metal` | Runs offscreen Metal GPU integration tests. |
-| `make test-host` | Runs graphical native host and packaged saver lifecycle tests. |
-| `make test-all` | Runs `test`, `test-metal`, and `test-host`. |
+| `make test-host` | Runs non-interactive AppKit and packaged saver tests in a graphical login session. |
+| `make test-all` | Runs all non-interactive suites (`test`, `test-metal`, and `test-host`). |
+| `make test-foreground` | Runs foreground AppKit smoke tests. Explicit desktop-owner authorization is required. |
 | `make check` | Runs the screensaver smoke tests. |
 | `make check-weather` | Runs the headless Ocean Drive weather and rain trajectory checks. |
 | `make check-traffic` | Runs the headless Ocean Drive traffic checks. |
@@ -54,6 +55,8 @@ Write commit subjects in the imperative mood. Start with a capitalized verb, suc
 | `make dmg` | Builds the distributable `build/Asciine.dmg`. |
 
 Periphery exceptions live next to the declarations they cover, including buffers read by Metal shaders. Check macOS and Metal runtime usage before removing a flagged declaration.
+
+Run `ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground` only when the desktop owner explicitly authorizes foreground execution. Get explicit authorization before verifying with the physical displays or the installed system screensaver. Keep routine test and CI targets non-interactive, including their subprocesses.
 
 # Visual regression checks
 

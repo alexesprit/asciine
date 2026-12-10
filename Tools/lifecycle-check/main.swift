@@ -2,7 +2,10 @@ import AppKit
 import AsciineHostUI
 @testable import AsciineEngine
 
+private var closeCaptureWindow: (() -> Void)?
+
 private func fail(_ message: String) -> Never {
+    closeCaptureWindow?()
     FileHandle.standardError.write(Data("\(message)\n".utf8))
     exit(1)
 }
@@ -43,6 +46,7 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
 var arguments = Array(CommandLine.arguments.dropFirst())
 var settingsOverride: String?
 var runPathTracing = false
+var runForeground = false
 while !arguments.isEmpty {
     let arg = arguments.removeFirst()
     switch arg {
@@ -51,12 +55,44 @@ while !arguments.isEmpty {
         settingsOverride = arguments.removeFirst()
     case "--path-tracing":
         runPathTracing = true
+    case "--foreground":
+        runForeground = true
     default:
         fail("Unknown lifecycle-check option \(arg).")
     }
 }
+guard !(runForeground && runPathTracing) else {
+    fail("Use --foreground or --path-tracing separately. Foreground checks include the path-tracing Options sheet.")
+}
+let foregroundLock: FileHandle?
+if runForeground {
+    guard ProcessInfo.processInfo.environment["ASCIINE_FOREGROUND_AUTHORIZED"] == "1" else {
+        fail("With the desktop owner's permission, run ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground.")
+    }
+    do {
+        foregroundLock = try acquireForegroundLock()
+    } catch let error as POSIXError where error.code == .EWOULDBLOCK {
+        fail("Another Asciine foreground test holds the desktop lock. Let that run finish before trying again.")
+    } catch {
+        fail("Could not acquire the Asciine foreground desktop lock: \(error.localizedDescription)")
+    }
+} else {
+    foregroundLock = nil
+}
 guard let settingsOverride, !settingsOverride.isEmpty else {
     fail("Pass --settings PATH (or run via make test-host) to isolate lifecycle settings.")
+}
+if !runForeground {
+    for name in [
+        NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+        NSWindow.didBecomeMainNotification,
+    ] {
+        _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notification in
+            fail(
+                "Non-interactive lifecycle check received unexpected AppKit notification \(notification.name.rawValue)."
+            )
+        }
+    }
 }
 let configuredFile: URL
 do {
@@ -73,17 +109,47 @@ guard AsciineView.hostLifecycle == .systemScreenSaver else {
 guard AsciineView.configureHostLifecycle(.standalone), AsciineView.hostLifecycle == .standalone else {
     fail("Could not configure standalone host lifecycle before view initialization.")
 }
-NSApplication.shared.setActivationPolicy(.prohibited)
+let app = NSApplication.shared
+guard CGSessionCopyCurrentDictionary() != nil, !NSScreen.screens.isEmpty else {
+    fail("Native lifecycle checks require a graphical login session.")
+}
+// Keep foreground windows in one activation policy. Switching through .prohibited
+// between Options and the development controller can leave its window occluded.
+let activationPolicy: NSApplication.ActivationPolicy = runForeground ? .regular : .prohibited
+if app.activationPolicy() != activationPolicy { app.setActivationPolicy(activationPolicy) }
+guard app.activationPolicy() == activationPolicy else {
+    fail("Could not set the lifecycle check's AppKit activation policy to \(activationPolicy).")
+}
+
+private func verifyInactiveWindows() {
+    guard NSApp.activationPolicy() == .prohibited, !NSApp.isActive, NSApp.keyWindow == nil, NSApp.mainWindow == nil,
+        NSApp.windows.allSatisfy({ !$0.isVisible && !$0.isKeyWindow && !$0.isMainWindow })
+    else { fail("Non-interactive lifecycle verification presented or focused an AppKit window.") }
+    print("AppKit inactive; windows unordered and without focus.")
+}
+
+if runForeground {
+    withExtendedLifetime(foregroundLock) {
+        checkStandaloneWillStopIsolation()
+        checkOptionsPreview()
+        checkOptionsPreview(pathTracing: true)
+        checkDevelopmentWindowLifecycle(foreground: true)
+        print("Development window visibility, hide, minimize and close passed.")
+        checkDevelopmentFlyCamera()
+    }
+    print("Foreground Options, development window lifecycle and fly-camera checks passed.")
+    exit(0)
+}
 if runPathTracing {
     checkPathTracingLifetime()
-    checkOptionsPreview(pathTracing: true)
+    verifyInactiveWindows()
     exit(0)
 }
 checkLifetime(size: NSSize(width: 640, height: 400), thumbnail: false)
 checkLifetime(size: NSSize(width: 320, height: 200), thumbnail: true)
 print("CPU stop and same-size restart passed for full-size and thumbnail views.")
 
-private func checkHostContextLockAndWillStopIsolation(settingsPath: String) {
+private func checkHostContextLock(settingsPath: String) {
     // Once a view has initialized, dynamic reconfiguration to a different context must be refused.
     guard !AsciineView.configureSettingsContext("development", path: nil),
         !AsciineView.configureHostLifecycle("systemScreenSaver"),
@@ -92,7 +158,9 @@ private func checkHostContextLockAndWillStopIsolation(settingsPath: String) {
     else {
         fail("Post-init host/settings context lock did not enforce immutability or idempotency.")
     }
+}
 
+private func checkStandaloneWillStopIsolation() {
     guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), isPreview: false),
         let renderer = view.renderer
     else { fail("Could not initialize standalone view for willstop check.") }
@@ -113,13 +181,13 @@ private func checkHostContextLockAndWillStopIsolation(settingsPath: String) {
         fail("Standalone view stopped drawing after com.apple.screensaver.willstop.")
     }
     view.stopAnimation()
+    print("Standalone willstop isolation passed.")
 }
 
-checkHostContextLockAndWillStopIsolation(settingsPath: settingsOverride)
-print("Post-init context locking and standalone willstop isolation passed.")
+checkHostContextLock(settingsPath: settingsOverride)
+print("Post-init context locking passed.")
 
 private func checkOptionsPreview(pathTracing: Bool = false) {
-    NSApp.setActivationPolicy(.accessory)
     Settings.scene = pathTracing ? .spheres : .aquarium
     Settings.backend = pathTracing ? .gpu : .cpu
     Settings.technique = .rasterization
@@ -195,13 +263,10 @@ private func checkOptionsPreview(pathTracing: Bool = false) {
         }
     }
     withExtendedLifetime(sheet) { NSApp.run() }
-    NSApp.setActivationPolicy(.prohibited)
     Settings.cellScale = .normal
     Settings.technique = .rasterization
+    print("\(pathTracing ? "Path-traced" : "Raster") Options preview and teardown passed.")
 }
-
-checkOptionsPreview()
-print("Options preview started, applied character size live and stopped when hidden.")
 
 private func checkSharedLifetime() {
     let layout = "Tests/layouts/horizontal.json"
@@ -477,16 +542,129 @@ private func checkOceanWeatherSidebar(in root: NSView, view: AsciineView) {
     guard street.weather.override == nil else { fail("Dynamic weather did not clear the preset and slider overrides.") }
 }
 
-private func checkDevelopmentWindowLifecycle() {
+private func checkAquariumControls(
+    in contentView: NSView, view: AsciineView, renderer: SceneRenderer, foreground: Bool,
+    pump: (TimeInterval, () -> Bool) -> Void
+) {
+    guard let reef = renderer.cpuScene as? ReefScene,
+        let settingsFile = Settings.file,
+        let diagnosticSettings = try? Data(contentsOf: settingsFile),
+        let backdrop = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+            $0.accessibilityLabel() == "Water gradient brightness"
+        }), let backdropAction = backdrop.action,
+        let direct = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+            $0.accessibilityLabel() == "Direct light"
+        }), let directAction = direct.action,
+        let reset = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
+            $0.title == "Reset Aquarium"
+        })
+    else { fail("Missing Aquarium diagnostic controls or settings snapshot.") }
+    let defaultLight = reef.diagnostics
+    guard defaultLight.directional == 4, defaultLight.sky == 0.18, defaultLight.sand == 2.4,
+        defaultLight.keySide == 0.65, defaultLight.exposure == 0.8, defaultLight.sandRamp, direct.doubleValue == 4
+    else { fail("Aquarium did not start with Grounded lighting.") }
+    // The diagnostic timer is started by showAndStart in the foreground check.
+    if foreground {
+        pump(0.5) { !backdrop.isHiddenOrHasHiddenAncestor }
+        guard !backdrop.isHiddenOrHasHiddenAncestor, direct.isHiddenOrHasHiddenAncestor else {
+            fail("Aquarium diagnostics must show backdrop and hide path-tracing controls in raster.")
+        }
+    }
+    view.applyDevelopmentPlayback(["paused": true])
+    let pose = reef.time
+    let camera = reef.cam
+    let civilTime = reef.environment.seconds
+    let backdropTop = reef.style.top
+    backdrop.doubleValue = 0.5
+    NSApp.sendAction(backdropAction, to: backdrop.target, from: backdrop)
+    view.animateOneFrame()
+    guard renderer.cpuScene === reef, reef.style.top == backdropTop * 0.5, reef.time == pose,
+        reef.cam == camera, reef.environment.seconds == civilTime
+    else { fail("Editing the Aquarium backdrop did not preserve the running scene.") }
+
+    if PathTracingUnavailable.check(renderer.device) == nil {
+        func drawDiagnosticFrame() {
+            let before = view.framesDrawn
+            view.animateOneFrame()
+            pump(3) {
+                if view.framesDrawn > before { return true }
+                view.animateOneFrame()
+                return view.framesDrawn > before
+            }
+            guard view.framesDrawn > before else {
+                fail(
+                    "Aquarium diagnostic frame did not draw (animating: \(view.isAnimating), technique: \(renderer.technique), setup failure: \(renderer.traceSetupFailure ?? "none"))."
+                )
+            }
+        }
+
+        view.applyDevelopmentPlayback(["paused": true, "renderTechnique": "path-tracing"])
+        drawDiagnosticFrame()
+        if foreground {
+            pump(2) { !direct.isHiddenOrHasHiddenAncestor }
+            guard !direct.isHiddenOrHasHiddenAncestor else { fail("Path-tracing controls did not appear.") }
+        }
+        guard let tracer = renderer.pathTracer else { fail("Aquarium path tracer did not start.") }
+        direct.doubleValue = 0.5
+        NSApp.sendAction(directAction, to: direct.target, from: direct)
+        drawDiagnosticFrame()
+        guard renderer.pathTracer === tracer, reef.time == pose,
+            reef.diagnostics.directional == 0.5
+        else {
+            fail(
+                "Aquarium light update failed (reused tracer: \(renderer.pathTracer === tracer), held pose: \(reef.time == pose), directional: \(reef.diagnostics.directional))."
+            )
+        }
+
+        guard
+            let exposure = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
+                $0.accessibilityLabel() == "Exposure"
+            }), let exposureAction = exposure.action, exposure.doubleValue == 0.8
+        else {
+            fail("Aquarium exposure did not start at the Grounded default.")
+        }
+        exposure.doubleValue = 1
+        NSApp.sendAction(exposureAction, to: exposure.target, from: exposure)
+        drawDiagnosticFrame()
+        guard let replacement = renderer.pathTracer, replacement !== tracer, reef.diagnostics.exposure == 1,
+            reef.time == pose, reef.cam == camera, reef.environment.seconds == civilTime
+        else { fail("Editing Aquarium exposure did not rebuild the tracer while preserving playback.") }
+
+        guard
+            let waterOptics = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
+                $0.title == "Water optics"
+            }), waterOptics.state == .on, !foreground || !waterOptics.isHiddenOrHasHiddenAncestor
+        else { fail("Aquarium water optics should be on by default.") }
+        waterOptics.performClick(nil)
+        drawDiagnosticFrame()
+        guard let bypass = renderer.pathTracer, bypass !== replacement, !bypass.hasVolumeRadiance,
+            !reef.diagnostics.waterOptics, reef.time == pose,
+            reef.cam == camera, reef.environment.seconds == civilTime
+        else { fail("Disabling water optics did not redraw the paused scene without water scattering.") }
+        waterOptics.performClick(nil)
+        drawDiagnosticFrame()
+        guard let restored = renderer.pathTracer, restored !== bypass, restored.hasVolumeRadiance,
+            reef.diagnostics.waterOptics
+        else { fail("Enabling water optics did not restore water scattering.") }
+        waterOptics.performClick(nil)
+    }
+
+    reset.performClick(nil)
+    guard reef.diagnostics == ReefRenderParameters(), reef.style.top == backdropTop,
+        backdrop.doubleValue == 1, direct.doubleValue == 4,
+        (try? Data(contentsOf: settingsFile)) == diagnosticSettings
+    else { fail("Reset Aquarium did not restore production defaults or changed persisted settings.") }
+    view.applyDevelopmentPlayback(nil)
+}
+
+private func checkDevelopmentWindowLifecycle(foreground: Bool) {
     Settings.scene = .aquarium
     Settings.backend = .cpu
     Settings.technique = .rasterization
     Settings.cellScale = .normal
     Settings.glyphStyle = .classic
 
-    NSApp.setActivationPolicy(.regular)
     defer {
-        NSApp.setActivationPolicy(.prohibited)
         Settings.scene = .aquarium
         Settings.backend = .cpu
         Settings.technique = .rasterization
@@ -547,120 +725,23 @@ private func checkDevelopmentWindowLifecycle() {
     }
 
     // 2. Show window and verify live animation starts.
-    controller.showAndStart()
+    if foreground {
+        controller.showAndStart()
+    } else {
+        window.contentView?.layoutSubtreeIfNeeded()
+        view.startAnimation()
+        view.animateOneFrame()
+    }
     pump(1.5) { view.isAnimating && view.framesDrawn > 0 }
     guard view.isAnimating, view.framesDrawn > 0 else {
         fail(
-            "Development window did not start animating when shown (isAnimating=\(view.isAnimating), framesDrawn=\(view.framesDrawn), visible=\(window.isVisible), occluded=\(!window.occlusionState.contains(.visible)), bounds=\(view.bounds), canvas=\(view.subviews.first?.bounds ?? .zero), root=\(contentView.bounds))."
+            "Development window did not start animating (foreground=\(foreground), appActive=\(NSApp.isActive), appHidden=\(NSApp.isHidden), key=\(window.isKeyWindow), isAnimating=\(view.isAnimating), framesDrawn=\(view.framesDrawn), visible=\(window.isVisible), occluded=\(!window.occlusionState.contains(.visible)), bounds=\(view.bounds), canvas=\(view.subviews.first?.bounds ?? .zero), root=\(contentView.bounds))."
         )
     }
     let initialScene = renderer.cpuScene
     guard initialScene is ReefScene else { fail("Expected initial ReefScene in development window.") }
 
-    guard let reef = initialScene as? ReefScene,
-        let settingsFile = Settings.file,
-        let diagnosticSettings = try? Data(contentsOf: settingsFile),
-        let backdrop = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
-            $0.accessibilityLabel() == "Water gradient brightness"
-        }), let backdropAction = backdrop.action,
-        let direct = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
-            $0.accessibilityLabel() == "Direct light"
-        }), let directAction = direct.action,
-        let reset = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
-            $0.title == "Reset Aquarium"
-        })
-    else { fail("Missing Aquarium diagnostic controls or settings snapshot.") }
-    let defaultLight = reef.diagnostics
-    guard defaultLight.directional == 4, defaultLight.sky == 0.18, defaultLight.sand == 2.4,
-        defaultLight.keySide == 0.65, defaultLight.exposure == 0.8, defaultLight.sandRamp, direct.doubleValue == 4
-    else { fail("Aquarium did not start with Grounded lighting.") }
-    pump(0.5) { !backdrop.isHiddenOrHasHiddenAncestor }
-    guard !backdrop.isHiddenOrHasHiddenAncestor, direct.isHiddenOrHasHiddenAncestor else {
-        fail("Aquarium diagnostics must show backdrop and hide path-tracing controls in raster.")
-    }
-    view.applyDevelopmentPlayback(["paused": true])
-    let pose = reef.time
-    let camera = reef.cam
-    let civilTime = reef.environment.seconds
-    let backdropTop = reef.style.top
-    backdrop.doubleValue = 0.5
-    NSApp.sendAction(backdropAction, to: backdrop.target, from: backdrop)
-    view.animateOneFrame()
-    guard renderer.cpuScene === reef, reef.style.top == backdropTop * 0.5, reef.time == pose,
-        reef.cam == camera, reef.environment.seconds == civilTime
-    else { fail("Editing the Aquarium backdrop did not preserve the running scene.") }
-
-    if PathTracingUnavailable.check(renderer.device) == nil {
-        func drawDiagnosticFrame() {
-            let before = view.framesDrawn
-            view.animateOneFrame()
-            pump(3) {
-                if view.framesDrawn > before { return true }
-                view.animateOneFrame()
-                return view.framesDrawn > before
-            }
-            guard view.framesDrawn > before else {
-                fail(
-                    "Aquarium diagnostic frame did not draw (animating: \(view.isAnimating), technique: \(renderer.technique), setup failure: \(renderer.traceSetupFailure ?? "none"))."
-                )
-            }
-        }
-
-        view.applyDevelopmentPlayback(["paused": true, "renderTechnique": "path-tracing"])
-        drawDiagnosticFrame()
-        pump(2) { !direct.isHiddenOrHasHiddenAncestor }
-        guard !direct.isHiddenOrHasHiddenAncestor else { fail("Path-tracing controls did not appear.") }
-        guard let tracer = renderer.pathTracer else { fail("Aquarium path tracer did not start.") }
-        direct.doubleValue = 0.5
-        NSApp.sendAction(directAction, to: direct.target, from: direct)
-        drawDiagnosticFrame()
-        guard renderer.pathTracer === tracer, reef.time == pose,
-            reef.diagnostics.directional == 0.5
-        else {
-            fail(
-                "Aquarium light update failed (reused tracer: \(renderer.pathTracer === tracer), held pose: \(reef.time == pose), directional: \(reef.diagnostics.directional))."
-            )
-        }
-
-        guard
-            let exposure = allViews(contentView).compactMap({ $0 as? NSSlider }).first(where: {
-                $0.accessibilityLabel() == "Exposure"
-            }), let exposureAction = exposure.action, exposure.doubleValue == 0.8
-        else {
-            fail("Aquarium exposure did not start at the Grounded default.")
-        }
-        exposure.doubleValue = 1
-        NSApp.sendAction(exposureAction, to: exposure.target, from: exposure)
-        drawDiagnosticFrame()
-        guard let replacement = renderer.pathTracer, replacement !== tracer, reef.diagnostics.exposure == 1,
-            reef.time == pose, reef.cam == camera, reef.environment.seconds == civilTime
-        else { fail("Editing Aquarium exposure did not rebuild the tracer while preserving playback.") }
-
-        guard
-            let waterOptics = allViews(contentView).compactMap({ $0 as? NSButton }).first(where: {
-                $0.title == "Water optics"
-            }), waterOptics.state == .on, !waterOptics.isHiddenOrHasHiddenAncestor
-        else { fail("Aquarium water optics should be on by default.") }
-        waterOptics.performClick(nil)
-        drawDiagnosticFrame()
-        guard let bypass = renderer.pathTracer, bypass !== replacement, !bypass.hasVolumeRadiance,
-            !reef.diagnostics.waterOptics, reef.time == pose,
-            reef.cam == camera, reef.environment.seconds == civilTime
-        else { fail("Disabling water optics did not redraw the paused scene without water scattering.") }
-        waterOptics.performClick(nil)
-        drawDiagnosticFrame()
-        guard let restored = renderer.pathTracer, restored !== bypass, restored.hasVolumeRadiance,
-            reef.diagnostics.waterOptics
-        else { fail("Enabling water optics did not restore water scattering.") }
-        waterOptics.performClick(nil)
-    }
-
-    reset.performClick(nil)
-    guard reef.diagnostics == ReefRenderParameters(), reef.style.top == backdropTop,
-        backdrop.doubleValue == 1, direct.doubleValue == 4,
-        (try? Data(contentsOf: settingsFile)) == diagnosticSettings
-    else { fail("Reset Aquarium did not restore production defaults or changed persisted settings.") }
-    view.applyDevelopmentPlayback(nil)
+    checkAquariumControls(in: contentView, view: view, renderer: renderer, foreground: foreground, pump: pump)
 
     // 3. Live scene, backend, and technique switching through shared sidebar controls.
     let popups = settingsView.stack.arrangedSubviews
@@ -683,8 +764,16 @@ private func checkDevelopmentWindowLifecycle() {
         spheresScene !== initialScene
     else { fail("Sidebar scene switch did not update persisted settings or live scene.") }
 
-    pump(0.5) { backdrop.isHiddenOrHasHiddenAncestor }
-    guard backdrop.isHiddenOrHasHiddenAncestor, view.aquariumDiagnosticSummary() == nil,
+    func aquariumControlsHidden() -> Bool {
+        allViews(contentView).compactMap { $0 as? NSSlider }.first {
+            $0.accessibilityLabel() == "Water gradient brightness"
+        }?.isHiddenOrHasHiddenAncestor == true
+    }
+    if foreground {
+        pump(0.5, until: aquariumControlsHidden)
+        guard aquariumControlsHidden() else { fail("Spheres showed Aquarium controls.") }
+    }
+    guard view.aquariumDiagnosticSummary() == nil,
         view.timeOfDayDiagnosticSummary() == nil
     else { fail("Spheres exposed Aquarium or civil-time controls.") }
 
@@ -733,9 +822,12 @@ private func checkDevelopmentWindowLifecycle() {
     scenePopup.selectItem(withTitle: "Ocean Drive")
     NSApp.sendAction(sceneAction, to: scenePopup.target, from: scenePopup)
     view.animateOneFrame()
-    pump(0.35)
+    if foreground {
+        pump(0.5, until: aquariumControlsHidden)
+        guard aquariumControlsHidden() else { fail("Ocean Drive showed Aquarium controls.") }
+    }
     checkOceanWeatherSidebar(in: contentView, view: view)
-    guard backdrop.isHiddenOrHasHiddenAncestor, view.aquariumDiagnosticSummary() == nil,
+    guard view.aquariumDiagnosticSummary() == nil,
         view.timeOfDayDiagnosticSummary() != nil
     else { fail("Ocean Drive exposed Aquarium controls or lost its civil-time controls.") }
     scenePopup.selectItem(withTitle: "Spheres")
@@ -763,51 +855,59 @@ private func checkDevelopmentWindowLifecycle() {
     }
     view.animateOneFrame()
 
-    // 8. Real occlusion (orderOut) stops animation and freezes frame count; re-showing resumes.
-    window.orderOut(nil)
-    pump(0.5) { !view.isAnimating }
-    guard !view.isAnimating, renderer.cpuScene == nil, renderer.pathTracer == nil else {
-        fail("Ordering development window out did not stop animation or release resources.")
-    }
-    let frozenAfterOrderOut = view.framesDrawn
-    pump(0.15)
-    guard view.framesDrawn == frozenAfterOrderOut else { fail("Hidden development window kept drawing frames.") }
+    if foreground {
+        // 8. Real occlusion (orderOut) stops animation and freezes frame count; re-showing resumes.
+        window.orderOut(nil)
+        pump(0.5) { !view.isAnimating }
+        guard !view.isAnimating, renderer.cpuScene == nil, renderer.pathTracer == nil else {
+            fail("Ordering development window out did not stop animation or release resources.")
+        }
+        let frozenAfterOrderOut = view.framesDrawn
+        pump(0.15)
+        guard view.framesDrawn == frozenAfterOrderOut else { fail("Hidden development window kept drawing frames.") }
 
-    controller.showAndStart()
-    pump(1.0) { view.isAnimating && view.framesDrawn > frozenAfterOrderOut }
-    guard view.isAnimating, view.framesDrawn > frozenAfterOrderOut else {
-        fail("Development window did not resume drawing after becoming visible again.")
-    }
+        controller.showAndStart()
+        pump(1.0) { view.isAnimating && view.framesDrawn > frozenAfterOrderOut }
+        guard view.isAnimating, view.framesDrawn > frozenAfterOrderOut else {
+            fail("Development window did not resume drawing after becoming visible again.")
+        }
 
-    // 9. App hide / unhide pauses and resumes animation.
-    controller.applicationDidHide(Notification(name: NSApplication.didHideNotification))
-    guard !view.isAnimating else { fail("applicationDidHide did not stop development animation.") }
-    let frozenWhileHidden = view.framesDrawn
-    pump(0.15)
-    guard view.framesDrawn == frozenWhileHidden else { fail("Hidden app kept drawing frames.") }
-    controller.applicationDidUnhide(Notification(name: NSApplication.didUnhideNotification))
-    pump(0.8) { view.isAnimating && view.framesDrawn > frozenWhileHidden }
-    guard view.isAnimating, view.framesDrawn > frozenWhileHidden else {
-        fail("applicationDidUnhide did not resume development animation.")
-    }
+        // 9. App hide / unhide pauses and resumes animation.
+        NSApp.hide(nil)
+        pump(1) { NSApp.isHidden && !view.isAnimating }
+        guard NSApp.isHidden, !view.isAnimating else { fail("Hiding the app did not stop development animation.") }
+        let frozenWhileHidden = view.framesDrawn
+        pump(0.15)
+        guard view.framesDrawn == frozenWhileHidden else { fail("Hidden app kept drawing frames.") }
+        NSApp.unhide(nil)
+        pump(1) { !NSApp.isHidden && view.isAnimating && view.framesDrawn > frozenWhileHidden }
+        guard !NSApp.isHidden, view.isAnimating, view.framesDrawn > frozenWhileHidden else {
+            fail("Unhiding the app did not resume development animation.")
+        }
 
-    // 10. Real window miniaturize / deminiaturize pauses and resumes animation.
-    window.miniaturize(nil)
-    pump(1.5) { window.isMiniaturized && !view.isAnimating }
-    guard window.isMiniaturized, !view.isAnimating else {
-        fail("Miniaturizing development window did not pause animation.")
-    }
-    let frozenWhileMinimized = view.framesDrawn
-    pump(0.15)
-    guard view.framesDrawn == frozenWhileMinimized else { fail("Minimized development window kept drawing frames.") }
-    window.deminiaturize(nil)
-    pump(1.5) { !window.isMiniaturized && view.isAnimating && view.framesDrawn > frozenWhileMinimized }
-    guard !window.isMiniaturized, view.isAnimating, view.framesDrawn > frozenWhileMinimized else {
-        fail("Deminiaturizing development window did not resume animation.")
-    }
+        // 10. Real window miniaturize / deminiaturize pauses and resumes animation.
+        window.miniaturize(nil)
+        pump(1.5) { window.isMiniaturized && !view.isAnimating }
+        guard window.isMiniaturized, !view.isAnimating else {
+            fail("Miniaturizing development window did not pause animation.")
+        }
+        let frozenWhileMinimized = view.framesDrawn
+        pump(0.15)
+        guard view.framesDrawn == frozenWhileMinimized else {
+            fail("Minimized development window kept drawing frames.")
+        }
+        window.deminiaturize(nil)
+        pump(1.5) { !window.isMiniaturized && view.isAnimating && view.framesDrawn > frozenWhileMinimized }
+        guard !window.isMiniaturized, view.isAnimating, view.framesDrawn > frozenWhileMinimized else {
+            fail("Deminiaturizing development window did not resume animation.")
+        }
 
-    // 11. Closing the window stops animation and releases resources cleanly.
-    window.performClose(nil)
+        // 11. Closing the window stops animation and releases resources cleanly.
+        window.performClose(nil)
+    } else {
+        verifyInactiveWindows()
+        window.close()
+    }
     pump(0.5) { !view.isAnimating }
     guard !view.isAnimating, renderer.cpuScene == nil, renderer.pathTracer == nil else {
         fail("Closing development window did not stop animation or release resources.")
@@ -834,13 +934,11 @@ private func checkDevelopmentWindowLifecycle() {
         secondGlyphPopup?.titleOfSelectedItem == GlyphStyle.blocks.title
     else { fail("Persisted development settings were not restored on second window launch.") }
     secondController.window.close()
-    // Keep the regular app activation across both window checks; changing policy queues hide notifications.
-    checkDevelopmentFlyCamera()
 }
 
-checkDevelopmentWindowLifecycle()
-print(
-    "DevelopmentWindowController real AppKit lifecycle, sidebar, resize, hide/minimize/close, and persistence passed.")
+checkDevelopmentWindowLifecycle(foreground: false)
+verifyInactiveWindows()
+print("Unordered development window sidebar, resize, renderer changes, close and persistence passed.")
 
 private func checkDevelopmentFlyCamera() {
     final class KeyProbe: NSView {
@@ -856,8 +954,6 @@ private func checkDevelopmentFlyCamera() {
     Settings.scene = .aquarium
     Settings.backend = .cpu
     Settings.technique = .rasterization
-    NSApp.setActivationPolicy(.regular)
-    defer { NSApp.setActivationPolicy(.prohibited) }
     guard let view = AsciineView(frame: CGRect(x: 0, y: 0, width: 960, height: 640), isPreview: false) else {
         fail("Missing fly-camera preview.")
     }
@@ -869,14 +965,27 @@ private func checkDevelopmentFlyCamera() {
     defer { NSApp.delegate = nil }
     let probe = KeyProbe(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     window.contentView?.addSubview(probe)
-    defer { window.close() }
+    closeCaptureWindow = { window.close() }
+    defer { closeCaptureWindow?(); closeCaptureWindow = nil }
+    let focusTarget = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.titled], backing: .buffered,
+        defer: false)
+    focusTarget.isReleasedWhenClosed = false
+    focusTarget.center()
+    defer { focusTarget.close() }
     controller.showAndStart()
-    func pump(_ seconds: TimeInterval) {
+    var dispatchedKeys: Set<CGEventTimestamp> = []
+    func pump(_ seconds: TimeInterval = 2, until condition: () -> Bool) {
         let deadline = Date(timeIntervalSinceNow: seconds)
-        while Date() < deadline {
-            while let event = NSApp.nextEvent(
+        while !condition(), Date() < deadline {
+            if let event = NSApp.nextEvent(
                 matching: .any, until: Date(timeIntervalSinceNow: 0.005), inMode: .default, dequeue: true)
-            { NSApp.sendEvent(event) }
+            {
+                NSApp.sendEvent(event)
+                if (event.type == .keyDown || event.type == .keyUp), let timestamp = event.cgEvent?.timestamp {
+                    dispatchedKeys.insert(timestamp)
+                }
+            }
             view.animateOneFrame()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
         }
@@ -889,20 +998,36 @@ private func checkDevelopmentFlyCamera() {
     }
     @discardableResult
     func key(_ code: UInt16, type: NSEvent.EventType) -> CGEventTimestamp {
+        let characters = [13: "w", 49: " ", 35: "p", 15: "r", 53: "\u{1b}"][code]!
         guard
             let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters,
                 isARepeat: false, keyCode: code)
         else { fail("Could not create fly-camera key event.") }
         guard let timestamp = event.cgEvent?.timestamp else { fail("Missing synthetic keyboard timestamp.") }
         NSApp.postEvent(event, atStart: false)
         return timestamp
     }
+    func armCamera() {
+        let fly = button("Fly Camera")
+        // The scene can draw before the controller's diagnostic timer refreshes the checkbox.
+        pump { fly.isEnabled }
+        guard fly.isEnabled else { fail("Fly Camera did not become available.") }
+        if fly.state == .off { fly.performClick(nil) }
+        guard fly.state == .on else { fail("Fly Camera could not be armed.") }
+    }
     func capture() {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        pump(0.1)
+        let fly = button("Fly Camera")
+        pump { window.isKeyWindow && NSApp.isActive }
+        guard window.isKeyWindow, NSApp.isActive, fly.isEnabled, fly.state == .on,
+            !window.acceptsMouseMovedEvents
+        else {
+            fail("Fly-camera capture requires an active, key development window with Fly Camera armed.")
+        }
         let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         guard
             let click = NSEvent.mouseEvent(
@@ -911,33 +1036,49 @@ private func checkDevelopmentFlyCamera() {
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
         else { fail("Could not create viewport click.") }
         NSApp.postEvent(click, atStart: false)
-        pump(0.05)
+        pump { window.acceptsMouseMovedEvents }
         guard window.acceptsMouseMovedEvents else {
             fail(
                 "Viewport click did not capture fly-camera input: key=\(window.isKeyWindow), appActive=\(NSApp.isActive), fly=\(button("Fly Camera").state.rawValue), enabled=\(button("Fly Camera").isEnabled), diagnostics=\(view.developmentCameraDiagnostics())."
             )
         }
     }
-    // Restore the user's clipboard after checking the actual Copy action.
-    let clipboard =
-        NSPasteboard.general.pasteboardItems?.map { item in
-            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-        } ?? []
-    defer {
-        NSPasteboard.general.clearContents()
-        let items = clipboard.map { values in
-            let item = NSPasteboardItem()
-            values.forEach { item.setData($0.1, forType: $0.0) }
-            return item
+    func copyPose(expected: String) {
+        let pasteboard = NSPasteboard.general
+        let before = pasteboard.changeCount
+        guard let items = pasteboard.pasteboardItems else { fail("Could not read the pasteboard before copying.") }
+        let original = items.map { source in
+            let copy = NSPasteboardItem()
+            for type in source.types {
+                guard let data = source.data(forType: type), copy.setData(data, forType: type) else {
+                    fail(
+                        "Could not preserve pasteboard representation \(type.rawValue) before copying the camera pose.")
+                }
+            }
+            return copy
         }
-        NSPasteboard.general.writeObjects(items)
+        guard pasteboard.changeCount == before else { fail("The pasteboard changed while saving its contents.") }
+        button("Copy Camera Pose").performClick(nil)
+        // The Copy action clears the pasteboard once, then writes into that ownership generation.
+        let written = before + 1
+        guard pasteboard.changeCount == written, pasteboard.string(forType: .string) == expected else {
+            fail("The Copy action did not leave the expected camera instruction on the pasteboard.")
+        }
+        // Reading a representation can give another process time to take ownership.
+        guard pasteboard.changeCount == written else { return }
+        let restored = pasteboard.clearContents()
+        guard restored == written + 1, pasteboard.changeCount == restored else { return }
+        if !original.isEmpty, !pasteboard.writeObjects(original) {
+            fail("Could not restore the saved pasteboard representations.")
+        }
     }
-    pump(0.4)
     for choice in SceneChoice.allCases {
         Settings.scene = choice
-        view.restartSimulation()
+        controller.restartSimulation()
         view.applyDevelopmentPlayback(["paused": true])
-        pump(0.4)
+        pump {
+            view.renderer?.cpuScene != nil && button("Fly Camera").isEnabled
+        }
         guard let sceneRenderer = view.renderer, let scene = sceneRenderer.cpuScene else {
             fail(
                 "Missing \(choice) camera scene: animating=\(view.isAnimating), frames=\(view.framesDrawn), backend=\(view.renderedBackend ?? "none"), technique=\(view.renderedTechnique ?? "none")."
@@ -945,23 +1086,27 @@ private func checkDevelopmentFlyCamera() {
         }
         let authored = scene.cam
         let time = scene.time
-        button("Fly Camera").performClick(nil)
+        armCamera()
         capture()
-        window.makeFirstResponder(probe)
+        guard window.makeFirstResponder(probe), window.firstResponder === probe else {
+            fail("Could not install the keyboard routing probe.")
+        }
         probe.deliveredKeys.removeAll()
         // Non-camera keys are intentionally forwarded; desktop input can also arrive here.
         let forwarded = [UInt16(49), 35, 15].flatMap {
             [key($0, type: .keyDown), key($0, type: .keyUp)]
         }
         let movementDown = key(13, type: .keyDown)
-        pump(0.12)
+        pump { scene.cam.pos != authored.pos || !window.acceptsMouseMovedEvents }
         let movementUp = key(13, type: .keyUp)
-        pump(0.05)
-        guard scene.cam.pos != authored.pos, scene.time == time else {
+        pump { dispatchedKeys.contains(movementUp) }
+        guard dispatchedKeys.contains(movementUp), scene.cam.pos != authored.pos, scene.time == time,
+            window.acceptsMouseMovedEvents
+        else {
             fail("Fly camera did not move independently of paused playback in \(choice).")
         }
         let escape = key(53, type: .keyDown)
-        pump(0.05)
+        pump { dispatchedKeys.contains(escape) }
         // AppKit round-trips integer CG timestamps, not the original floating-point seconds.
         let consumed = Set([movementDown, movementUp, escape])
         let leaked = probe.deliveredKeys.filter { consumed.contains($0.timestamp) }
@@ -974,21 +1119,32 @@ private func checkDevelopmentFlyCamera() {
                 "Unrelated Space/P/R keys did not reach the normal responder in \(choice): posted=\(forwarded), delivered=\(probe.deliveredKeys)."
             )
         }
-        guard !window.acceptsMouseMovedEvents else { fail("Escape did not release camera capture.") }
-        let framing = scene.cam
-        button("Copy Camera Pose").performClick(nil)
-        guard let copied = NSPasteboard.general.string(forType: .string),
-            copied == CameraPose(framing).instruction(scene: choice), copied.contains(choice.rawValue)
-        else { fail("Clipboard does not contain the final absolute camera instruction for \(choice).") }
+        guard dispatchedKeys.contains(escape), !window.acceptsMouseMovedEvents else {
+            fail("The posted Escape event did not release camera capture.")
+        }
+        let instructionToCopy = CameraPose(scene.cam).instruction(scene: choice)
+        guard instructionToCopy.contains(choice.rawValue) else { fail("Camera instruction omits the scene name.") }
+        copyPose(expected: instructionToCopy)
         capture()
+        let beforeFocusLoss = scene.cam.pos
         key(13, type: .keyDown)
-        pump(0.05)
-        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
-        pump(0.05)
-        guard !window.acceptsMouseMovedEvents else { fail("Focus loss did not release camera capture.") }
+        pump { scene.cam.pos != beforeFocusLoss || !window.acceptsMouseMovedEvents }
+        guard scene.cam.pos != beforeFocusLoss, window.acceptsMouseMovedEvents else {
+            fail("Camera was not moving under capture before the focus-loss check.")
+        }
+        // Transfer native key-window status without activating another application.
+        focusTarget.makeKeyAndOrderFront(nil)
+        pump { focusTarget.isKeyWindow && !window.isKeyWindow }
+        guard focusTarget.isKeyWindow, !window.isKeyWindow, !window.acceptsMouseMovedEvents else {
+            fail("Native focus transfer did not release camera capture.")
+        }
+        focusTarget.orderOut(nil)
         let released = scene.cam
-        pump(0.08)
-        guard scene.cam == released else { fail("Focus loss left a movement key held.") }
+        let beforeReleaseFrames = view.framesDrawn
+        pump { view.framesDrawn > beforeReleaseFrames }
+        guard view.framesDrawn > beforeReleaseFrames, scene.cam == released else {
+            fail("Camera did not draw with cleared movement after focus loss.")
+        }
         let techniques =
             PathTracingUnavailable.check(sceneRenderer.device) == nil
             ? ["raster", "path-tracing"] : ["raster"]
@@ -996,26 +1152,34 @@ private func checkDevelopmentFlyCamera() {
         for technique in techniques {
             let frames = view.framesDrawn
             view.applyDevelopmentPlayback(["paused": true, "renderTechnique": technique])
-            pump(0.1)
             let expected = technique == "raster" ? RenderTechnique.rasterization : .pathTracing
+            pump { view.framesDrawn > frames && view.renderedTechnique == expected.rawValue }
             guard view.developmentCameraInstruction() == instruction, scene.cam == released,
                 view.renderedBackend == "gpu", view.framesDrawn > frames,
                 view.renderedTechnique == expected.rawValue
             else { fail("Renderer switch lost the fly-camera framing in \(choice).") }
         }
         view.applyDevelopmentPlayback(["paused": true])
-        pump(0.05)
         button("Reset Camera").performClick(nil)
-        pump(0.05)
+        pump { scene.cam == authored && view.developmentCameraInstruction() == nil }
         guard scene.cam == authored, view.developmentCameraInstruction() == nil else {
             fail("Reset Camera did not restore authored framing for \(choice).")
         }
+        print("\(choice.rawValue) fly-camera routing, capture release, reset and clipboard passed.")
     }
+    armCamera()
+    capture()
+    controller.restartSimulation()
+    guard !window.acceptsMouseMovedEvents else { fail("Restarting the scene did not release camera capture.") }
+    armCamera()
+    capture()
+    window.close()
+    closeCaptureWindow = nil
+    guard !window.acceptsMouseMovedEvents, !view.isAnimating else {
+        fail("Closing the window did not release camera capture and stop animation.")
+    }
+    print("Fly-camera capture cleanup on restart and close passed.")
 }
-
-print(
-    "Standalone fly-camera input, paused movement, Escape/focus release, reset, and actual clipboard passed for all scenes."
-)
 
 private func checkPathTracingLifetime() {
     Settings.scene = .spheres

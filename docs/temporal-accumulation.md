@@ -164,7 +164,8 @@ and labels the numeric scales and clipping limits. [Event codes and colors](../T
 
 Run `make check-temporal-tools` for Metal-free capture and metric tests,
 `make check-raytrace` for native rendering and diagnostic fixtures, and
-`make check-raytrace-host` for the packaged saver and Options lifecycle.
+`make check-raytrace-host` for the packaged saver lifecycle. The traced Options
+preview runs in the [owner-authorized foreground smoke test](testing.md#foreground-smoke-and-manual-verification).
 Run the host check on a supported Mac with an awake display.
 
 For bitwise temporal-off parity, build a reference `asciine-render` in a
