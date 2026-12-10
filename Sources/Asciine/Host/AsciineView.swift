@@ -379,7 +379,7 @@ public final class AsciineView: ScreenSaverView {
         }
     }
 
-    private struct FrameTiming {
+    struct FrameTiming {
         let entry: CFTimeInterval
         let entryCPU: CFTimeInterval
         var exit: CFTimeInterval = 0
@@ -390,6 +390,7 @@ public final class AsciineView: ScreenSaverView {
         var cpuProfile: CPUFrameProfile?
         var backend: RenderBackend = .cpu
         var technique: RenderTechnique = .rasterization
+        var temporalActive = false
         var wait: CFTimeInterval = 0
         var waitCPU: CFTimeInterval = 0
         var gpu: CFTimeInterval?
@@ -483,7 +484,7 @@ public final class AsciineView: ScreenSaverView {
     }
     #endif
 
-    private struct PerformanceSample {
+    struct PerformanceSample {
         var previous: FrameTiming?
         var lines: [String] = []
         private var elapsed: CFTimeInterval = 0
@@ -551,7 +552,9 @@ public final class AsciineView: ScreenSaverView {
                 ]
             let expectedStages: [GPUStageTimings.Stage]
             if frame.technique == .pathTracing {
-                expectedStages = [.geometry, .trace, .resolve, .postProcessing, .composite]
+                expectedStages =
+                    [.geometry, .trace] + (frame.temporalActive ? [.temporal] : [])
+                    + [.resolve, .postProcessing, .composite]
             } else {
                 expectedStages =
                     frame.backend == .gpu
@@ -560,21 +563,24 @@ public final class AsciineView: ScreenSaverView {
             for stage in expectedStages {
                 if let sample = gpuStages[stage] {
                     report.append(
-                        String(format: "GPU %@ %.3f ms", stage.title, sample.sum * 1000 / Double(sample.count)))
+                        String(
+                            format: "GPU %@ %.3f ms   n=%d/%d", stage.title,
+                            sample.sum * 1000 / Double(sample.count), sample.count, callbacks))
                 } else {
-                    report.append("GPU \(stage.title) unavailable")
+                    report.append("GPU \(stage.title) unavailable   n=0/\(callbacks)")
                 }
             }
             let cpuLabels =
                 frame.technique == .pathTracing
                 ? []
                 : frame.backend == .gpu
-                    ? ["CPU camera update", "CPU scene preparation"]
+                    ? ["CPU scene preparation"]
                     : [
                         "CPU geometry generation", "CPU geometry prep + uploads",
                         "CPU software rasterization", "CPU ASCII resolve", "CPU glow blur",
                     ]
-            for (label, total) in zip(cpuLabels, cpuStages) {
+            let reportedCPUStages = frame.backend == .gpu ? Array(cpuStages.dropFirst()) : cpuStages
+            for (label, total) in zip(cpuLabels, reportedCPUStages) {
                 report.append(String(format: "%@ %.3f ms", label, ms(total)))
             }
             self = PerformanceSample()
@@ -1090,6 +1096,7 @@ public final class AsciineView: ScreenSaverView {
         if allowsDevelopmentCamera { sceneDiagnostics.advanceCamera(elapsed: dt, scene: scene) }
         timing?.backend = renderer.backend
         timing?.technique = renderer.technique
+        timing?.temporalActive = renderer.pathTracingSelection.effective.temporal == .bounded
         timing?.cpuProfile = cpuProfile
         if renderer.backend == .cpu {
             let sceneTiming = renderer.renderCPU(scene, measure: measureEnergy, profile: cpuProfile)

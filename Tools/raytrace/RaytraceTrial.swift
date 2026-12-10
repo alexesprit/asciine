@@ -1,3 +1,4 @@
+import AsciineDiagnostics
 import AsciineRenderToolSupport
 import Foundation
 import Metal
@@ -111,7 +112,7 @@ enum RaytraceTrial {
             "gpuMSPerFrame": samples.map(\.gpuMS).reduce(0, +) / count,
             "preparationMSPerFrame": samples.map(\.preparationMS).reduce(0, +) / count,
             "medianLatencyMS": median,
-            "p95LatencyMS": latency[(95 * latency.count + 99) / 100 - 1],
+            "p95LatencyMS": nearestRankP95(latency)!,
             "maxLatencyMS": latency[latency.count - 1],
             "completionsPerSecond": count * 1000 / measurementMS,
         ]

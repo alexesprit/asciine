@@ -643,8 +643,8 @@ struct RaytraceCaptureCLITests {
     }
 
     @Test func trialRejectsWindowAndNondeterministicClock() throws {
-        let window = try RenderCLIHelper.run(["raytrace", "--benchmark-trial", "--mode", "raster", "--benchmark-layer"])
-        #expect(window.status != 0 && window.stderr.contains("built-in raster or path tracing workload"))
+        let window = try RenderCLIHelper.run(["raytrace", "--benchmark-trial", "--mode", "raster", "--window"])
+        #expect(window.status != 0 && window.stderr.contains("--window"))
         let clock = try RenderCLIHelper.run(["raytrace", "--benchmark-trial", "--mode", "cpu", "--scene", "aquarium"])
         #expect(clock.status != 0 && clock.stderr.contains("fixed or cycle --time-of-day"))
     }
@@ -679,10 +679,17 @@ struct RaytraceCaptureCLITests {
         #expect(invalid.stderr.contains("Expected --mode cpu|raster|visibility|shadows|mirror|path-tracing."))
     }
 
+    @Test func rejectsRemovedBenchmarkCommands() throws {
+        for flag in ["--benchmark", "--benchmark-layer"] {
+            let result = try RenderCLIHelper.run(["raytrace", flag])
+            #expect(result.status != 0 && result.stderr.contains(flag))
+        }
+    }
+
     @Test func rejectsAmbiguousCameraBenchmarkConfigurations() throws {
         for extra in [
-            [], ["--benchmark"], ["--benchmark", "--freeze", "--camera-z-offset", "1"],
-            ["--benchmark", "--freeze", "--motion-stress", "camera"],
+            [], ["--benchmark-trial"], ["--benchmark-trial", "--freeze", "--camera-z-offset", "1"],
+            ["--benchmark-trial", "--freeze", "--motion-stress", "camera"],
         ] {
             let result = try RenderCLIHelper.run(["raytrace", "--camera-motion", "translation"] + extra)
             #expect(result.status != 0 && result.stderr.contains("--camera-motion requires"))

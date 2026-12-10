@@ -128,9 +128,9 @@ struct RaytraceOptions {
     var diagnostics: String?
     var aquariumDiagnostics: NSDictionary?
     var aquariumTraceOptions: ReefTraceOptions?
-    var benchmark = false
     var benchmarkFrames: Int?
-    var benchmarkLayer = false
+    var measureGlyphSwitch = false
+    var measureRefit = false
     var benchmarkTrial = false
     var benchmarkProfile = false
     var benchmarkObserve = false
@@ -188,11 +188,11 @@ struct RaytraceOptions {
             case "--denser": denser = true
             case "--freeze": frozen = true
             case "--progressive": progressive = true
-            case "--benchmark": benchmark = true
-            case "--benchmark-trial": benchmarkTrial = true; benchmark = true
+            case "--benchmark-trial": benchmarkTrial = true
             case "--benchmark-profile": benchmarkProfile = true
             case "--benchmark-observe": benchmarkObserve = true
-            case "--benchmark-layer": benchmarkLayer = true
+            case "--measure-glyph-switch": measureGlyphSwitch = true
+            case "--measure-refit": measureRefit = true
             case "--require-assets": requireAssets = true
             case "--window": window = true
             default:
@@ -470,13 +470,13 @@ struct RaytraceOptions {
                 }
             }
         }
-        if cameraMotion != nil && (!benchmark || !frozen || motionStress != nil || cameraZOffset != 0) {
+        if cameraMotion != nil && (!benchmarkTrial || !frozen || motionStress != nil || cameraZOffset != 0) {
             throw offscreenFailure(
-                "--camera-motion requires --benchmark --freeze and excludes --motion-stress/--camera-z-offset.")
+                "--camera-motion requires --benchmark-trial --freeze and excludes --motion-stress/--camera-z-offset.")
         }
         cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
-        guard !(window && benchmark), window || (frames == nil && windowFPS == 60),
-            diagnostics == nil || (!window && !benchmark)
+        guard !(window && benchmarkTrial), window || (frames == nil && windowFPS == 60),
+            diagnostics == nil || (!window && !benchmarkTrial)
         else { throw offscreenFailure("Diagnostics require an offscreen capture. Use --frames with --window.") }
         guard clock == nil || scene.supportsTimeOfDay else {
             throw offscreenFailure("--time-of-day requires --scene aquarium or ocean-drive.")
@@ -543,7 +543,7 @@ struct RaytraceOptions {
                 sequence > 1
                 && (scene == .spheres
                     || (scene == .oceanDrive && (motionStress == .camera || motionStress == .combined)))
-            guard supportsSequence || (scene == .spheres && benchmark), mode == .pathTracing,
+            guard supportsSequence || (scene == .spheres && benchmarkTrial), mode == .pathTracing,
                 !frozen, !window, soak == nil
             else {
                 throw offscreenFailure(
@@ -552,32 +552,29 @@ struct RaytraceOptions {
             }
         }
         if soak != nil {
-            guard !window, !benchmark, !frozen, sequence == 1, diagnostics == nil,
+            guard !window, !benchmarkTrial, !frozen, sequence == 1, diagnostics == nil,
                 scene.supportsPathTracing, mode.rasterBackend == nil
             else { throw offscreenFailure("--soak requires an advancing offscreen path tracing run.") }
         }
         if progressive {
-            guard sequence > 1 || (frozen && (window || benchmark)) else {
+            guard sequence > 1 || (frozen && (window || benchmarkTrial)) else {
                 throw offscreenFailure("--progressive requires a sequence or a frozen window or benchmark.")
             }
         }
         if sequence > 1 || accumulate != nil {
-            guard !window, !benchmark, sequence == 1 || accumulate == nil
+            guard !window, !benchmarkTrial, sequence == 1 || accumulate == nil
             else { throw offscreenFailure("Use either --sequence or --accumulate with an offscreen capture.") }
         }
         if referenceSamples != nil {
-            guard mode == .pathTracing, denoise == .off, !window, !benchmark, soak == nil,
+            guard mode == .pathTracing, denoise == .off, !window, !benchmarkTrial, soak == nil,
                 !progressive, accumulate == nil, traceSeed != nil
             else {
                 throw offscreenFailure(
                     "--reference-spp requires an offscreen path tracing capture with --denoise off and --trace-seed.")
             }
         }
-        if benchmarkFrames != nil && !benchmark {
-            throw offscreenFailure("--benchmark-frames requires --benchmark.")
-        }
-        if benchmarkLayer && !benchmark {
-            throw offscreenFailure("--benchmark-layer requires --benchmark.")
+        if benchmarkFrames != nil && !benchmarkTrial {
+            throw offscreenFailure("--benchmark-frames requires --benchmark-trial.")
         }
         if benchmarkWarmup != nil || benchmarkPrewarmMS != nil || benchmarkProfile || benchmarkObserve {
             guard benchmarkTrial else { throw offscreenFailure("Trial settings require --benchmark-trial.") }
@@ -587,7 +584,7 @@ struct RaytraceOptions {
                 throw offscreenFailure(
                     "Scheduled lighting, rain and sequence steps require a capture, not a benchmark trial.")
             }
-            guard !benchmarkLayer, soak == nil, sequence == 1, asset == nil,
+            guard soak == nil, sequence == 1, asset == nil,
                 mode.rasterBackend != nil || mode == .pathTracing
             else { throw offscreenFailure("Use a built-in raster or path tracing workload for --benchmark-trial.") }
             if mode.rasterBackend != nil && cameraZOffset != 0 {
@@ -597,12 +594,20 @@ struct RaytraceOptions {
             else { throw offscreenFailure("Benchmark trials require a fixed or cycle --time-of-day for this scene.") }
             if scene == .oceanDrive { requireAssets = true }
         }
+        if measureGlyphSwitch || measureRefit {
+            guard !(measureGlyphSwitch && measureRefit), !benchmarkTrial, !window, soak == nil,
+                sequence == 1, diagnostics == nil, !progressive, accumulate == nil,
+                !measureRefit || (mode == .pathTracing && !frozen)
+            else {
+                throw offscreenFailure("Use one standalone glyph-switch or advancing path-tracing refit diagnostic.")
+            }
+        }
         if let issue = pathSettings.temporalCompatibilityIssue { throw offscreenFailure(issue) }
         if temporal == .off && freshOnly {
             throw offscreenFailure("--fresh-only requires --temporal bounded.")
         }
         if dayAt != nil || rainAt != nil {
-            guard scene == .oceanDrive, mode == .pathTracing, !window, !benchmark, soak == nil,
+            guard scene == .oceanDrive, mode == .pathTracing, !window, !benchmarkTrial, soak == nil,
                 max(dayAt ?? 0, rainAt ?? 0) < sequence, rainAt == nil || (!frozen && rain == .off)
             else { throw offscreenFailure("Lighting and rain steps require an Ocean Drive path tracing sequence.") }
         }
@@ -898,7 +903,7 @@ func runRaytrace(_ arguments: [String]) throws {
               Capture-only Aquarium path tracing: [--aquarium-inspection JSON] (0...2 multipliers; exposure > 0)
                 Keys: absorptionRed, absorptionGreen, absorptionBlue, scattering, exposure, fishChroma,
                 anemone, sand, coral, clam, fill, keySide (1 = authored direction).
-              [--benchmark | --window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
+              [--window [--frames N] [--window-fps 30|60] | --sequence N | --soak N]
               [--seed N] [--time-of-day local|cycle|HH:MM] [--rain-mode off|on|dynamic] [--emission off|visible|transport]
               [--weather-preset clear|partly-cloudy|hazy|overcast|light-rain|heavy-rain|post-rain] [--weather-speed N]
               [--cloud-coverage 0...1] [--cloud-density 0...1] [--haze 0...1] [--moon-phase 0...1] [--moon-angle DEG]
@@ -912,10 +917,10 @@ func runRaytrace(_ arguments: [String]) throws {
               Path tracing accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
               Path tracing reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
               Lamp emission: [--street-lamp-emission lambertian|AIM_DEGREES,EXPONENT,TRANSVERSE_SHARPNESS]
-              Benchmark: [--benchmark --benchmark-frames N] [--benchmark-layer]
-                [--freeze --camera-motion stationary|translation|rotation]
+              Specialized diagnostics: --measure-glyph-switch | --measure-refit
               Offscreen JSON trial: --benchmark-trial [--benchmark-frames N] [--benchmark-warmup N]
                 [--benchmark-prewarm-ms N] [--benchmark-profile] [--benchmark-observe]
+                [--freeze --camera-motion stationary|translation|rotation]
                 Defaults: 120 measured frames, 30 scene warmup frames, 250 ms device prewarm.
                 Use a fixed or cycle clock on Aquarium and Ocean Drive.
               Path tracing temporal experiment: [--temporal off|bounded] [--fresh-only] with --samples 1|2|4
@@ -940,17 +945,21 @@ func runRaytrace(_ arguments: [String]) throws {
         runOceanAssetPreview(options, url: URL(fileURLWithPath: asset), device: device)
         return
     }
-    if options.benchmark {
-        if options.benchmarkTrial {
-            let target = try raytraceTarget(options, device: device)
-            try RaytraceTrial.run(options, arguments: arguments, device: device, target: target, entry: entry)
-            return
-        }
-        try benchmarkRaytrace(options, device: device)
+    if options.benchmarkTrial {
+        let target = try raytraceTarget(options, device: device)
+        try RaytraceTrial.run(options, arguments: arguments, device: device, target: target, entry: entry)
         return
     }
     let experiment = try RaytraceExperiment(options: options, device: device)
     printRaytraceConfiguration(experiment, options: options, device: device)
+    if options.measureGlyphSwitch {
+        try measureGlyphSwitch(experiment, options: options, target: raytraceTarget(options, device: device))
+        return
+    }
+    if options.measureRefit {
+        try measureRefit(experiment, device: device)
+        return
+    }
     if options.window {
         runRaytraceWindow(options, experiment: experiment, device: device)
         return
@@ -1006,7 +1015,7 @@ private func raytraceTarget(_ options: RaytraceOptions, device: MTLDevice) throw
     let desc = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .bgra8Unorm, width: options.width, height: options.height, mipmapped: false)
     desc.usage = .renderTarget
-    desc.storageMode = options.benchmark || options.soak != nil ? .private : .shared
+    desc.storageMode = options.benchmarkTrial || options.soak != nil ? .private : .shared
     guard let target = device.makeTexture(descriptor: desc) else {
         throw offscreenFailure("Could not make capture target.")
     }
@@ -1070,116 +1079,6 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
     }
 }
 
-private func benchmarkRaytrace(_ options: RaytraceOptions, device: MTLDevice) throws {
-    let baseline = device.currentAllocatedSize
-    let layer =
-        options.benchmarkLayer
-        ? try RaytraceLayerBenchmark(device: device, width: options.width, height: options.height) : nil
-    let target = try layer?.target ?? raytraceTarget(options, device: device)
-    let measuredFrames = options.benchmarkFrames ?? 360
-    let warmupFrames = max(1, measuredFrames / 2)
-    print(
-        "3 trials per pass, matched setup, prewarm ≥0.25 s, warm-up \(warmupFrames) frames, measure \(measuredFrames) frames"
-    )
-    print("One frame in flight, zero display presents, no diagnostic readbacks")
-    if let motion = options.cameraMotion {
-        print("fly_camera=\(motion) trajectory=frame-index/60 translation=0.15*sin(phase) rotation=0.1*sin(phase)")
-    }
-    if let motion = options.motionStress {
-        print("motion=\(motion.rawValue) first_frame=\(warmupFrames) last_frame=\(warmupFrames + measuredFrames - 1)")
-    }
-    if layer != nil { print("Wall rate counts uncapped IOSurface assignments to a standalone window layer") }
-    for profile in [false, true] {
-        for trial in 1...3 {
-            try autoreleasepool {
-                try autoreleasepool {
-                    let warming = try RaytraceExperiment(options: options, device: device)
-                    let prewarm = CACurrentMediaTime()
-                    repeat {
-                        try autoreleasepool {
-                            try waitForRaytrace(warming.draw(into: layer?.target ?? target))
-                            layer?.publish()
-                        }
-                    } while CACurrentMediaTime() - prewarm < 0.25
-                }
-
-                let experiment = try RaytraceExperiment(options: options, device: device)
-                if trial == 1 && !profile { printRaytraceConfiguration(experiment, options: options, device: device) }
-                for frame in 0..<warmupFrames {
-                    try autoreleasepool {
-                        let camera = experiment.prepareFrame(options, index: frame)
-                        try waitForRaytrace(experiment.draw(into: layer?.target ?? target, camera: camera))
-                        layer?.publish()
-                    }
-                }
-                var wall = 0.0, prep = 0.0, gpu = 0.0, update = 0.0, cpu = 0.0
-                var stages: [String: Double] = [:]
-                var temporalTimedFrames = 0
-                var frameTimes: [Double] = []
-                let initialAllocation = device.currentAllocatedSize
-                var peakAllocation = initialAllocation
-                for frame in warmupFrames..<(warmupFrames + measuredFrames) {
-                    try autoreleasepool {
-                        let start = CACurrentMediaTime()
-                        let cpuStart = options.benchmarkFrames != nil ? threadCPUTime() : 0
-                        let camera = experiment.prepareFrame(options, index: frame)
-                        let command = try experiment.draw(
-                            into: layer?.target ?? target, profile: profile, camera: camera)
-                        let encoded = CACurrentMediaTime()
-                        try waitForRaytrace(command)
-                        layer?.publish()
-                        if options.benchmarkFrames != nil { cpu += threadCPUTime() - cpuStart }
-                        let elapsed = CACurrentMediaTime() - start
-                        wall += elapsed
-                        if options.cameraMotion != nil {
-                            frameTimes.append(elapsed)
-                            peakAllocation = max(peakAllocation, device.currentAllocatedSize)
-                        }
-                        prep += encoded - start
-                        gpu += command.gpuEndTime - command.gpuStartTime
-                        update += experiment.raytracer?.updateCPU ?? 0
-                        if profile {
-                            let frameStages = experiment.stages(for: command)
-                            if frameStages["temporal"] != nil { temporalTimedFrames += 1 }
-                            for (stage, time) in frameStages { stages[stage, default: 0] += time }
-                        }
-                    }
-                }
-                let n = Double(measuredFrames)
-                if options.benchmarkFrames != nil { stages["threadCPU"] = cpu }
-                if temporalTimedFrames != measuredFrames { stages.removeValue(forKey: "temporal") }
-                let stats = stages.sorted(by: { $0.key < $1.key }).map {
-                    String(format: "%@=%.5f", $0.key, $0.value * 1000 / n)
-                }.joined(separator: " ")
-                let memory = device.currentAllocatedSize - baseline
-                let rate = layer == nil ? "fps" : "layer_updates_per_second"
-                print(
-                    String(
-                        format:
-                            "profile=%@ trial=%d n=%d wall=%.5f prep=%.5f gpu=%.5f %@=%.2f update=%.5f alloc=%d %@",
-                        String(profile), trial, measuredFrames, wall * 1000 / n, prep * 1000 / n, gpu * 1000 / n,
-                        rate, n / wall,
-                        update * 1000 / n, memory, stats))
-                if !frameTimes.isEmpty {
-                    let sorted = frameTimes.sorted()
-                    let p95 = sorted[min(Int(Double(sorted.count) * 0.95), sorted.count - 1)]
-                    print(
-                        String(
-                            format: "frame_tail profile=%@ trial=%d p95_ms=%.5f max_ms=%.5f allocation_growth_bytes=%d",
-                            String(profile), trial, p95 * 1000, (sorted.last ?? 0) * 1000,
-                            peakAllocation - initialAllocation))
-                }
-                if trial == 3 && profile && options.motionStress == nil && options.glyphStyle != .classic {
-                    try measureGlyphSwitch(experiment, options: options, target: target)
-                }
-                if trial == 3 && profile && options.motionStress == nil && !options.frozen {
-                    try measureRefit(experiment, device: device)
-                }
-            }
-        }
-    }
-}
-
 private func measureGlyphSwitch(_ experiment: RaytraceExperiment, options: RaytraceOptions, target: MTLTexture) throws {
     for pass in 1...3 {
         try experiment.selectGlyphStyle(.classic)
@@ -1190,7 +1089,8 @@ private func measureGlyphSwitch(_ experiment: RaytraceExperiment, options: Raytr
         try waitForRaytrace(experiment.draw(into: target))
         print(
             String(
-                format: "switch=%d atlas_ms=%.4f first_frame_ms=%.4f", pass, 1000 * (prepared - start),
+                format: "switch=%d selection_wall_ms=%.4f first_frame_completion_ms=%.4f", pass,
+                1000 * (prepared - start),
                 1000 * (CACurrentMediaTime() - prepared)))
     }
 }

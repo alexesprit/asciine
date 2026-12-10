@@ -93,7 +93,7 @@ func compareBackends(device: MTLDevice) throws {
                 if let cpuProfile, let gpuProfile {
                     guard cpuProfile.geometry > 0, cpuProfile.preparation > 0, cpuProfile.softwareRaster > 0,
                         cpuProfile.resolve > 0, cpuProfile.glow > 0,
-                        gpuProfile.geometry > 0, gpuProfile.preparation > 0, gpuProfile.softwareRaster == 0,
+                        gpuProfile.geometry == 0, gpuProfile.preparation > 0, gpuProfile.softwareRaster == 0,
                         gpuProfile.resolve == 0, gpuProfile.glow == 0
                     else {
                         throw failure("Unexpected CPU profiler stages for CPU or GPU.")
@@ -284,6 +284,8 @@ func compareBackends(device: MTLDevice) throws {
                     String(
                         format: "%@ backend, Metal %@ %.3f ms (n=%d)", backend.title, stage.title,
                         samples.reduce(0, +) * 1000 / Double(samples.count), samples.count))
+            } else {
+                print("\(backend.title) backend, Metal \(stage.title) unavailable (n=0)")
             }
         }
     }

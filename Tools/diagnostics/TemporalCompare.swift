@@ -121,6 +121,9 @@ package enum TemporalCompare {
         package let fps: Double
         package let allocatedBytes: Int
         package let temporalMS: Double
+        package var temporalSamples: Int?
+        package var profiledFrames: Int?
+        package var timingContract = "legacy-frame-wall"
     }
 
     package struct RegionFilter {
@@ -342,6 +345,10 @@ package enum TemporalCompare {
     }
 
     package static func timingSummary(log: URL, measuredFrames: Int, mode: String) throws -> TimingSummary {
+        if !FileManager.default.fileExists(atPath: log.path) {
+            return try structuredTimingSummary(
+                folder: log.deletingLastPathComponent(), measuredFrames: measuredFrames)
+        }
         let text = try String(contentsOf: log, encoding: .utf8)
         var trials: [String: [String: String]] = [:]
         var expectedKeys: Set<String> = []
@@ -393,7 +400,7 @@ package enum TemporalCompare {
         let alloc = try values(profile: "false", key: "alloc")
         let temporal: Double
         if mode == "off" {
-            temporal = 0.0
+            temporal = .nan
         } else {
             let hasAllTemporal = (1...3).allSatisfy { trials["true#\($0)"]?["temporal"] != nil }
             if hasAllTemporal {
@@ -733,6 +740,71 @@ package enum TemporalCompare {
         }
     }
 
+    /// Summarize independent canonical trials; stage omissions remain unavailable.
+    package static func structuredTimingSummary(folder: URL, measuredFrames: Int) throws -> TimingSummary {
+        var gpu: [Double] = [], rates: [Double] = [], allocations: [Double] = []
+        var stages = RaytraceStageSummary()
+        for profile in [false, true] {
+            for trial in 1...3 {
+                let log = folder.appendingPathComponent("\(profile)-\(trial)/run.log")
+                let data = try Data(contentsOf: log)
+                guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    result["schemaVersion"] as? Int == 2, result["measurementVersion"] as? Int == 1,
+                    result["status"] as? String == "completed",
+                    result["completedFrames"] as? Int == measuredFrames,
+                    let plan = result["plan"] as? [String: Any], plan["profile"] as? Bool == profile,
+                    plan["measuredFrames"] as? Int == measuredFrames,
+                    let warmup = plan["warmupFrames"] as? Int, warmup >= 0,
+                    plan["firstWarmupFrame"] as? Int == 0,
+                    plan["firstMeasuredFrame"] as? Int == warmup,
+                    let frames = result["samples"] as? [[String: Double]], frames.count == measuredFrames,
+                    let durations = result["durationsMS"] as? [String: Double],
+                    let measurement = durations["measurement"], measurement.isFinite, measurement > 0,
+                    let timings = result["timings"] as? [String: Double],
+                    let gpuMS = timings["gpuMSPerFrame"], gpuMS.isFinite, gpuMS >= 0,
+                    let rate = timings["completionsPerSecond"], rate.isFinite, rate > 0,
+                    let allocation = result["allocations"] as? [String: Any],
+                    let bytes = allocation["endBytes"] as? Int, bytes >= 0
+                else { throw DiagnosticError("Invalid structured timing trial in \(log.path)") }
+                // Recompute consumed aggregates from raw observations, independently of the
+                // renderer. GPU execution may overlap preparation, but fits in frame latency.
+                var gpuTotal = 0.0, latencyTotal = 0.0
+                for frame in frames {
+                    guard let gpu = frame["gpuMS"], gpu.isFinite, gpu > 0,
+                        let latency = frame["latencyMS"], latency.isFinite, latency > 0,
+                        let preparation = frame["preparationMS"], preparation.isFinite, preparation >= 0,
+                        gpu <= latency + 0.001, preparation <= latency + 0.001
+                    else { throw DiagnosticError("Invalid raw timing sample in \(log.path)") }
+                    gpuTotal += gpu
+                    latencyTotal += latency
+                }
+                let expectedGPU = gpuTotal / Double(measuredFrames)
+                let expectedRate = 1000 * Double(measuredFrames) / measurement
+                guard abs(gpuMS - expectedGPU) <= max(1e-9, abs(expectedGPU) * 1e-9),
+                    abs(rate - expectedRate) <= max(1e-9, abs(expectedRate) * 1e-9),
+                    latencyTotal <= measurement + max(1e-9, measurement * 1e-9)
+                else { throw DiagnosticError("Inconsistent structured timing aggregate in \(log.path)") }
+                if profile {
+                    guard let frames = result["stageSamplesMS"] as? [[String: Double]],
+                        frames.count == measuredFrames,
+                        frames.allSatisfy({ $0.values.allSatisfy { $0.isFinite && $0 >= 0 } })
+                    else { throw DiagnosticError("Invalid structured stage samples in \(log.path)") }
+                    for frame in frames { stages.record(frame) }
+                } else {
+                    gpu.append(gpuMS)
+                    rates.append(rate)
+                    allocations.append(Double(bytes))
+                }
+            }
+        }
+        return TimingSummary(
+            gpuMS: arithmeticMean(gpu), gpuSD: sampleStdDev(gpu),
+            fps: arithmeticMean(rates), allocatedBytes: Int(arithmeticMean(allocations).rounded()),
+            temporalMS: stages.mean("temporal") ?? .nan,
+            temporalSamples: stages.count("temporal"), profiledFrames: 3 * measuredFrames,
+            timingContract: "structured-v1")
+    }
+
     private static func runBenchmarkMatrix(_ options: Options, common: [String]) throws {
         let seed = options.seeds[0]
         for fixture in options.fixtures ?? [] {
@@ -743,10 +815,20 @@ package enum TemporalCompare {
                         .appendingPathComponent("timing")
                         .appendingPathComponent(fixture)
                         .appendingPathComponent("\(mode)-\(spp)")
-                    let cmd =
-                        buildCommand(binary: options.renderer, common: common, fixture: fixture, spp: spp, seed: seed)
-                        + ["--temporal", mode, "--benchmark", "--benchmark-frames", String(options.timingFrames)]
-                    try runSubprocess(folder: folder, command: cmd)
+                    for profile in [false, true] {
+                        for trial in 1...3 {
+                            let cmd =
+                                buildCommand(
+                                    binary: options.renderer, common: common, fixture: fixture, spp: spp, seed: seed)
+                                + [
+                                    "--temporal", mode, "--benchmark-trial",
+                                    "--benchmark-frames", String(options.timingFrames),
+                                ]
+                                + (profile ? ["--benchmark-profile"] : [])
+                            try runSubprocess(
+                                folder: folder.appendingPathComponent("\(profile)-\(trial)"), command: cmd)
+                        }
+                    }
                 }
             }
         }
@@ -880,7 +962,10 @@ package enum TemporalCompare {
                         formatCSVNumber(summary.gpuSD),
                         formatCSVNumber(summary.fps),
                         String(summary.allocatedBytes),
-                        config.mode == "off" ? "0" : formatCSVNumber(summary.temporalMS),
+                        formatCSVNumber(summary.temporalMS),
+                        summary.temporalSamples.map(String.init) ?? "",
+                        summary.profiledFrames.map(String.init) ?? "",
+                        summary.timingContract,
                     ])
                 }
             }
@@ -894,7 +979,10 @@ package enum TemporalCompare {
         let framesHeader =
             ["fixture", "seed", "mode", "frame", "covered", "rmse", "partially_limited", "fully_rejected"]
             + TemporalPlanes.events.map { "event_\($0.reason)" }
-        let timingHeader = ["fixture", "mode", "gpu_ms", "gpu_sd", "fps", "allocated_bytes", "temporal_ms"]
+        let timingHeader = [
+            "fixture", "mode", "gpu_ms", "gpu_sd", "completions_per_second", "allocated_bytes", "temporal_ms",
+            "temporal_samples", "profiled_frames", "timing_contract",
+        ]
 
         try writeCSV(
             path: options.output.appendingPathComponent("quality.csv"), header: qualityHeader, rows: qualityRows)
@@ -1091,6 +1179,13 @@ package enum TemporalCompare {
     }
 
     private static func extractMetalDevice(from log: String) -> String? {
+        if let data = log.data(using: .utf8),
+            let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let environment = result["environment"] as? [String: Any],
+            let device = environment["device"] as? String
+        {
+            return device
+        }
         for line in log.split(whereSeparator: \.isNewline) {
             if let range = line.range(of: " RT=") {
                 let device = String(line[..<range.lowerBound])

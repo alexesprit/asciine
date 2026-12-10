@@ -74,6 +74,43 @@ struct NativeHostTests {
         #expect(publications[0] != publications[1] && publications[0] == publications[2])
     }
 
+    @Test func boundedHistoryTimingReachesNativeHUD() throws {
+        let original = Settings.environment
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            _ = try? Settings.configure(original)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Settings.configure(.custom(directory.appendingPathComponent("settings.plist")))
+        try #require(AsciineView.configureHostLifecycle(.standalone))
+        Settings.apply([
+            "scene": "spheres", "backend": "gpu", "technique": "path-tracing",
+            "showPerformance": true, "frameLimit": 30,
+        ])
+        let rect = NSRect(x: 0, y: 0, width: 520, height: 340)
+        let view = try #require(AsciineView(frame: rect, isPreview: false))
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.startAnimation()
+        defer { view.stopAnimation(); window.close() }
+        view.animateOneFrame()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.05))
+        view.animateOneFrame()
+        let sample = try #require(
+            Mirror(reflecting: view).children.first { $0.label == "performance" }?.value
+                as? AsciineView.PerformanceSample)
+        let temporal = try #require(sample.lines.first { $0.contains("Temporal accumulation") })
+        #expect(temporal.contains(" ms   n=") && !temporal.contains("unavailable"))
+        #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
+        let panel = try #require(view.subviews.first?.layer?.sublayers?.first)
+        let text = try #require(panel.sublayers?.first as? CATextLayer)
+        let label = try #require(text.string as? NSAttributedString)
+        #expect(label.string.contains(temporal))
+        #expect(panel.bounds.contains(text.frame))
+    }
+
     @Test func realWindowHUDTruncatesDisplayNameAndKeepsNativeTextInside() throws {
         let bounds = CGRect(x: 0, y: 0, width: 520, height: 340)
         let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
