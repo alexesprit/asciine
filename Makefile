@@ -73,6 +73,7 @@ help:
 		'  make check-ocean-drive  Run Ocean Drive parity and CLI capture checks' \
 		'  make check-raytrace     Run Metal path tracing, preview, and temporal diagnostic checks' \
 		'  make check-raytrace-host Run non-interactive packaged saver path-tracing lifecycle checks' \
+		'  make check-image-reference Check experimental image sampling, color and presentation' \
 		'  make check-snapshot-inspect Run offline snapshot inspection CLI checks' \
 		'  make check-weather      Run headless Ocean Drive weather tests' \
 		'  make check-traffic      Run headless Ocean Drive traffic tests' \

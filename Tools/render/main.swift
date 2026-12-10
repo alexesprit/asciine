@@ -18,6 +18,7 @@ if CommandLine.arguments.dropFirst().first == "--help" || CommandLine.arguments.
                          [--size WxH] [--scale N] [--cell-scale 1|0.75|0.5|0.25] [--glyph-style \(GlyphStyle.arguments)]
                          [--times T1,T2,...] [--seed N] [--time-of-day local|cycle|HH:MM] [--rain-mode off|on|dynamic]
                          [--out FILE.png] [--text] [--no-hud] [--debug] [--compare] [--video START,DURATION,FPS]
+          asciine-render image-reference --help
           asciine-render raytrace --help
           asciine-render temporal --help
           asciine-render snapshot <capture|compare|inspect> ...
@@ -25,6 +26,16 @@ if CommandLine.arguments.dropFirst().first == "--help" || CommandLine.arguments.
           asciine-render validate-ocean-asset FILE.json [--bundled RELATIVE_ASSET_PATH]
         """)
     exit(0)
+}
+
+if CommandLine.arguments.dropFirst().first == "image-reference" {
+    do {
+        try runImageReference(Array(CommandLine.arguments.dropFirst(2)))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("Image reference failed: \(error.localizedDescription)\n".utf8))
+        exit(2)
+    }
 }
 
 if CommandLine.arguments.dropFirst().first == "validate-ocean-asset" {
