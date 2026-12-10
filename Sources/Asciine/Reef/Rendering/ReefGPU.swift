@@ -146,11 +146,9 @@ final class ReefGPU: MetalRasterAdapter, RasterGridFrame {
         measureGeometry: Bool, collectStatus: Bool, cpuProfile: CPUFrameProfile?
     ) -> RasterGridFrame? {
         let start = measureGeometry ? CACurrentMediaTime() : 0
-        let geometryStart = cpuProfile != nil ? threadCPUTime() : 0
         let preparationStart = cpuProfile != nil ? threadCPUTime() : 0
         guard var frame = geometry.prepare(scene.world) else { return nil }
         if let cpuProfile {
-            cpuProfile.geometry += preparationStart - geometryStart
             cpuProfile.preparation += threadCPUTime() - preparationStart
         }
 

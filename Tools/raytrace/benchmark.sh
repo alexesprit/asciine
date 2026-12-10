@@ -8,7 +8,7 @@ run() {
     local name=$1
     shift
     echo "$name"
-    build/asciine-render raytrace --seed 7 --time 7.25 --benchmark "$@" > "$out/$name.txt"
+    build/asciine-render raytrace --seed 7 --time 7.25 --benchmark-trial "$@" > "$out/$name.json"
 }
 
 for size in 1080x680 3840x2160; do

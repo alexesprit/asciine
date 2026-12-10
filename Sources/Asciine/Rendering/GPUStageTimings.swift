@@ -93,6 +93,9 @@ final class GPUStageTimings {
         }
     }
 
+    /// Available logical intervals in seconds, potentially overlapping and non-additive.
+    /// Missing entries combine unsupported, unrecorded and invalid observations; equal
+    /// valid endpoints are measured zero. Read only after command completion.
     func results() -> [Stage: Double] {
         var secondsPerTick = 1e-9
         // Stage-boundary timestamps are already in nanoseconds on Apple GPUs.

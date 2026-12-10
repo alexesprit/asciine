@@ -84,7 +84,7 @@ An exclusive, nonblocking kernel lock at `/private/tmp/asciine-foreground-<uid>.
 
 Verify physical monitor arrangement, hotplug, system screen saver activation and dismissal, System Settings hosting, and physical HDR/EDR output manually with the owner's permission. `make run-screensaver` installs and selects the built saver and starts the system screen saver. Interactive development, Options, preview and raytrace window commands also use the desktop.
 
-The raytrace `--benchmark-layer` option orders a native window, and `make check-fps` orders its benchmark window outside the desktop bounds. The system saver energy benchmark can replace the installed saver and settings temporarily, activate the screen saver, close System Settings, and post a dismissal key. These are separate from correctness verification.
+`make check-fps` orders its benchmark window outside the desktop bounds. The system saver energy benchmark can replace the installed saver and settings temporarily, activate the screen saver, close System Settings, and post a dismissal key. These are separate from correctness verification.
 
 ## Independent rendering expectations
 

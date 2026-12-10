@@ -8,7 +8,8 @@ func measureRefit(_ experiment: RaytraceExperiment, device: MTLDevice) throws {
     guard let tracer = experiment.raytracer else { return }
     guard let queue = device.makeCommandQueue()
     else { throw offscreenFailure("Could not create a refit measurement queue.") }
-    var cpu = 0.0, gpu = 0.0
+    var encodingWall = 0.0, gpu = 0.0
+    var observations = 0, gpuObservations = 0
     for index in 0..<390 {
         try autoreleasepool {
             experiment.scene.advance(1 / 60)
@@ -20,10 +21,25 @@ func measureRefit(_ experiment: RaytraceExperiment, device: MTLDevice) throws {
             command.commit()
             try waitForRaytrace(command)
             if index >= 90 {
-                cpu += end - start
-                gpu += command.gpuEndTime - command.gpuStartTime
+                encodingWall += end - start
+                observations += 1
+                let start = command.gpuStartTime, end = command.gpuEndTime
+                if start.isFinite, end.isFinite, start > 0, end > start {
+                    gpu += end - start
+                    gpuObservations += 1
+                }
             }
         }
     }
-    print(String(format: "isolated_refit cpu_ms=%.5f gpu_ms=%.5f", cpu / 0.3, gpu / 0.3))
+    guard observations > 0 else {
+        print("isolated_refit unavailable n=0")
+        return
+    }
+    let gpuMean =
+        gpuObservations > 0
+        ? String(format: "%.5f", 1000 * gpu / Double(gpuObservations)) : "unavailable"
+    print(
+        String(
+            format: "isolated_refit encoding_wall_ms=%.5f n=%d gpu_ms=%@ gpu_n=%d/%d",
+            1000 * encodingWall / Double(observations), observations, gpuMean, gpuObservations, observations))
 }

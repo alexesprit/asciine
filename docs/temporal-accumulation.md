@@ -98,14 +98,18 @@ assets, and verifies completed artifacts before scoring. In a combined run
 both stages must use the same build, host, and device. The benchmark fixtures
 and seed must be present in the capture. Cut, lighting-step, and wetting
 fixtures are capture-only. Use `--help` for fixture choices and run lengths.
-The default benchmark measures two full camera-motion cycles.
+The default measured interval spans two camera-motion cycles after 30 warmup frames.
+Timing uses independent structured trials with opt-in profiling in separate processes.
+Stage means include valid observations only and report coverage. Historical legacy
+logs remain readable, but their timing contract differs; see the
+[performance guide](engine-performance.md#specialized-diagnostics).
 
 For individual captures, `raytrace --help` lists the diagnostic and sequence
 options. Use `--fresh-only` with bounded history to apply only fresh radiance
 while maintaining history with the same sample stream. Reference captures
 use `--reference-spp` with `--trace-seed` and `--denoise off`. For Ocean
 Drive, `--no-wind` holds the palms at rest while the rest of the scene advances.
-Use `raytrace --benchmark` for performance measurements of a single configuration
+Use the structured performance runner or `raytrace --benchmark-trial` for measurements of a single configuration
 or `Tools/raytrace/benchmark.sh` for the fixed raster and path tracing suite.
 Keep capture and measurement outputs under `build/`.
 

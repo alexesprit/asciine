@@ -83,10 +83,77 @@ Calling-thread CPU time fits inside process CPU time and inside the measured wal
 
 `--benchmark-observe` is a diagnostic for verifying a trial's last rendered scene time and native Metal clock values. Use ordinary trials for performance comparisons.
 
-The legacy `--benchmark` diagnostic suite and `--benchmark-layer` window workload still use their existing protocols. The [native host](testing.md#visual-and-throughput-verification) reports layer updates. Actual presentation requires display instrumentation. The [energy workflow](energy-benchmark.md) measures system rail power and energy separately.
+`--benchmark-trial` is the sole offscreen measurement loop. The obsolete `--benchmark` and `--benchmark-layer` commands have been removed. The [native host](testing.md#visual-and-throughput-verification) reports layer updates. Actual presentation requires display instrumentation. The [energy workflow](energy-benchmark.md) measures system rail power and energy separately.
 
 ## Coordinate measurements
 
 The comparison runner takes a per-user advisory lock shared by cooperating worktrees on the Mac. Contention exits with a clear error. The kernel releases the lock when the owning processes exit. Keep builds and GPU work from other agents outside the measurement window. The lock covers cooperating benchmark trials and cannot prevent unrelated workloads, user activity or direct renderer invocations.
 
 Keep power source and energy mode fixed and record competing work when relevant. Before and after measurements the runner records power source and load averages and the renderer includes its thermal state. Retain raw trials even when affected by interference. Rerun blocks with an observed disturbance, incompatible configuration, or missing timings. Nominal thermal state alone cannot establish stable CPU and GPU frequency. These trial budgets and fixtures are starting points for engineering comparisons.
+
+## Interpret diagnostic stage timings
+
+Whole-command GPU duration is the command buffer's GPU end minus start time.
+Logical stage intervals are separate observations, not exclusive portions of that
+duration. On the audited Apple M5 Pro, stage-boundary compute counters span
+encoder start to end and render counters span vertex start to fragment end.
+A logical stage can span several encoders. Intervals overlap under natural GPU
+scheduling, and some work has no individually named stage. Their sum can exceed
+whole-command duration; it cannot yield total work, exclusive percentages, or an
+idle/remainder duration. Sampling behavior on other hardware is not established
+by that experiment. Dispatch/draw-boundary hardware uses the existing timestamp
+correlation and sampling barriers instead.
+
+Counter results omit unsupported, unrecorded and rejected observations without
+distinguishing their causes. A missing key does not establish why it is missing.
+The implementation accepts positive start timestamps with end at least start
+and end other than the invalid all-ones sentinel. Equal valid endpoints therefore
+represent a measured zero duration. Resolution or clock-correlation failure can
+make all stages unavailable. No additional sample-freshness guarantee is made.
+
+Aggregate each stage using its own valid observation count. The host HUD reports
+that count over callbacks in its reporting window; unavailable stages show zero
+coverage rather than zero milliseconds. Temporal timing is relevant only for
+effective path tracing with bounded history. Structured trials retain per-frame
+omission of unavailable stages.
+
+Nearest-rank p95 selects one-based rank `ceil(0.95 * N)` from sorted samples:
+1 through 20 yields 19. Empty diagnostic sample sets are unavailable.
+
+Aquarium GPU raster CPU scene preparation measures calling-thread CPU time for
+geometry preparation and the existing uniform, surface-lighting and stroke
+preparation blocks. There is no independently timed CPU camera update: camera
+reads and projections occur within preparation. The former adjacent-clock
+interval did not measure camera work and has been removed. The raster HUD shows
+CPU scene preparation; other CPU backend stage meanings remain unchanged.
+
+Profiling remains opt-in diagnostic instrumentation. CPU preparation, serialized
+frame completion latency, host layer updates and physical presentation FPS have
+distinct boundaries and must not be substituted for whole-command GPU duration.
+
+### Specialized diagnostics
+
+Use `raytrace --measure-glyph-switch --glyph-style <style>` to measure three
+classic-to-selected-style transitions. `selection_wall_ms` covers the style
+selection call; `first_frame_completion_ms` covers drawing and waiting for its
+first frame. These are wall intervals, separate from steady-state throughput.
+
+Use `raytrace --mode path-tracing --measure-refit` on an advancing scene for
+isolated acceleration updates. After 90 warmup attempts, it reports means over
+valid updates from 300 attempts: `encoding_wall_ms` covers the update encoding
+call and `gpu_ms` covers the isolated command buffer. `n` counts encoding-wall observations; `gpu_n` reports valid positive, ordered
+GPU timestamp coverage independently. No updates reports unavailable. These commands do not run a throughput
+trial or change the structured benchmark protocol.
+
+`Tools/raytrace/benchmark.sh` runs its configuration matrix through unprofiled
+structured trials and saves JSON. Temporal comparisons also use structured
+trials, with three unprofiled processes followed by three separately profiled
+processes per configuration. Their new reports identify `structured-v1`:
+completion rate uses continuous loop duration, allocation bytes are total
+end-of-trial Metal allocations, and temporal means use valid observations across
+the profiled frames with explicit coverage. No observed temporal intervals means
+unavailable, including when temporal reuse is disabled. Historical temporal logs
+remain readable and are marked `legacy-frame-wall`; their allocation bytes are
+relative to the old baseline and their rate uses summed frame wall durations.
+Do not compare these timing contracts as equivalent trials. Structured artifact
+schema 2 and measurement version 1 remain unchanged.
