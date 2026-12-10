@@ -8,10 +8,11 @@ private struct ImageReferenceOptions {
     static let usage = """
         Usage: asciine-render image-reference INPUT.png|INPUT.jpg --out OUTPUT.png
                  [--size WxH] [--scale N] [--cell-scale 1|0.75|0.5|0.25]
-                 [--glyph-style \(GlyphStyle.arguments)] [--sampling center|area]
+                 [--glyph-style \(GlyphStyle.arguments)] [--resize-filter nearest|box|lanczos]
                  [--comparison COMPARISON.png]
-        Defaults: source dimensions, scale 1, normal cells, classic glyphs, center sampling.
-        Aspect-fit with black letterboxing. Comparison columns: source | center | area.
+        Defaults: source dimensions, scale 1, normal cells, classic glyphs, nearest resize.
+        Resize to one Float32 RGB pixel per character cell, then select glyphs and present ASCII.
+        Aspect-fit with black letterboxing. Comparison columns: source | nearest | box | lanczos.
         Experimental SDR reference preview; embedded profiles and EXIF orientation are honored.
         """
     var input: URL
@@ -21,7 +22,7 @@ private struct ImageReferenceOptions {
     var scale: CGFloat = 1
     var cellScale = CellScale.normal
     var glyphStyle = GlyphStyle.classic
-    var sampling = ReferenceSampling.center
+    var resizeFilter = ReferenceResizeFilter.nearest
 
     init(_ arguments: [String]) throws {
         guard let path = arguments.first, !path.hasPrefix("--") else { throw offscreenFailure(Self.usage) }
@@ -52,11 +53,11 @@ private struct ImageReferenceOptions {
                     throw offscreenFailure("Expected --glyph-style \(GlyphStyle.arguments).")
                 }
                 glyphStyle = style
-            case "--sampling":
-                guard let method = ReferenceSampling(rawValue: value) else {
-                    throw offscreenFailure("Expected --sampling center|area.")
+            case "--resize-filter":
+                guard let filter = ReferenceResizeFilter(rawValue: value) else {
+                    throw offscreenFailure("Expected --resize-filter nearest|box|lanczos.")
                 }
-                sampling = method
+                resizeFilter = filter
             default: throw offscreenFailure("Unknown image-reference option: \(option).")
             }
         }
@@ -92,54 +93,42 @@ func runImageReference(_ arguments: [String]) throws {
         throw offscreenFailure("Could not create the production glyph atlas.")
     }
     let glyphs = ReferenceGlyphs(atlas: atlas, metrics: metrics)
-    let methods = options.comparison == nil ? [options.sampling] : ReferenceSampling.allCases
-    var results: [ReferenceSampling: CGImage] = [:]
-    for method in methods {
-        results[method] = try presentReference(
-            source, method: method, metrics: metrics, glyphs: glyphs, presenter: presenter, queue: queue)
+    let mapping = ReferenceImageMapping(source: source, metrics: metrics)
+    let filters = options.comparison == nil ? [options.resizeFilter] : ReferenceResizeFilter.allCases
+    var results: [ReferenceResizeFilter: CGImage] = [:]
+    for filter in filters {
+        let grid = ReferenceGridImage(source: source, mapping: mapping, filter: filter)
+        results[filter] = try presentReference(
+            grid, metrics: metrics, glyphs: glyphs, presenter: presenter, queue: queue)
     }
-    try writeOffscreenPNG(results[options.sampling]!, to: options.output!)
+    try writeOffscreenPNG(results[options.resizeFilter]!, to: options.output!)
     if let comparison = options.comparison {
         guard
             let context = CGContext(
-                data: nil, width: width * 3, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                data: nil, width: width * (filters.count + 1), height: height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw offscreenFailure("Could not allocate comparison image.") }
         context.setFillColor(CGColor(gray: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width * 3, height: height))
+        context.fill(CGRect(x: 0, y: 0, width: width * (filters.count + 1), height: height))
         // CGContext coordinates run upward; the fit is symmetric about the center.
         context.draw(source.image, in: source.fittedRect(in: size))
-        for (index, method) in ReferenceSampling.allCases.enumerated() {
-            context.draw(results[method]!, in: CGRect(x: (index + 1) * width, y: 0, width: width, height: height))
+        for (index, filter) in filters.enumerated() {
+            context.draw(results[filter]!, in: CGRect(x: (index + 1) * width, y: 0, width: width, height: height))
         }
         guard let image = context.makeImage() else { throw offscreenFailure("Could not compose comparison.") }
         try writeOffscreenPNG(image, to: comparison)
     }
     print(
-        "\(metrics.cols)x\(metrics.rows) cells, \(metrics.cellW)x\(metrics.cellH) px; \(options.sampling.rawValue); \(options.glyphStyle.rawValue)"
+        "\(metrics.cols)x\(metrics.rows) cells, \(metrics.cellW)x\(metrics.cellH) px; \(options.resizeFilter.rawValue); \(options.glyphStyle.rawValue)"
     )
 }
 
 private func presentReference(
-    _ source: ReferenceImage, method: ReferenceSampling, metrics: GridMetrics,
-    glyphs: ReferenceGlyphs, presenter: ASCIIPresenter, queue: MTLCommandQueue
+    _ grid: ReferenceGridImage, metrics: GridMetrics, glyphs: ReferenceGlyphs,
+    presenter: ASCIIPresenter, queue: MTLCommandQueue
 ) throws -> CGImage {
-    let fit = source.fittedRect(in: metrics.targetSize)
-    let factor = fit.width / CGFloat(source.width)
-    var packed = [SIMD4<Float16>]()
-    packed.reserveCapacity(metrics.cols * metrics.rows)
-    for row in 0..<metrics.rows {
-        for col in 0..<metrics.cols {
-            let footprint = CGRect(
-                x: (CGFloat(metrics.originX) + CGFloat(col * metrics.cellW) - fit.minX) / factor,
-                y: (CGFloat(metrics.originY) + CGFloat(row * metrics.cellH) - fit.minY) / factor,
-                width: CGFloat(metrics.cellW) / factor, height: CGFloat(metrics.cellH) / factor)
-            let color = source.sample(footprint, method: method)
-            packed.append(
-                SIMD4(
-                    Float16(color.x), Float16(color.y), Float16(color.z), Float16(Float(glyphs.index(for: color)) / 255)
-                ))
-        }
+    let packed = grid.pixels.map { color in
+        SIMD4(Float16(color.x), Float16(color.y), Float16(color.z), Float16(Float(glyphs.index(for: color)) / 255))
     }
     func texture(_ format: MTLPixelFormat, width: Int, height: Int, usage: MTLTextureUsage) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(

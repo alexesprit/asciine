@@ -104,7 +104,7 @@ struct ImageReferenceCLITests {
             ("gray.png", CGColorSpace.sRGB, 128), ("linear.png", CGColorSpace.linearSRGB, 188),
         ] {
             try fixture(url(name), space: space) { _, _ in [128, 128, 128, 255] }
-            let (_, _, bytes) = try render(name, ["--sampling", "area"])
+            let (_, _, bytes) = try render(name, ["--resize-filter", "box"])
             #expect(abs(Int(bytes.enumerated().filter { $0.offset % 4 == 0 }.map(\.element).max()!) - expected) <= 2)
         }
         // Alpha must be flattened in linear light in both the source comparison
@@ -113,28 +113,29 @@ struct ImageReferenceCLITests {
         let (_, _, alpha) = try render("alpha.png", ["--comparison", url("alpha-comparison.png").path])
         #expect(abs(Int(alpha.enumerated().filter { $0.offset % 4 == 0 }.map(\.element).max()!) - 188) <= 2)
         let (aw, ah, comparison) = try pixels(url("alpha-comparison.png"))
-        for column in 0..<3 {
+        for column in 0..<4 {
             var peak: UInt8 = 0
-            for y in 0..<ah {
-                for x in (column * aw / 3)..<((column + 1) * aw / 3) {
+            // Exclude Lanczos's intentional ringing at the black image boundary.
+            for y in 32..<(ah - 32) {
+                for x in (column * aw / 4 + 16)..<((column + 1) * aw / 4 - 16) {
                     peak = max(peak, comparison[(y * aw + x) * 4])
                 }
             }
             #expect(abs(Int(peak) - 188) <= 2)
         }
-        // One-pixel alternating stripes: center sees a single pixel; box average
+        // One-pixel alternating stripes: nearest sees a single pixel; box average
         // must retain half the linear energy (sRGB 188, rather than encoded 128).
         try fixture(url("stripes.png")) { x, _ in x % 2 == 0 ? [255, 255, 255, 255] : [0, 0, 0, 255] }
-        let (_, _, area) = try render("stripes.png", ["--sampling", "area"])
-        #expect(abs(Int(area.enumerated().filter { $0.offset % 4 == 0 }.map(\.element).max()!) - 188) <= 2)
-        let (_, _, center) = try render("stripes.png")
-        #expect(center != area)
-        let (_, _, repeated) = try render("stripes.png", ["--sampling", "area"])
-        #expect(repeated == area)
-        // A sub-cell line missed at cell centers survives area sampling.
+        let (_, _, box) = try render("stripes.png", ["--resize-filter", "box"])
+        #expect(abs(Int(box.enumerated().filter { $0.offset % 4 == 0 }.map(\.element).max()!) - 188) <= 2)
+        let (_, _, nearest) = try render("stripes.png")
+        #expect(nearest != box)
+        let (_, _, repeated) = try render("stripes.png", ["--resize-filter", "box"])
+        #expect(repeated == box)
+        // A sub-cell line missed by nearest survives box filtering.
         try fixture(url("line.png")) { x, _ in x == 1 ? [255, 255, 255, 255] : [0, 0, 0, 255] }
         let (_, _, missed) = try render("line.png")
-        let (_, _, retained) = try render("line.png", ["--sampling", "area"])
+        let (_, _, retained) = try render("line.png", ["--resize-filter", "box"])
         #expect(missed.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 })
         #expect(retained.enumerated().contains { $0.offset % 4 == 0 && $0.element > 0 })
         // A non-divisible output uses the production padded origin (-1,-3),
@@ -165,12 +166,55 @@ struct ImageReferenceCLITests {
             }
         }
         let (cw, ch, _) = try pixels(url("comparison-1-classic.png"))
-        #expect(cw == 2880 && ch == 600)
+        #expect(cw == 3840 && ch == 600)
+        // Retained filters must use the same framing in standalone and comparison
+        // outputs, including non-divisible targets and rectangular partial cells.
+        for density in ["1", "0.75", "0.5", "0.25"] {
+            let common = ["--size", "327x205", "--cell-scale", density]
+            let (_, _, defaultGrid) = try render("synthetic.png", common)
+            let comparisonURL = url("padded-comparison-\(density).png")
+            let (_, _, selectedBox) = try render(
+                "synthetic.png", common + ["--resize-filter", "box", "--comparison", comparisonURL.path])
+            let (width, height, comparisonBytes) = try pixels(comparisonURL)
+            #expect(width == 327 * 4 && height == 205)
+            for (index, filter) in ["nearest", "box", "lanczos"].enumerated() {
+                let args = common + ["--resize-filter", filter]
+                let (_, _, standalone) = try render("synthetic.png", args)
+                let column = (0..<height).flatMap { row -> [UInt8] in
+                    let start = (row * width + (index + 1) * 327) * 4
+                    return Array(comparisonBytes[start..<(start + 327 * 4)])
+                }
+                #expect(column == standalone, "Comparison column for \(filter) must match standalone output")
+                let (_, _, repeated) = try render("synthetic.png", args)
+                #expect(repeated == standalone)
+                if filter == "nearest" { #expect(defaultGrid == standalone) }
+                if filter == "box" { #expect(selectedBox == standalone) }
+            }
+        }
+        // The widened Lanczos kernel also rejects alternating one-pixel stripes.
+        // Away from black boundaries, half linear energy encodes as sRGB 188.
+        let (lw, lh, lanczos) = try render("stripes.png", ["--resize-filter", "lanczos"])
+        var interiorPeak: UInt8 = 0
+        for y in 32..<(lh - 32) {
+            for x in 16..<(lw - 16) { interiorPeak = max(interiorPeak, lanczos[(y * lw + x) * 4]) }
+        }
+        #expect(abs(Int(interiorPeak) - 188) <= 2)
+        #expect(lanczos != nearest && lanczos != box)
+        let (_, _, lanczosAgain) = try render("stripes.png", ["--resize-filter", "lanczos"])
+        #expect(lanczosAgain == lanczos)
         let (sw, sh, _) = try render("gray.png", ["--size", "161x103", "--scale", "2"])
         #expect(sw == 322 && sh == 206)
+        let help = try run(["--help"])
+        #expect(help.0 == 0 && help.1.contains("--resize-filter nearest|box|lanczos"))
+        #expect(!help.1.contains("--mode") && !help.1.contains("--sampling"))
+        for removed in [["--mode", "grid"], ["--sampling", "area"]] {
+            let result = try run([url("gray.png").path, "--out", url("bad.png").path] + removed)
+            #expect(result.0 != 0 && result.1.contains("Unknown image-reference option: \(removed[0])"))
+        }
         for args in [
-            ["--sampling", "invalid"], ["--size", "0x200"], ["--scale", "nan"],
+            ["--size", "0x200"], ["--scale", "nan"], ["--resize-filter", "invalid"],
             ["--cell-scale", "0.3"], ["--glyph-style", "invalid"], ["--unknown", "1"],
+            ["--resize-filter", "nearest", "--resize-filter", "box"],
             ["--scale", "1", "--scale", "2"], ["--out", url("gray.png").path],
         ] {
             let result = try run([url("gray.png").path, "--out", url("bad.png").path] + args)

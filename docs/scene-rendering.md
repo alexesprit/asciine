@@ -160,25 +160,40 @@ Metal, but creates no scene, camera, geometry or rendering backend.
 make build/asciine-render
 build/asciine-render image-reference reference.jpg --out build/reference.png
 build/asciine-render image-reference reference.png --size 960x600 --scale 1 \
-  --cell-scale 0.5 --glyph-style classic --sampling area \
-  --out build/reference-area.png --comparison build/reference-comparison.png
+  --cell-scale 0.5 --glyph-style classic --resize-filter box \
+  --out build/reference-box.png --comparison build/reference-comparison.png
 ```
 
 `--size` is in points, `--scale` sets backing resolution, and the default is the
 oriented source size at scale one. All four `--cell-scale` presets and all five
 `--glyph-style` choices use the production grid and atlas. The image fits inside
 the output without stretching or cropping; unused space is black. Comparison
-columns are **source | cell center | area average**, each at the output size.
-PNG paths must differ from the input and each other. Parent directories must
-already exist.
+columns are **source | nearest | box | lanczos**, each at the output size. PNG
+paths must differ from the input and each other. Parent directories must already
+exist.
 
-ImageIO applies EXIF orientation. CoreGraphics converts the decoded image's
-color profile into linear sRGB; transparency is composited over black in linear
-light. Cell-center sampling reads the source pixel containing the actual grid
-cell center. Area sampling integrates source-pixel overlap with the full cell
-footprint in linear light, including black beyond the image bounds. Both honor
-the production grid's padded origin. The comparison's source column uses the
-same oriented, color-converted, opaque image, scaled continuously for display.
+The conversion pipeline first resizes the image into a linear Float32 RGB buffer
+with exactly one pixel per character cell, then selects a glyph for each pixel. The buffer already represents rectangular cell footprints,
+aspect fit and the production grid's padded origin; it is indexed directly with
+no second resize or aspect-fit. There is no intermediate PNG quantization.
+
+Choose `--resize-filter nearest|box|lanczos` (default: `nearest`). Nearest reads
+the source pixel at each cell center. Box integrates source-pixel overlap over
+the complete cell footprint in linear light, retaining black contributions outside the image.
+Lanczos is separable Lanczos3, widened by the source-pixel footprint when reducing
+resolution, with unit-width reconstruction when enlarging. Its kernel is normalized
+over its full support with black beyond the source; ringing and overshoot are
+retained until glyph selection and SDR presentation apply their existing clamps.
+
+```sh
+build/asciine-render image-reference reference.jpg --resize-filter lanczos --out build/reference.png
+```
+
+ImageIO applies EXIF orientation. CoreGraphics converts the decoded image's color
+profile into linear sRGB; transparency is composited over black in linear light.
+All filters use the same image framing and cell footprints. The comparison's
+source column uses the same oriented, color-converted, opaque image, scaled
+continuously for display.
 
 The tooling policy selects a Classic atlas index by nearest measured ink to the
 square root of relative linear luminance (Rec. 709 coefficients). Scalar styles
@@ -206,7 +221,8 @@ native scene's lighting, simulation or material-dependent glyphs.
 
 Run `make check-image-reference` for synthetic gradients, boundaries, thin lines,
 saturated colors, transfer functions, transparency, EXIF rotation, aspect fit,
-determinism, and all density/style combinations. To retain generated fixtures
+filter determinism, standalone/comparison pixel agreement, Lanczos filtering, CLI
+validation, and all density/style combinations. To retain generated fixtures
 and comparison PNGs under the ignored build directory:
 
 ```sh
