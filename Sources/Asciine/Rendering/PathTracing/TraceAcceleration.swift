@@ -59,6 +59,14 @@ final class TraceAcceleration {
     private(set) var deformRefits = 0
     private let vertices, indices, geometry: MTLBuffer
     private var materials: MTLBuffer
+    private struct EditableMaterials {
+        let slots: Set<Int>
+        let authored: [TraceMaterial]
+        let authoredPacked: [TraceMaterialUniforms]
+        var current: [TraceMaterialUniforms]
+    }
+
+    private var editableMaterials: EditableMaterials?
     private var faces: MTLBuffer
     private(set) var areaLights: TraceAreaLights
     private let areaSampling: PathTracingSettings.AreaSampling
@@ -115,15 +123,13 @@ final class TraceAcceleration {
                 initial, capacity: capacity, materialCount: materialCount,
                 limits: meshMaterialLimits, needsTag: needsInstanceTag)
         else { throw PathTracingError("Invalid path tracing geometry, instances or materials.") }
-        for material in scene.materials {
-            guard case .ggx(let roughness, let f0) = material.reflection else { continue }
-            guard (0...1).contains(roughness), Self.finite(f0),
-                min(f0.x, f0.y, f0.z) >= 0, max(f0.x, f0.y, f0.z) <= 1,
-                (0...1).contains(material.pigment.x), (0...1).contains(material.pigment.y),
-                (0...1).contains(material.pigment.z)
-            else { throw PathTracingError("GGX roughness, F0 and presentation pigment must be finite and in [0, 1].") }
-            guard material.emission == nil, material.thinTransmission == 0
-            else { throw PathTracingError("GGX materials cannot emit or use thin transmission.") }
+        try scene.materials.forEach(Self.validateGGX)
+        if let source = scene.materialEdits {
+            guard scene.pigments == nil,
+                source.editableSlots.allSatisfy({
+                    scene.materials.indices.contains($0) && Self.isEditable(scene.materials[$0])
+                })
+            else { throw PathTracingError("Editable slots require opaque reflective materials and one update source.") }
         }
         self.capacity = capacity
         self.materialCount = materialCount
@@ -159,7 +165,12 @@ final class TraceAcceleration {
             device: device, meshes: scene.meshes, materials: scene.materials, registered: emitterInstances,
             sampling: areaSampling, faces: &faceRecords)
         faces = try upload(faceRecords)
-        materials = try upload(scene.materials.map(TraceMaterialUniforms.init))
+        let packed = scene.materials.map(TraceMaterialUniforms.init)
+        materials = try upload(packed)
+        editableMaterials = scene.materialEdits.map {
+            EditableMaterials(
+                slots: $0.editableSlots, authored: scene.materials, authoredPacked: packed, current: packed)
+        }
         var cursor = SIMD3<UInt32>.zero
         let offsets = scene.meshes.map { mesh in
             defer {
@@ -303,6 +314,51 @@ final class TraceAcceleration {
             })
         else { throw PathTracingError("Could not allocate scene data.") }
         return buffer
+    }
+
+    private static func validateGGX(_ material: TraceMaterial) throws {
+        guard case .ggx(let roughness, let f0) = material.reflection else { return }
+        guard (0...1).contains(roughness), Self.finite(f0),
+            min(f0.x, f0.y, f0.z) >= 0, max(f0.x, f0.y, f0.z) <= 1,
+            (0...1).contains(material.pigment.x), (0...1).contains(material.pigment.y),
+            (0...1).contains(material.pigment.z)
+        else { throw PathTracingError("GGX roughness, F0 and presentation pigment must be finite and in [0, 1].") }
+        guard material.emission == nil, material.thinTransmission == 0
+        else { throw PathTracingError("GGX materials cannot emit or use thin transmission.") }
+    }
+
+    private static func isEditable(_ material: TraceMaterial) -> Bool {
+        guard material.emission == nil, material.thinTransmission == 0 else { return false }
+        switch material.reflection {
+        case .mirror, .ggx: return true
+        case .dielectric, .variableGloss: return false
+        }
+    }
+
+    /// Validates and packs a complete candidate before swapping the table retained by Metal commands.
+    /// Returns whether any shader-visible fields changed.
+    func updateMaterials(_ snapshot: TraceMaterialSnapshot, device: MTLDevice) throws -> Bool {
+        guard var table = editableMaterials else { throw PathTracingError("Material edits are unavailable.") }
+        var candidate = table.authoredPacked
+        for (slot, edit) in snapshot.overrides {
+            guard table.slots.contains(slot),
+                (0...1).contains(edit.pigment.x), (0...1).contains(edit.pigment.y), (0...1).contains(edit.pigment.z)
+            else { throw PathTracingError("Invalid editable material slot or pigment.") }
+            let authored = table.authored[slot]
+            let material = TraceMaterial(
+                pigment: edit.pigment, reflection: edit.reflection, twoSided: authored.twoSided, glyph: authored.glyph)
+            guard Self.isEditable(material) else { throw PathTracingError("Unsupported editable reflection model.") }
+            if case .mirror(let probability) = edit.reflection, !(0...1).contains(probability) {
+                throw PathTracingError("Reflection probability must be finite and in [0, 1].")
+            }
+            try Self.validateGGX(material)
+            candidate[slot] = TraceMaterialUniforms(material)
+        }
+        guard table.current != candidate else { return false }
+        materials = try Self.upload(candidate, device: device)
+        table.current = candidate
+        editableMaterials = table
+        return true
     }
 
     func updatePigments(_ pigments: [V3], scene: TraceScene, device: MTLDevice) throws {

@@ -1,6 +1,32 @@
 import Metal
 import simd
 
+struct SpheresTraceSurface {
+    enum ID: String {
+        case ground, coral, blue, gold
+    }
+
+    let id: ID
+    let name: String
+    let sphere: Int?
+    let material: TraceMaterial
+
+    static let authored = [
+        Self(id: .ground, name: "Ground", sphere: nil, pigment: SpheresScene.groundColor, mirror: 0.48),
+        Self(id: .coral, name: "Coral Sphere", sphere: 0, pigment: SphereBall.defaults[0].color, mirror: 0),
+        Self(id: .blue, name: "Blue Sphere", sphere: 1, pigment: SphereBall.defaults[1].color, mirror: 0.30),
+        Self(id: .gold, name: "Gold Sphere", sphere: 2, pigment: SphereBall.defaults[2].color, mirror: 0.37),
+    ]
+
+    private init(id: ID, name: String, sphere: Int?, pigment: V3, mirror: Float) {
+        self.id = id
+        self.name = name
+        self.sphere = sphere
+        material = TraceMaterial(
+            pigment: pigment, reflection: .mirror(mirror), glyph: sphere == nil ? .fixed(46) : .ramp)
+    }
+}
+
 extension SpheresScene: PathTracingScene {
     var pathTracing: PathTracingScene? { self }
 
@@ -12,21 +38,20 @@ extension SpheresScene: PathTracingScene {
                 vertices: mesh.vertices.map { TraceVertex(position: $0.position, normal: $0.normal) },
                 indices: mesh.indices, faces: Array(repeating: TraceFace(), count: mesh.indices.count / 3))
         }
-        let colors = [SpheresScene.groundColor] + SphereBall.defaults.map(\.color)
-        let reflections: [Float] = [0.48, 0, 0.30, 0.37]
-        let materials = colors.indices.map {
-            TraceMaterial(
-                pigment: colors[$0], reflection: .mirror(reflections[$0]), glyph: $0 == 0 ? .fixed(46) : .ramp)
-        }
+        let surfaces = SpheresTraceSurface.authored
+        let edits = (self as? SpheresIndependentScene)?.materialEdits
         return TraceScene(
-            meshes: meshes, materials: materials,
+            meshes: meshes, materials: surfaces.map(\.material),
+            materialEdits: edits.map { edits in
+                TraceMaterialSource(editableSlots: Set(surfaces.indices), snapshot: edits.snapshot)
+            },
             instances: {
-                colors.indices.map { index in
-                    let radius = index == 0 ? 1 : SphereBall.defaults[index - 1].radius
+                surfaces.enumerated().map { index, surface in
+                    let radius = surface.sphere.map { SphereBall.defaults[$0].radius } ?? 1
                     return TraceInstance(
-                        mesh: index == 0 ? 0 : 1, tag: Self.traceTag(index),
+                        mesh: surface.sphere == nil ? 0 : 1, tag: Self.traceTag(index),
                         materialBase: UInt32(index),
-                        translation: index == 0 ? .zero : self.center(at: index - 1),
+                        translation: surface.sphere.map { self.center(at: $0) } ?? .zero,
                         linear: matrix_identity_float3x3 * radius, normal: matrix_identity_float3x3, id: UInt64(index))
                 }
             },

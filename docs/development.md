@@ -24,6 +24,7 @@ Packaged saver smoke tests ran on an Apple M5 Pro with macOS 26.6.2. They exerci
 - `make install` installs the bundle into `~/Library/Screen Savers/`. Select **Asciine** under **Other** in Screen Saver settings. On macOS 26 and later, open **System Settings → Wallpaper → Screen Saver → Custom**. `make run-screensaver` installs, selects, and starts it in one step. `make uninstall` removes the installed bundle. [Apple's Screen Saver guide](https://support.apple.com/en-au/guide/mac-help/-mchl4b68853d/mac)
 - `make run` (alias `make run-standalone`) opens the working-tree saver in a resizable development window using isolated preferences. Use `⌥⌘S` for the settings sidebar, `⌘R` to restart the simulation, `G` to cycle glyph styles, and `⌃⌘F` to enter full screen. The host uses the same saver view and settings controls as the installed screensaver.
 - The development sidebar's [Render Inspector](scene-rendering.md#render-inspector) displays existing frame resources at cell resolution. Select ASCII to return to ordinary presentation.
+- The standalone [Spheres Materials controls](scene-rendering.md#edit-spheres-materials) edit individual surfaces in Metal path tracing.
 
 ## Terminal controls and settings
 

@@ -98,18 +98,55 @@ public final class AsciineView: ScreenSaverView {
 
     private var sceneChoice = SceneChoice.aquarium
 
-    private var allowsDevelopmentCamera: Bool {
+    private var allowsStandaloneInteraction: Bool {
         Self.activeHostLifecycle == .standalone && !isPreview && !isOptionsPreview && virtualLayout == nil
             && session == nil
     }
 
+    @objc public func applyDevelopmentMaterials(_ payload: NSDictionary?) {
+        guard allowsStandaloneInteraction, sceneChoice == .spheres, let fields = payload as? [String: Any] else {
+            return
+        }
+        sceneDiagnostics.spheresMaterials.update(fields)
+    }
+
+    @objc public func developmentMaterialDiagnostics() -> NSDictionary {
+        guard allowsStandaloneInteraction, sceneChoice == .spheres else {
+            return ["summary": "Material editing is available in standalone Spheres."]
+        }
+        let materials = sceneDiagnostics.spheresMaterials
+        let tracer = renderer?.pathTracer
+        let active = renderer?.technique == .pathTracing
+        let completed = active && tracer != nil && tracer === materialFrameTracer ? renderedMaterialRevision : nil
+        let summary: String
+        if !active {
+            summary =
+                renderer?.selection.fallbackReason.map { "Inactive. " + $0.message }
+                ?? "Inactive. Select Metal Path Trace in Playback."
+        } else if let failure = renderer?.traceSetupFailure {
+            summary = failure
+        } else if let rejected = tracer?.materialRejection, rejected.revision == materials.revision {
+            summary = "Edit rejected. " + rejected.message
+        } else if completed != materials.revision {
+            summary = completed == nil ? "Awaiting a completed path-traced frame." : "Material edits pending."
+        } else {
+            summary = "Materials applied to the displayed frame."
+        }
+        var fields: [String: Any] = [
+            "surfaces": materials.controls(), "active": active, "summary": summary,
+            "requestedRevision": materials.revision,
+        ]
+        fields["renderedRevision"] = completed
+        return fields as NSDictionary
+    }
+
     @objc public func applyDevelopmentCamera(_ payload: NSDictionary?) {
-        guard allowsDevelopmentCamera else { return }
+        guard allowsStandaloneInteraction else { return }
         sceneDiagnostics.updateCamera(payload, scene: scene)
     }
 
     @objc public func developmentCameraDiagnostics() -> NSDictionary {
-        let available = allowsDevelopmentCamera && scene is DevelopmentCameraScene
+        let available = allowsStandaloneInteraction && scene is DevelopmentCameraScene
         return [
             "available": available, "active": available && sceneDiagnostics.flyCamera.pose != nil,
             "scene": sceneChoice.rawValue,
@@ -117,7 +154,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     @objc public func developmentCameraInstruction() -> NSString? {
-        guard allowsDevelopmentCamera, scene is DevelopmentCameraScene,
+        guard allowsStandaloneInteraction, scene is DevelopmentCameraScene,
             let pose = sceneDiagnostics.flyCamera.pose
         else { return nil }
         return pose.instruction(scene: sceneChoice) as NSString
@@ -143,6 +180,8 @@ public final class AsciineView: ScreenSaverView {
     private var glyphStyleOverride: GlyphStyle?
     private var glyphFallback: String?
     private var sceneDiagnostics = DevelopmentSceneDiagnostics()
+    private weak var materialFrameTracer: PathTracer?
+    private var renderedMaterialRevision: UInt64?
     private var developmentPlayback = DevelopmentPlaybackOverrides()
     private var developmentPlaybackError: String?
     private var inspectionRequest = InspectionRequest()
@@ -768,7 +807,7 @@ public final class AsciineView: ScreenSaverView {
         let choice =
             virtualLayout.flatMap { _ in SceneChoice.allCases.first(where: \.supportsSpanning) } ?? values.scene
         spanning = virtualLayout != nil || values.spanning
-        sceneDiagnostics.selectCameraScene(choice)
+        sceneDiagnostics.selectScene(choice)
         if sceneChoice != choice {
             sceneChoice = choice
             discardScene()
@@ -1201,6 +1240,9 @@ public final class AsciineView: ScreenSaverView {
                     return .failed(message)
                 }
             }
+            if let spheres = scene as? SpheresIndependentScene, allowsStandaloneInteraction {
+                spheres.materialEdits = sceneDiagnostics.spheresMaterials
+            }
         }
         guard let scene = scene else { return .failed("The scene is unavailable.") }
         let activeRender = effectiveRenderConfiguration
@@ -1222,7 +1264,7 @@ public final class AsciineView: ScreenSaverView {
         if !developmentPlayback.paused {
             (scene as? IndependentScene)?.advanceLive(elapsed: dt, playbackRate: Double(developmentPlayback.speed))
         }
-        if allowsDevelopmentCamera { sceneDiagnostics.advanceCamera(elapsed: dt, scene: scene) }
+        if allowsStandaloneInteraction { sceneDiagnostics.advanceCamera(elapsed: dt, scene: scene) }
         timing?.backend = renderer.backend
         timing?.technique = renderer.technique
         timing?.temporalActive = renderer.pathTracingSelection.effective.temporal == .bounded
@@ -1276,6 +1318,9 @@ public final class AsciineView: ScreenSaverView {
         }
         front = nextSurface
         renderedTechnique = renderer.technique.rawValue
+        let completedTracer = renderer.technique == .pathTracing ? renderer.pathTracer : nil
+        materialFrameTracer = completedTracer
+        renderedMaterialRevision = completedTracer?.materialRevision
         if profileStages { timing?.gpuStages = renderer.gpuStages(for: cmd) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

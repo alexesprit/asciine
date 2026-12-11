@@ -78,6 +78,35 @@ private func checkRenderInspectorControl(in content: NSView, view: AsciineView) 
     print("Development Inspector picker switching passed.")
 }
 
+private func checkMaterialModelControl(in content: NSView) {
+    let popups = allViews(content).compactMap { $0 as? NSPopUpButton }
+    guard let surface = popups.first(where: { $0.accessibilityLabel() == "Editable surface" }),
+        let surfaceAction = surface.action,
+        let picker = popups.first(where: { $0.accessibilityLabel() == "Reflection model" }),
+        let menu = picker.menu,
+        let authored = picker.item(withTitle: "Authored Default"),
+        let diffuse = picker.item(withTitle: "Diffuse"),
+        let ggx = picker.item(withTitle: "Isotropic GGX")
+    else { fail("Missing Materials pickers.") }
+    NSApp.sendAction(surfaceAction, to: surface.target, from: surface)
+    guard picker.isEnabled, picker.selectedItem === authored else {
+        fail("Materials picker did not show the authored model.")
+    }
+    menu.performActionForItem(at: picker.index(of: ggx))
+    guard picker.selectedItem === ggx else { fail("Materials picker did not select GGX.") }
+    authored.state = .on
+    diffuse.state = .on
+    menu.performActionForItem(at: picker.index(of: ggx))
+    guard picker.itemArray.filter({ $0.state == .on }) == [ggx] else {
+        fail("Materials picker retained stale checkmarks.")
+    }
+    menu.performActionForItem(at: picker.index(of: authored))
+    guard picker.selectedItem === authored, picker.itemArray.filter({ $0.state == .on }) == [authored] else {
+        fail("Materials picker did not restore Authored Default as the only checked model.")
+    }
+    print("Development Materials picker switching passed.")
+}
+
 var arguments = Array(CommandLine.arguments.dropFirst())
 var settingsOverride: String?
 var runPathTracing = false
@@ -837,6 +866,7 @@ private func checkDevelopmentWindowLifecycle(foreground: Bool) {
         guard Settings.technique == .pathTracing, view.renderedTechnique == RenderTechnique.pathTracing.rawValue,
             view.framesDrawn > beforePT
         else { fail("Sidebar technique switch did not engage Metal path tracing.") }
+        checkMaterialModelControl(in: contentView)
         techniquePopup.selectItem(withTitle: RenderTechnique.rasterization.title)
         NSApp.sendAction(techniqueAction, to: techniquePopup.target, from: techniquePopup)
         view.animateOneFrame()

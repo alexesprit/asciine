@@ -16,11 +16,14 @@ private struct ClockDiagnosticOverrides {
 /// Session requests outlive the active scene. Scene adapters own their interpretation and application.
 struct DevelopmentSceneDiagnostics {
     private(set) var flyCamera = FlyCamera()
-    private var cameraChoice: SceneChoice?
+    private var sceneChoice: SceneChoice?
+    private(set) var spheresMaterials = SpheresMaterialEdits()
 
-    mutating func selectCameraScene(_ choice: SceneChoice) {
-        if cameraChoice != choice { flyCamera.reset() }
-        cameraChoice = choice
+    mutating func selectScene(_ choice: SceneChoice) {
+        guard sceneChoice != choice else { return }
+        flyCamera.reset()
+        spheresMaterials = SpheresMaterialEdits()
+        sceneChoice = choice
     }
 
     mutating func updateCamera(_ payload: NSDictionary?, scene: RenderScene?) {
