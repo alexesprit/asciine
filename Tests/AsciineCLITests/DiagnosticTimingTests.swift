@@ -3,94 +3,45 @@ import Foundation
 import Testing
 
 struct DiagnosticTimingTests {
-    @Test func stageCoverageUsesIndependentDenominators() {
-        var summary = RaytraceStageSummary()
-        for frame in [
-            ["always": 0.001, "partial": 0.002, "zero": 0],
-            ["always": 0.003],
-            ["always": 0.005, "partial": 0.004],
-            ["always": 0.007],
-        ] {
-            summary.record(frame)
-        }
-        #expect(summary.count("always") == 4)
-        #expect(summary.mean("always") == 0.004)
-        #expect(summary.count("partial") == 2)
-        #expect(summary.mean("partial") == 0.003)
-        #expect(summary.mean("partial") != 0.0015)  // Previous total-frame denominator.
-        #expect(summary.count("zero") == 1)
-        #expect(summary.mean("zero") == 0)
-        #expect(summary.count("temporal") == 0)
-        #expect(summary.mean("temporal") == nil)
-    }
-
-    @Test func structuredTemporalTrialsPreserveCoverage() throws {
+    @Test func readsOnlyCanonicalTimingSummaries() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for profile in [false, true] {
-            for trial in 1...3 {
-                let folder = root.appendingPathComponent("\(profile)-\(trial)")
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                var result: [String: Any] = [
-                    "schemaVersion": 2, "measurementVersion": 1, "status": "completed", "completedFrames": 4,
-                    "plan": [
-                        "profile": profile, "measuredFrames": 4, "warmupFrames": 30,
-                        "firstWarmupFrame": 0, "firstMeasuredFrame": 30,
-                    ],
-                    "durationsMS": ["measurement": 200.0],
-                    "samples": Array(
-                        repeating: [
-                            "gpuMS": Double(trial), "latencyMS": 5.0, "preparationMS": 1.0,
-                        ], count: 4),
-                    "timings": ["gpuMSPerFrame": Double(trial), "completionsPerSecond": 20.0],
-                    "allocations": ["endBytes": 80],
-                ]
-                if profile {
-                    result["stageSamplesMS"] = [["temporal": 2.0], [:], ["temporal": 4.0], [:]]
-                }
-                try JSONSerialization.data(withJSONObject: result).write(to: folder.appendingPathComponent("run.log"))
-            }
-        }
-        let summary = try TemporalCompare.timingSummary(
-            log: root.appendingPathComponent("run.log"), measuredFrames: 4, mode: "bounded")
-        #expect(summary.gpuMS == 2)
-        #expect(summary.temporalMS == 3)
-        #expect(summary.temporalMS != 1.5)
-        #expect(summary.temporalSamples == 6 && summary.profiledFrames == 12)
-        #expect(summary.timingContract == "structured-v1")
-        #expect(throws: (any Error).self) {
-            try TemporalCompare.structuredTimingSummary(folder: root, measuredFrames: 5)
-        }
-        let corrupted = root.appendingPathComponent("false-1/run.log")
-        let original = try Data(contentsOf: corrupted)
-        var bad = try #require(JSONSerialization.jsonObject(with: original) as? [String: Any])
-        bad["timings"] = ["gpuMSPerFrame": 999.0, "completionsPerSecond": 20.0]
-        try JSONSerialization.data(withJSONObject: bad).write(to: corrupted)
+        // Raw outputs without proof of canonical validation are not accepted.
+        try Data("{}".utf8).write(to: root.appendingPathComponent("false-1.json"))
         #expect(throws: (any Error).self) {
             try TemporalCompare.structuredTimingSummary(folder: root, measuredFrames: 4)
         }
-        try original.write(to: corrupted)
-        for trial in 1...3 {
-            let file = root.appendingPathComponent("true-\(trial)/run.log")
-            var result = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-            result["stageSamplesMS"] = [[:], [:], [:], [:]] as [[String: Double]]
-            try JSONSerialization.data(withJSONObject: result).write(to: file)
+        var summary: [String: Any] = [
+            "validation": "canonical-structured-v1", "measuredFrames": 4,
+            "gpuMS": 2.0, "gpuSD": 1.0, "fps": 20.0, "allocatedBytes": 80,
+            "temporalMS": 3.0, "temporalSamples": 6, "profiledFrames": 12,
+        ]
+        let file = root.appendingPathComponent("summary.json")
+        try JSONSerialization.data(withJSONObject: summary).write(to: file)
+        let result = try TemporalCompare.structuredTimingSummary(folder: root, measuredFrames: 4)
+        #expect(result.gpuMS == 2 && result.temporalMS == 3)
+        #expect(result.temporalSamples == 6 && result.profiledFrames == 12)
+        #expect(throws: (any Error).self) {
+            try TemporalCompare.structuredTimingSummary(folder: root, measuredFrames: 5)
         }
+        summary["temporalMS"] = NSNull()
+        summary["temporalSamples"] = 0
+        try JSONSerialization.data(withJSONObject: summary).write(to: file)
         let missing = try TemporalCompare.structuredTimingSummary(folder: root, measuredFrames: 4)
         #expect(missing.temporalMS.isNaN && missing.temporalSamples == 0)
     }
 
-    @Test func percentileUsesNearestRank() {
-        #expect(nearestRankP95([]) == nil)
-        #expect(nearestRankP95([7]) == 7)
+    @Test func percentileUsesNearestRankWithoutSortingAgain() {
+        #expect(nearestRankP95(sortedSamples: []) == nil)
+        #expect(nearestRankP95(sortedSamples: [7]) == 7)
         let twenty = (1...20).map(Double.init)
-        #expect(nearestRankP95(twenty) == 19)
-        #expect(nearestRankP95(Array(twenty.reversed())) == 19)
-        #expect(nearestRankP95(Array(twenty.prefix(19)) + [1_000_000]) == 19)
-        #expect(nearestRankP95([4, 1, 5, 2, 3]) == 5)
-        #expect(nearestRankP95((1...21).map(Double.init)) == 20)
-        let old = twenty[min(Int(Double(twenty.count) * 0.95), twenty.count - 1)]
-        #expect(old == 20)
-        #expect(old != nearestRankP95(twenty))
+        #expect(nearestRankP95(sortedSamples: twenty) == 19)
+        let unsorted = Array(twenty.reversed())
+        #expect(nearestRankP95(sortedSamples: unsorted.sorted()) == 19)
+        #expect(nearestRankP95(sortedSamples: Array(twenty.prefix(19)) + [1_000_000]) == 19)
+        #expect(nearestRankP95(sortedSamples: [1, 2, 3, 4, 5]) == 5)
+        #expect(nearestRankP95(sortedSamples: (1...21).map(Double.init)) == 20)
+        #expect(nearestRankP95(sortedSamples: twenty) != twenty[19])
     }
 }

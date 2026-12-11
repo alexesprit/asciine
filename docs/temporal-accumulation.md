@@ -85,7 +85,8 @@ and its binary planes.
 ```sh
 make build/asciine-render
 build/asciine-render temporal capture build/temporal-run --fixtures camera --seeds 7
-build/asciine-render temporal benchmark build/temporal-run --fixtures camera --seeds 7
+build/asciine-render temporal benchmark build/temporal-run --fixtures camera --seeds 7 \
+  --validator Tools/performance/benchmark.py
 build/asciine-render temporal score build/temporal-run
 build/asciine-render temporal montage \
   build/temporal-run/captures/camera/7/bounded-2/grid-0012 build/temporal-montage
@@ -137,8 +138,23 @@ when both are supplied. History outcome fractions use traced cells.
 
 Throughput counts offscreen completions. Total GPU time comes from
 unprofiled command buffers. Temporal compute time uses separate profiled
-trials and excludes the subsequent deformation snapshot copy. A bounded
-trial with incomplete counter data yields `nan` for temporal compute time.
+trials and excludes the subsequent deformation snapshot copy. Means use only
+available observations and report their coverage; no observations yields `nan`.
+
+New benchmark execution requires Python 3.11 or later and an explicit
+`--validator` path to the repository's `Tools/performance/benchmark.py`.
+The native driver invokes it once after the matrix. Its canonical result validator
+checks exact requested arguments and complete plans, effective configuration,
+raw timing invariants and workload/device compatibility. Only profiling, sample
+count and temporal mode may differ within a fixture matrix. The validation
+request and summaries are bound to completed provenance by artifact hashes.
+Scoring reads these validated summaries without executing Python or reimplementing
+timing validation. A failed validation leaves the benchmark stage incomplete.
+
+Historical legacy text logs remain readable. Structured temporal runs without
+canonical summaries must be rerun with `--validator`; the earlier partial Swift
+checks are not evidence of canonical validation. Raw structured trial schemas
+and measurement semantics remain unchanged.
 
 ## Diagnostic format 1
 
