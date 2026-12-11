@@ -157,3 +157,15 @@ remain readable and are marked `legacy-frame-wall`; their allocation bytes are
 relative to the old baseline and their rate uses summed frame wall durations.
 Do not compare these timing contracts as equivalent trials. Structured artifact
 schema 2 and measurement version 1 remain unchanged.
+
+Temporal acquisition passes an explicit `--validator Tools/performance/benchmark.py`
+path and requires Python 3.11 or later. One post-matrix invocation reuses this
+runner's `parse_result` and `require_compatible` contracts before provenance is
+completed. Expectations come from orchestration, not from the result being
+validated. It checks all timing invariants, exact arguments, complete plans,
+effective selections and per-fixture workload/device compatibility, excluding
+only the intended profiling, spp and temporal-mode differences. Offline temporal
+scoring verifies immutable artifacts and decodes canonical summaries; it does
+not validate raw trials again or require the script. See the
+[temporal workflow](temporal-accumulation.md#capture-and-compare) for invocation
+and historical temporal-run handling.

@@ -337,6 +337,95 @@ def require_compatible(before, after):
         raise ValueError("Incompatible measurement semantics, device, frame plan or effective workload")
 
 
+def validate_temporal(request_path):
+    """Validate fresh temporal trials with the canonical contract, then save summaries.
+
+    Expectations are supplied by orchestration, never inferred from trial output.
+    Summaries become trusted for offline scoring only when the enclosing temporal
+    provenance hashes the request, raw results, commands and summaries together.
+    """
+    request = json.loads(request_path.read_text())
+    root = request_path.parent
+    summaries = []
+    references = {}
+    count = request["measuredFrames"]
+    if count <= 0 or not request["configurations"]:
+        raise ValueError("Expected a nonempty temporal matrix")
+    for configuration in request["configurations"]:
+        folder = root / configuration["folder"]
+        if not folder.resolve().is_relative_to(root.resolve()):
+            raise ValueError("Temporal configuration escapes the timing directory")
+        results = []
+        if len(configuration["commands"]) != 6:
+            raise ValueError("Expected three unprofiled and three profiled temporal trials")
+        for index, command_line in enumerate(configuration["commands"]):
+            profile = index >= 3
+            trial_folder = folder / f"{str(profile).lower()}-{index % 3 + 1}"
+            if json.loads((trial_folder / "command.json").read_text()) != command_line:
+                raise ValueError("Temporal command differs from the orchestration request")
+            plan = {
+                "firstWarmupFrame": 0,
+                "warmupFrames": request["warmupFrames"],
+                "firstMeasuredFrame": request["warmupFrames"],
+                "measuredFrames": count,
+                "prewarmMS": request["prewarmMS"],
+                "profile": profile,
+            }
+            result = parse_result((trial_folder / "run.log").read_text(), request["protocol"], plan, command_line[2:])
+            allocation = result["allocations"]["endBytes"]
+            if type(allocation) is not int or allocation < 0:
+                raise ValueError("Invalid end-of-trial Metal allocation count")
+            workload = result["workload"]
+            trace = workload["trace"]
+            if (
+                workload["scene"] != configuration["scene"]
+                or workload["seed"] != configuration["seed"]
+                or workload["effectiveBackend"] != "gpu"
+                or workload["effectiveTechnique"] != "path-tracing"
+                or trace["samples"] != configuration["samples"]
+                or trace["temporal"] != configuration["temporal"]
+                or trace["seed"] != configuration["seed"]
+                or trace["denoise"] != "off"
+            ):
+                raise ValueError("Temporal trial does not match the requested effective configuration")
+            # Canonical compatibility includes the complete effective workload, device
+            # identity/OS and plan. Only profiling, spp and temporal mode intentionally
+            # differ within a fixture's matrix.
+            normalized = result | {
+                "plan": plan | {"profile": False},
+                "workload": workload | {"trace": trace | {"samples": 1, "temporal": "off"}},
+            }
+            row = {"result": normalized}
+            fixture = configuration["fixture"]
+            if fixture in references:
+                require_compatible(references[fixture], row)
+            else:
+                references[fixture] = row
+            results.append(result)
+        summaries.append((folder, temporal_summary(results)))
+    # Do not produce a success summary until the entire matrix passes.
+    for folder, summary in summaries:
+        write_json(folder / "summary.json", summary)
+    print(f"Canonical validation passed for {6 * len(summaries)} temporal trials")
+
+
+def temporal_summary(results):
+    """Aggregate already validated, equally sized temporal trials."""
+    unprofiled, profiled = results[:3], results[3:]
+    temporal = [frame["temporal"] for result in profiled for frame in result["stageSamplesMS"] if "temporal" in frame]
+    return {
+        "validation": "canonical-structured-v1",
+        "measuredFrames": unprofiled[0]["completedFrames"],
+        "gpuMS": statistics.fmean(r["timings"]["gpuMSPerFrame"] for r in unprofiled),
+        "gpuSD": statistics.stdev(r["timings"]["gpuMSPerFrame"] for r in unprofiled),
+        "fps": statistics.fmean(r["timings"]["completionsPerSecond"] for r in unprofiled),
+        "allocatedBytes": round(statistics.fmean(r["allocations"]["endBytes"] for r in unprofiled)),
+        "temporalMS": statistics.fmean(temporal) if temporal else None,
+        "temporalSamples": len(temporal),
+        "profiledFrames": sum(r["completedFrames"] for r in profiled),
+    }
+
+
 def percent(before, after):
     return None if before == 0 else (after / before - 1) * 100
 
@@ -621,6 +710,8 @@ def bounded(low, high):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     actions = cli.add_subparsers(dest="action", required=True)
+    temporal = actions.add_parser("validate-temporal", help="validate a temporal matrix request and save summaries")
+    temporal.add_argument("request", type=Path)
     preserve = actions.add_parser("preserve", help="build or reuse a standalone renderer artifact")
     preserve.add_argument("--repo", type=Path, default=ROOT)
     preserve.add_argument("--revision", help="build a clean Git revision; defaults to the working tree")
@@ -666,7 +757,10 @@ def main():
     if getattr(settings, "blocks", None) is not None and settings.profile != "thorough":
         cli.error("--blocks requires --profile thorough.")
     try:
-        run(settings, custom)
+        if settings.action == "validate-temporal":
+            validate_temporal(settings.request)
+        else:
+            run(settings, custom)
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         cli.exit(1, f"Offscreen benchmark failed: {error}\n")
 

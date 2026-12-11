@@ -112,7 +112,7 @@ enum RaytraceTrial {
             "gpuMSPerFrame": samples.map(\.gpuMS).reduce(0, +) / count,
             "preparationMSPerFrame": samples.map(\.preparationMS).reduce(0, +) / count,
             "medianLatencyMS": median,
-            "p95LatencyMS": nearestRankP95(latency)!,
+            "p95LatencyMS": nearestRankP95(sortedSamples: latency)!,
             "maxLatencyMS": latency[latency.count - 1],
             "completionsPerSecond": count * 1000 / measurementMS,
         ]

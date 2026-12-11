@@ -5,7 +5,7 @@ package enum TemporalCompare {
     package static let usage = """
         Usage:
           asciine-render temporal capture OUTPUT_DIR [--renderer PATH] [--fixtures NAME ...] [--seeds N ...] [--reference-seeds N ...] [--frames N]
-          asciine-render temporal benchmark OUTPUT_DIR [--renderer PATH] [--fixtures NAME ...] [--seeds N ...] [--timing-frames N]
+          asciine-render temporal benchmark OUTPUT_DIR --validator PATH [--renderer PATH] [--fixtures NAME ...] [--seeds N ...] [--timing-frames N]
           asciine-render temporal score OUTPUT_DIR [--region LEFT TOP RIGHT BOTTOM] [--region-tag TAG ...]
           asciine-render temporal parity OUTPUT_DIR --baseline PATH [--renderer PATH] [--fixtures NAME ...]
           asciine-render temporal montage CAPTURE_DIR NEW_OUTPUT_DIR [--exposure FLOAT] [--composite PATH]
@@ -143,6 +143,7 @@ package enum TemporalCompare {
         var output: URL
         var renderer: URL
         var baseline: URL?
+        var validator: URL?
         var fixtures: [String]?
         var seeds: [UInt32] = [7, 23]
         var referenceSeeds: [UInt32] = [271_828, 314_159]
@@ -469,6 +470,10 @@ package enum TemporalCompare {
                 guard index < arguments.count else { throw DiagnosticError("Missing value for --renderer.") }
                 opts.renderer = URL(fileURLWithPath: arguments[index])
                 index += 1
+            case "--validator":
+                guard index < arguments.count else { throw DiagnosticError("Missing value for --validator.") }
+                opts.validator = URL(fileURLWithPath: arguments[index]).standardizedFileURL
+                index += 1
             case "--baseline":
                 guard index < arguments.count else { throw DiagnosticError("Missing value for --baseline.") }
                 opts.baseline = URL(fileURLWithPath: arguments[index])
@@ -539,6 +544,9 @@ package enum TemporalCompare {
             }
         }
         if opts.stage == "benchmark" {
+            guard let validator = opts.validator, FileManager.default.fileExists(atPath: validator.path) else {
+                throw DiagnosticError("Temporal benchmarks require --validator PATH to Tools/performance/benchmark.py.")
+            }
             let selected = opts.fixtures ?? ["animated", "camera", "noon", "wet"]
             opts.fixtures = selected
             opts.seeds = Array(opts.seeds.prefix(1))
@@ -740,73 +748,36 @@ package enum TemporalCompare {
         }
     }
 
-    /// Summarize independent canonical trials; stage omissions remain unavailable.
+    /// Decode a canonical-validator summary after score() verifies completed artifact hashes.
+    /// This is aggregation output, not a second validator of raw measurement results.
     package static func structuredTimingSummary(folder: URL, measuredFrames: Int) throws -> TimingSummary {
-        var gpu: [Double] = [], rates: [Double] = [], allocations: [Double] = []
-        var stages = RaytraceStageSummary()
-        for profile in [false, true] {
-            for trial in 1...3 {
-                let log = folder.appendingPathComponent("\(profile)-\(trial)/run.log")
-                let data = try Data(contentsOf: log)
-                guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                    result["schemaVersion"] as? Int == 2, result["measurementVersion"] as? Int == 1,
-                    result["status"] as? String == "completed",
-                    result["completedFrames"] as? Int == measuredFrames,
-                    let plan = result["plan"] as? [String: Any], plan["profile"] as? Bool == profile,
-                    plan["measuredFrames"] as? Int == measuredFrames,
-                    let warmup = plan["warmupFrames"] as? Int, warmup >= 0,
-                    plan["firstWarmupFrame"] as? Int == 0,
-                    plan["firstMeasuredFrame"] as? Int == warmup,
-                    let frames = result["samples"] as? [[String: Double]], frames.count == measuredFrames,
-                    let durations = result["durationsMS"] as? [String: Double],
-                    let measurement = durations["measurement"], measurement.isFinite, measurement > 0,
-                    let timings = result["timings"] as? [String: Double],
-                    let gpuMS = timings["gpuMSPerFrame"], gpuMS.isFinite, gpuMS >= 0,
-                    let rate = timings["completionsPerSecond"], rate.isFinite, rate > 0,
-                    let allocation = result["allocations"] as? [String: Any],
-                    let bytes = allocation["endBytes"] as? Int, bytes >= 0
-                else { throw DiagnosticError("Invalid structured timing trial in \(log.path)") }
-                // Recompute consumed aggregates from raw observations, independently of the
-                // renderer. GPU execution may overlap preparation, but fits in frame latency.
-                var gpuTotal = 0.0, latencyTotal = 0.0
-                for frame in frames {
-                    guard let gpu = frame["gpuMS"], gpu.isFinite, gpu > 0,
-                        let latency = frame["latencyMS"], latency.isFinite, latency > 0,
-                        let preparation = frame["preparationMS"], preparation.isFinite, preparation >= 0,
-                        gpu <= latency + 0.001, preparation <= latency + 0.001
-                    else { throw DiagnosticError("Invalid raw timing sample in \(log.path)") }
-                    gpuTotal += gpu
-                    latencyTotal += latency
-                }
-                let expectedGPU = gpuTotal / Double(measuredFrames)
-                let expectedRate = 1000 * Double(measuredFrames) / measurement
-                guard abs(gpuMS - expectedGPU) <= max(1e-9, abs(expectedGPU) * 1e-9),
-                    abs(rate - expectedRate) <= max(1e-9, abs(expectedRate) * 1e-9),
-                    latencyTotal <= measurement + max(1e-9, measurement * 1e-9)
-                else { throw DiagnosticError("Inconsistent structured timing aggregate in \(log.path)") }
-                if profile {
-                    guard let frames = result["stageSamplesMS"] as? [[String: Double]],
-                        frames.count == measuredFrames,
-                        frames.allSatisfy({ $0.values.allSatisfy { $0.isFinite && $0 >= 0 } })
-                    else { throw DiagnosticError("Invalid structured stage samples in \(log.path)") }
-                    for frame in frames { stages.record(frame) }
-                } else {
-                    gpu.append(gpuMS)
-                    rates.append(rate)
-                    allocations.append(Double(bytes))
-                }
-            }
+        let summary = folder.appendingPathComponent("summary.json")
+        guard FileManager.default.fileExists(atPath: summary.path) else {
+            throw DiagnosticError("Missing canonical timing summary; rerun the temporal benchmark with --validator.")
         }
+        let data = try Data(contentsOf: summary)
+        guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            values["validation"] as? String == "canonical-structured-v1",
+            values["measuredFrames"] as? Int == measuredFrames,
+            let gpu = values["gpuMS"] as? Double, let sd = values["gpuSD"] as? Double,
+            let rate = values["fps"] as? Double, let bytes = values["allocatedBytes"] as? Int,
+            let samples = values["temporalSamples"] as? Int,
+            let frames = values["profiledFrames"] as? Int
+        else { throw DiagnosticError("Invalid canonical timing summary in \(summary.path)") }
         return TimingSummary(
-            gpuMS: arithmeticMean(gpu), gpuSD: sampleStdDev(gpu),
-            fps: arithmeticMean(rates), allocatedBytes: Int(arithmeticMean(allocations).rounded()),
-            temporalMS: stages.mean("temporal") ?? .nan,
-            temporalSamples: stages.count("temporal"), profiledFrames: 3 * measuredFrames,
-            timingContract: "structured-v1")
+            gpuMS: gpu, gpuSD: sd, fps: rate, allocatedBytes: bytes,
+            temporalMS: values["temporalMS"] as? Double ?? .nan,
+            temporalSamples: samples, profiledFrames: frames, timingContract: "structured-v1")
     }
 
     private static func runBenchmarkMatrix(_ options: Options, common: [String]) throws {
         let seed = options.seeds[0]
+        var configurations: [[String: Any]] = []
+        let protocolFolder = options.output.appendingPathComponent("timing-protocol")
+        try runSubprocess(
+            folder: protocolFolder, command: [options.renderer.path, "raytrace", "--benchmark-protocol"])
+        let protocolData = try Data(contentsOf: protocolFolder.appendingPathComponent("run.log"))
+        let protocolVersion = try JSONSerialization.jsonObject(with: protocolData)
         for fixture in options.fixtures ?? [] {
             for spp in [1, 2, 4] {
                 let order = spp != 2 ? ["off", "bounded"] : ["bounded", "off"]
@@ -815,6 +786,7 @@ package enum TemporalCompare {
                         .appendingPathComponent("timing")
                         .appendingPathComponent(fixture)
                         .appendingPathComponent("\(mode)-\(spp)")
+                    var commands: [[String]] = []
                     for profile in [false, true] {
                         for trial in 1...3 {
                             let cmd =
@@ -823,15 +795,35 @@ package enum TemporalCompare {
                                 + [
                                     "--temporal", mode, "--benchmark-trial",
                                     "--benchmark-frames", String(options.timingFrames),
+                                    "--benchmark-warmup", "30", "--benchmark-prewarm-ms", "250",
                                 ]
                                 + (profile ? ["--benchmark-profile"] : [])
+                            commands.append(cmd)
                             try runSubprocess(
                                 folder: folder.appendingPathComponent("\(profile)-\(trial)"), command: cmd)
                         }
                     }
+                    let fixtureArgs = (fixtures[fixture] ?? "").split(separator: " ").map(String.init)
+                    let sceneIndex = fixtureArgs.firstIndex(of: "--scene")!
+                    configurations.append([
+                        "folder": "\(fixture)/\(mode)-\(spp)", "fixture": fixture,
+                        "scene": fixtureArgs[sceneIndex + 1], "seed": seed, "samples": spp,
+                        "temporal": mode, "commands": commands,
+                    ])
                 }
             }
         }
+        let request = options.output.appendingPathComponent("timing/validation-request.json")
+        try JSONSerialization.data(
+            withJSONObject: [
+                "protocol": protocolVersion, "measuredFrames": options.timingFrames,
+                "warmupFrames": 30, "prewarmMS": 250, "configurations": configurations,
+                "validatorSHA256": try sha256Hex(of: options.validator!),
+            ], options: [.prettyPrinted, .sortedKeys]
+        ).write(to: request)
+        try runSubprocess(
+            folder: options.output.appendingPathComponent("timing-validation"),
+            command: ["/usr/bin/env", "python3", options.validator!.path, "validate-temporal", request.path])
     }
 
     private static func parity(_ options: Options) throws {
