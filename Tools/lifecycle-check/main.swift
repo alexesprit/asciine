@@ -43,6 +43,41 @@ private func checkLifetime(size: NSSize, thumbnail: Bool) {
     view.stopAnimation()
 }
 
+private func checkRenderInspectorControl(in content: NSView, view: AsciineView) {
+    guard
+        let picker = allViews(content).compactMap({ $0 as? NSPopUpButton }).first(where: {
+            $0.accessibilityLabel() == "Render inspection view"
+        }),
+        let menu = picker.menu,
+        let ascii = picker.item(withTitle: "ASCII"),
+        let packed = picker.item(withTitle: "Packed Cell RGB"),
+        let normals = picker.itemArray.first(where: { $0.representedObject as? String == "shadingNormals" }),
+        picker.titleOfSelectedItem == "ASCII"
+    else { fail("Missing Inspector picker or incorrect initial view.") }
+    let before = view.framesDrawn
+    menu.performActionForItem(at: picker.index(of: packed))
+    guard view.framesDrawn == before,
+        view.renderInspectionDiagnostics()?["pending"] as? Bool == true
+    else { fail("Inspector selection did not wait for the next frame.") }
+    view.animateOneFrame()
+    guard view.framesDrawn > before,
+        view.renderInspectionDiagnostics()?["effectiveTitle"] as? String == "Packed Cell RGB"
+    else { fail("Inspector picker did not present packed cell RGB.") }
+    // Simulate the AppKit item states from a menu with three checkmarks.
+    ascii.state = .on
+    normals.state = .on
+    menu.performActionForItem(at: picker.index(of: packed))
+    guard picker.itemArray.filter({ $0.state == .on }) == [packed] else {
+        fail("Inspector picker retained stale checkmarks.")
+    }
+    menu.performActionForItem(at: picker.index(of: ascii))
+    view.animateOneFrame()
+    guard view.renderInspectionDiagnostics()?["effectiveTitle"] as? String == "ASCII",
+        picker.itemArray.filter({ $0.state == .on }) == [ascii]
+    else { fail("Inspector picker did not restore ASCII as the only checked view.") }
+    print("Development Inspector picker switching passed.")
+}
+
 var arguments = Array(CommandLine.arguments.dropFirst())
 var settingsOverride: String?
 var runPathTracing = false
@@ -741,6 +776,7 @@ private func checkDevelopmentWindowLifecycle(foreground: Bool) {
     let initialScene = renderer.cpuScene
     guard initialScene is ReefScene else { fail("Expected initial ReefScene in development window.") }
 
+    checkRenderInspectorControl(in: contentView, view: view)
     checkAquariumControls(in: contentView, view: view, renderer: renderer, foreground: foreground, pump: pump)
 
     // 3. Live scene, backend, and technique switching through shared sidebar controls.

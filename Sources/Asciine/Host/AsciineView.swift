@@ -145,6 +145,80 @@ public final class AsciineView: ScreenSaverView {
     private var sceneDiagnostics = DevelopmentSceneDiagnostics()
     private var developmentPlayback = DevelopmentPlaybackOverrides()
     private var developmentPlaybackError: String?
+    private var inspectionRequest = InspectionRequest()
+    private var completedInspection: InspectionFrame?
+    // Readiness describes the last attempt for a configuration. The completed
+    // inspection describes the surface that remains visible across failed attempts.
+    private var inspectionAttempt: (configuration: InspectionConfiguration, failure: String?)?
+
+    private struct InspectionConfiguration: Equatable {
+        let selection: RenderSelection?
+        let pathTracing: PathTracingSettings?
+        let tracer: ObjectIdentifier?
+        let size: CGSize
+        let cellWidth: Int
+        let hdrRequested: Bool
+        let desiredHDR: Bool
+        let effectiveHDR: Bool
+    }
+
+    private var inspectionConfiguration: InspectionConfiguration {
+        let size = canvas.map { renderTargetSize(for: $0) } ?? .zero
+        let scale = canvas.map { backingScale(for: $0) } ?? 1
+        return inspectionConfiguration(
+            size: size, cellWidth: GridMetrics.cellWidth(pixels: size, scale: scale, cellScale: cellScale),
+            desiredHDR: requestedPresentation.enabled)
+    }
+
+    private func inspectionConfiguration(size: CGSize, cellWidth: Int, desiredHDR: Bool) -> InspectionConfiguration {
+        InspectionConfiguration(
+            selection: renderer?.selection,
+            pathTracing: renderer?.technique == .pathTracing ? renderer?.pathTracingSelection.effective : nil,
+            tracer: renderer?.pathTracer.map(ObjectIdentifier.init), size: size, cellWidth: cellWidth,
+            hdrRequested: requestedHDR,
+            desiredHDR: desiredHDR, effectiveHDR: renderer?.presentationHDR.enabled ?? false)
+    }
+
+    private var allowsRenderInspector: Bool {
+        Self.activeHostLifecycle == .standalone && !isPreview && !isOptionsPreview && virtualID == nil && session == nil
+    }
+
+    @objc public func applyRenderInspection(_ payload: NSDictionary?) {
+        guard allowsRenderInspector, let payload else { return }
+        if let id = payload["view"] as? String, let view = InspectionView(rawValue: id) {
+            inspectionRequest.view = view
+        }
+        if let ev = payload["exposureEV"] as? NSNumber, ev.floatValue.isFinite {
+            inspectionRequest.exposureEV = min(8, max(-8, ev.floatValue))
+        }
+        if let depth = payload["depthLimit"] as? NSNumber, depth.floatValue.isFinite {
+            inspectionRequest.depthLimit = min(1000, max(1, depth.floatValue))
+        }
+    }
+
+    @objc public func renderInspectionDiagnostics() -> NSDictionary? {
+        guard allowsRenderInspector else { return nil }
+        let frame = completedInspection
+        let attempt = inspectionAttempt.flatMap { $0.configuration == inspectionConfiguration ? $0 : nil }
+        let sources = attempt != nil && attempt?.failure == nil ? frame?.sources : nil
+        let views: [[String: String]] = InspectionView.allCases.map { view in
+            var item = ["id": view.rawValue, "title": view.title]
+            item["reason"] = sources?.unavailableReason(for: view)
+            return item
+        }
+        let current = sources != nil && frame?.request == inspectionRequest
+        return [
+            "views": views, "requested": inspectionRequest.view.rawValue,
+            "effectiveTitle": frame?.effective.title ?? "",
+            "showsExposure": inspectionRequest.view.showsExposure,
+            "showsDepth": inspectionRequest.view == .forwardDepth,
+            "exposureEV": inspectionRequest.exposureEV, "depthLimit": inspectionRequest.depthLimit,
+            "capabilitiesReady": sources != nil,
+            "pending": attempt?.failure == nil && !current,
+            "failure": attempt?.failure ?? (current ? frame?.failure ?? "" : ""),
+            "explanation": frame?.explanation ?? "",
+        ]
+    }
 
     private struct DevelopmentPlaybackOverrides {
         var paused = false
@@ -287,8 +361,12 @@ public final class AsciineView: ScreenSaverView {
         }
         sceneDiagnostics.updateAquarium(
             payload, scene: scene,
-            invalidateTrace: { [renderer] in
+            invalidateTrace: {
                 renderer?.discardPathTracing()
+                if renderer?.technique == .pathTracing {
+                    // A failed attempt may have already discarded its tracer.
+                    inspectionAttempt = nil
+                }
             })
     }
 
@@ -660,6 +738,7 @@ public final class AsciineView: ScreenSaverView {
         let values = activeSettings
         stopped = false
         sceneInitializationFailure = nil
+        inspectionAttempt = nil
         frameLimit = values.frameLimit
         animationTimeInterval = frameLimit.timerInterval
         lastFrame = 0
@@ -703,6 +782,7 @@ public final class AsciineView: ScreenSaverView {
         renderer?.discardScene()
         scene = nil
         sceneInitializationFailure = nil
+        inspectionAttempt = nil
         session = nil
         projectedLayout = nil
         projectedDisplay = nil
@@ -915,7 +995,16 @@ public final class AsciineView: ScreenSaverView {
         if timing == nil { timing = FrameTiming(entry: entry, entryCPU: entryCPU) }
         #endif
 
-        let updatedLayer = drawFrame(timing: &timing)
+        let updatedLayer: Bool
+        switch drawFrame(timing: &timing) {
+        case .published:
+            updatedLayer = true
+        case .failed(let message):
+            updatedLayer = false
+            if allowsRenderInspector {
+                inspectionAttempt = (inspectionConfiguration, message)
+            }
+        }
         if updatedLayer && unlimited { scheduleUnlimitedFrame() }
 
         #if ASCIINE_ENERGY_BENCHMARK
@@ -997,8 +1086,27 @@ public final class AsciineView: ScreenSaverView {
         return (layout, display)
     }
 
-    private func drawFrame(timing: inout FrameTiming?) -> Bool {
-        guard sceneInitializationFailure == nil else { return false }
+    private enum FramePublication {
+        case published
+        case failed(String)
+    }
+
+    private func renderTargetSize(for canvas: NSView, virtualPixels: CGSize? = nil) -> CGSize {
+        let pixels = virtualPixels ?? canvas.convertToBacking(canvas.bounds).size
+        return CGSize(width: pixels.width.rounded(), height: pixels.height.rounded())
+    }
+
+    private func backingScale(for canvas: NSView) -> CGFloat {
+        canvas.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    }
+
+    private var requestedPresentation: HDRPresentation {
+        let screen = requestedHDR ? EDRScreenInfo.query(window?.screen) : nil
+        return HDRPresentation(enabled: screen?.supportsEDR == true, gain: hdrGain)
+    }
+
+    private func drawFrame(timing: inout FrameTiming?) -> FramePublication {
+        if let sceneInitializationFailure { return .failed(sceneInitializationFailure) }
         let measurePerformance = timing != nil
         let profileStages = showPerformance && !isThumbnail
         let cpuProfile = profileStages ? CPUFrameProfile() : nil
@@ -1007,27 +1115,28 @@ public final class AsciineView: ScreenSaverView {
         #else
         let measureEnergy = false
         #endif
-        guard let renderer = renderer, let canvas = canvas, let device = device else { return false }
+        guard let renderer = renderer, let canvas = canvas, let device = device else {
+            return .failed("The renderer is unavailable.")
+        }
         let virtual = virtualLayout?.displays.first { $0.id == virtualID }
-        let pixels = virtual?.pixels ?? canvas.convertToBacking(canvas.bounds).size
-        let w = Int(pixels.width.rounded()), h = Int(pixels.height.rounded())
-        let size = CGSize(width: w, height: h)
-        guard SceneRenderer.supports(pixels: size) else { return false }
+        let size = renderTargetSize(for: canvas, virtualPixels: virtual?.pixels)
+        let w = Int(size.width), h = Int(size.height)
+        guard SceneRenderer.supports(pixels: size) else { return .failed("The viewport is too small to render.") }
         // Resolve the HDR/EDR output capability for this view's display. The
         // request is honored only when the screen exposes EDR headroom.
-        let screenInfo = requestedHDR ? EDRScreenInfo.query(window?.screen) : nil
-        let requested = HDRPresentation(
-            enabled: screenInfo?.supportsEDR == true, gain: hdrGain)
+        let requested = requestedPresentation
         renderer.selectHDRPresentation(requested)
         let hdrPresentation = renderer.presentationHDR
         let effectiveHDR = hdrPresentation.enabled
         if targets.count != 2 || targets[0].width != w || targets[0].height != h
             || targets[0].pixelFormat != hdrPresentation.surfacePixelFormat
         {
-            guard makeTargets(device, width: w, height: h, hdr: effectiveHDR) else { return false }
+            guard makeTargets(device, width: w, height: h, hdr: effectiveHDR) else {
+                return .failed("Could not create the presentation surfaces.")
+            }
             applyEDRLayer(effectiveHDR)
         }
-        let backingScale = canvas.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let backingScale = backingScale(for: canvas)
         let scale = virtual?.scale ?? backingScale
 
         #if ASCIINE_ENERGY_BENCHMARK
@@ -1035,7 +1144,7 @@ public final class AsciineView: ScreenSaverView {
             // The benchmark runner verifies native activation outside the saver host.
             guard !isThumbnail,
                 let reef = BenchmarkReef.match(benchmarkReefs, displayID: displayID, width: w, height: h)
-            else { return false }
+            else { return .failed("No benchmark workload matches this display.") }
             benchmarkReef = reef
             discardScene()
         }
@@ -1089,11 +1198,11 @@ public final class AsciineView: ScreenSaverView {
                             fields: "Scene initialization failed",
                             performance: [HUDOverlay.fittingLine(message, in: bounds)][...]),
                         backingScale: backingScale, bounds: canvas.bounds)
-                    return false
+                    return .failed(message)
                 }
             }
         }
-        guard let scene = scene else { return false }
+        guard let scene = scene else { return .failed("The scene is unavailable.") }
         let activeRender = effectiveRenderConfiguration
         if activeRender.technique == .pathTracing {
             renderer.selectConfiguration(activeRender, sceneSupportsPathTracing: scene.pathTracing != nil)
@@ -1134,7 +1243,8 @@ public final class AsciineView: ScreenSaverView {
             let cmd = renderer.draw(
                 scene: scene, pass: pass, present: nil,
                 profileStages: profileStages, measureGeometry: measureEnergy,
-                cpuProfile: cpuProfile, collectOverlayStatus: showStatus)
+                cpuProfile: cpuProfile, collectOverlayStatus: showStatus,
+                inspection: allowsRenderInspector ? inspectionRequest : nil)
         else {
             if let failure = renderer.traceSetupFailure {
                 hudOverlay.update(
@@ -1142,8 +1252,9 @@ public final class AsciineView: ScreenSaverView {
                         fields: "Path tracing setup failed",
                         performance: [HUDOverlay.fittingLine(failure, in: bounds)][...]),
                     backingScale: backingScale, bounds: canvas.bounds)
+                return .failed(failure)
             }
-            return false
+            return .failed("Could not prepare the render frame.")
         }
         if measureEnergy && renderer.backend == .gpu {
             timing?.scene = FrameTimings(
@@ -1160,13 +1271,21 @@ public final class AsciineView: ScreenSaverView {
                 timing?.gpu = gpuEnd - gpuStart
             }
         }
-        guard cmd.status == .completed else { return false }
+        guard cmd.status == .completed else {
+            return .failed(cmd.error?.localizedDescription ?? "The Metal frame did not complete.")
+        }
         front = nextSurface
         renderedTechnique = renderer.technique.rawValue
         if profileStages { timing?.gpuStages = renderer.gpuStages(for: cmd) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         canvas.layer?.contents = surfaces[front]
+        completedInspection = renderer.completedInspection(for: cmd)
+        if completedInspection != nil {
+            inspectionAttempt = (
+                inspectionConfiguration(size: size, cellWidth: renderer.cellW, desiredHDR: requested.enabled), nil
+            )
+        }
         var status = showStatus ? scene.status?.text ?? "" : ""
         if showStatus {
             if let fallback = renderer.selection.fallbackReason {
@@ -1201,7 +1320,7 @@ public final class AsciineView: ScreenSaverView {
             backingScale: backingScale, bounds: canvas.bounds)
         CATransaction.commit()
         framesDrawn += 1
-        return true
+        return .published
     }
 
     // MARK: options

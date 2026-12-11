@@ -34,6 +34,14 @@ private struct CompositeUniforms {
     let cell, dimensions, gradientTop, gradientBottom, surfaceBacking, hdrParams: SIMD4<Float>
 }
 
+private struct InspectionUniforms {
+    // Four aligned float4 values, mirrored by InspectionUniforms in Metal.
+    let grid: SIMD4<Float>
+    let dimensions: SIMD4<Float>
+    var options: SIMD4<Float>
+    var depthMapping: SIMD4<Float> = .zero
+}
+
 final class ASCIIPresenter {
     private let device: MTLDevice
     private let library: MTLLibrary
@@ -43,6 +51,7 @@ final class ASCIIPresenter {
     private var experimentalAtlas: MTLTexture?
     private var glyphStyle = GlyphStyle.classic
     private var pixelFormat: MTLPixelFormat
+    private var inspectionPipelines: [MTLPixelFormat: [String: Result<MTLRenderPipelineState, Error>]] = [:]
 
     init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
         precondition(
@@ -238,4 +247,63 @@ final class ASCIIPresenter {
         enc.endEncoding()
         return true
     }
+
+    /// A false result leaves the target untouched so the same command can
+    /// still encode ASCII after the producers have advanced their frame state.
+    func encodeInspection(
+        _ input: InspectionInput, request: InspectionRequest, linearLight: Bool, grid: GridMetrics,
+        command: MTLCommandBuffer, pass: MTLRenderPassDescriptor
+    ) -> Bool {
+        let source = input.source
+        guard pass.colorAttachments[0].texture?.pixelFormat == pixelFormat,
+            source.width == grid.cols, source.height == grid.rows
+        else { return false }
+        let name = input.fragment
+        let result: Result<MTLRenderPipelineState, Error>
+        if let cached = inspectionPipelines[pixelFormat]?[name] {
+            result = cached
+        } else {
+            result = Result {
+                guard library.functionNames.contains(name) else { throw InspectionShaderUnavailable() }
+                return try Self.makePipeline(
+                    device: device, library: library, fragmentName: name, pixelFormat: pixelFormat)
+            }
+            inspectionPipelines[pixelFormat, default: [:]][name] = result
+            if case .failure(let error) = result { NSLog("Asciine: Inspector pipeline failed: \(error)") }
+        }
+        guard case .success(let pipeline) = result else { return false }
+
+        var uniforms = InspectionUniforms(
+            grid: SIMD4(grid.originX, grid.originY, Float(grid.cellW), Float(grid.cellH)),
+            dimensions: SIMD4(Float(grid.cols), Float(grid.rows), 0, 0),
+            options: SIMD4(linearLight ? 1 : 0, exp2(request.exposureEV), request.depthLimit, 0))
+        let tags: MTLTexture?
+        switch input {
+        case .rasterDepth(_, let coverage, let mapping):
+            tags = coverage
+            uniforms.depthMapping = mapping.shaderParameters
+        case .traceGuide(_, let coverage, let normals):
+            tags = coverage
+            uniforms.options.w = normals ? 1 : 0
+        case .packed, .coverage, .radiance:
+            tags = nil
+        }
+        precondition(
+            MemoryLayout<InspectionUniforms>.stride == 64
+                && MemoryLayout<InspectionUniforms>.offset(of: \.grid) == 0
+                && MemoryLayout<InspectionUniforms>.offset(of: \.dimensions) == 16
+                && MemoryLayout<InspectionUniforms>.offset(of: \.options) == 32
+                && MemoryLayout<InspectionUniforms>.offset(of: \.depthMapping) == 48)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        encoder.label = "Render Inspector"
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<InspectionUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(source, index: 0)
+        if let tags { encoder.setFragmentTexture(tags, index: 1) }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        return true
+    }
 }
+
+private struct InspectionShaderUnavailable: Error {}

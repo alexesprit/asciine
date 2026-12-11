@@ -6,6 +6,32 @@ Asciine scenes share the ASCII grid, font atlas, and compositor. Each scene owns
 
 The scene supplies its effective camera, composite style and backend adapters. The host advances the scene before rendering. In the CPU path it calls `SceneRenderer.renderCPU` before `draw`. In both Metal paths, `draw` prepares and encodes the frame. All three paths end at `SceneRenderer.finish`, which encodes presentation and commits the Metal command buffer. See the [native host](../Sources/Asciine/Host/AsciineView.swift), [shared renderer](../Sources/Asciine/Rendering/Renderer.swift), and [scene organization guide](scene-organization.md).
 
+## Render Inspector
+
+The standalone development sidebar can display a frame's existing intermediate resources at native cell resolution. ASCII is the default. The view and display controls belong to the standalone session. The screensaver, Options and thumbnail previews, virtual display layout, and ordinary offscreen tools use the existing ASCII presentation.
+
+| View | CPU raster | Metal raster | Metal path tracing |
+| --- | --- | --- | --- |
+| ASCII | Yes | Yes | Yes |
+| Packed Cell RGB | Yes | Yes | Yes |
+| Blurred Glow | Yes | Yes | Yes |
+| Surface Coverage | — | Winning surface tags | Tagged primary hits |
+| Forward Depth | — | Reversed depth and the current frame's mapping | When the normal/depth guide exists |
+| Shading Normals | — | — | When the normal/depth guide exists |
+| Pre-spatial Surface Radiance | — | — | Surface transport pass |
+| Post-spatial Surface Radiance | — | — | Surface transport with a distinct filtered result |
+
+- **Packed Cell RGB** displays the color payload supplied to composition, including edits already in the grid from overlays and HUD. The glyph byte is ignored. **Blurred Glow** displays the final grid-resolution RGB before viewport interpolation and composition strength. Both views retain the effective scene's source color domain. Linear-light payloads use the sRGB transfer function once. Display-space payloads are shown directly. Both are bounded to SDR, including when the target is extended sRGB.
+- **Surface Coverage** is a binary full-width tag test. White marks a raster winner or a tagged primary hit, and black marks an uncovered cell. A trace tag can be present without valid surface transport. Sky and volume contributions are separate from this mask, and ordinary glyph ink is independent of coverage.
+- **Forward Depth** maps camera-forward depth in scene units from white at 0 to black at the selected far endpoint or beyond. The default far endpoint is 100 and the control spans 1–1000 scene units. Raster decoding uses the current perspective or orthographic mapping and preserves visibility depth bias on details. Trace guide depth is hit distance projected onto the camera forward axis. **Shading Normals** maps signed world-space shading XYZ to RGB with `0.5 * XYZ + 0.5`. For both guide views, purple marks invalid cells. The guide describes tagged hits and has its own validity independent of the transport gate.
+- **Surface Radiance** displays the stored `RGB * W` as unexposed scene-linear surface contribution. Sky lighting that reaches a surface can contribute to these planes. The primary background sky and volumetric in-scatter are resolved separately. Pre-spatial radiance reflects the active temporal and sampling policy. Post-spatial uses the actual filtered plane when available. Both views share an independent EV control, default 0, with gain `2^EV`, a fixed peak-based highlight shoulder, and sRGB encoding.
+
+Inspection replicates each native grid cell across its backing pixels, including partial edge cells. Out-of-grid pixels are opaque neutral gray. The ordinary pipeline still encodes sampling, history, resolve, overlays and glow before the Inspector can draw. Requests apply on the next scheduled render, and pausing simulation retains ordinary rendering and sampling behavior. When a view is unavailable, the sidebar keeps the selection and reports ASCII as the effective view for the completed frame.
+
+The displayed view and legend describe the last published surface. After a rendering configuration change, capability labels wait for a successful frame from that configuration. If the frame fails, the sidebar reports that failure while the last surface remains visible.
+
+The renderer resolves sources from the frame it just encoded. Texture ownership stays with the existing producers. The presentation encoder lazily prepares a matching diagnostic pipeline before opening the target. A diagnostic setup failure falls back to ASCII on the same command buffer, and effective state is published with the completed IOSurface. Successful inspection frames omit ASCII composition timing. No guide, filtered output, extra render, or readback is triggered by selecting a view. See the [frame selection](../Sources/Asciine/Rendering/Renderer.swift), [presentation encoder](../Sources/Asciine/ASCII/ASCIIPresenter.swift), and [visualization shader](../Sources/Asciine/ASCII/Inspection.h).
+
 ## Follow a Spheres frame
 
 Start at `SpheresScene`. Its adapters use the same indexed unit sphere and ground plane. Each sphere's radius and center give its object-to-world transform, and the effective camera projects the world geometry onto the cell grid. See the [scene entry point](../Sources/Asciine/Spheres/SpheresScene.swift), [shared unit sphere](../Sources/Asciine/Geometry/UnitSphere.swift), [scene ground plane](../Sources/Asciine/Spheres/Geometry/SpheresGroundMesh.swift), and [camera](../Sources/Asciine/Rendering/Camera.swift).

@@ -38,6 +38,7 @@ final class SceneRenderer {
     private var stageTimings: GPUStageTimings?
     private var attemptedStageTimings = false
     private var lastCommand: MTLCommandBuffer?
+    private var inspectionFrame: InspectionFrame?
     private var sampledStages = false
     private var overlayCountBuffer: MTLBuffer?
     private var overlayCountLabel: String?
@@ -133,6 +134,11 @@ final class SceneRenderer {
     func gpuStages(for command: MTLCommandBuffer) -> [GPUStageTimings.Stage: Double] {
         guard sampledStages, command === lastCommand, command.status == .completed else { return [:] }
         return stageTimings?.results() ?? [:]
+    }
+
+    func completedInspection(for command: MTLCommandBuffer) -> InspectionFrame? {
+        guard command === lastCommand, command.status == .completed else { return nil }
+        return inspectionFrame
     }
 
     func overlayStatusCounter(for command: MTLCommandBuffer) -> HUDCounter<UInt32>? {
@@ -295,11 +301,13 @@ final class SceneRenderer {
     func draw(
         scene: RenderScene, pass: MTLRenderPassDescriptor, present drawable: MTLDrawable?,
         profileStages: Bool = false, measureGeometry: Bool = false,
-        cpuProfile: CPUFrameProfile? = nil, collectOverlayStatus: Bool = false
+        cpuProfile: CPUFrameProfile? = nil, collectOverlayStatus: Bool = false,
+        inspection: InspectionRequest? = nil
     ) -> MTLCommandBuffer? {
         if technique == .pathTracing {
             return drawPathTracing(
-                scene: scene, pass: pass, present: drawable, profileStages: profileStages, cpuProfile: cpuProfile)
+                scene: scene, pass: pass, present: drawable, profileStages: profileStages, cpuProfile: cpuProfile,
+                inspection: inspection)
         }
         guard presenter.atlas != nil, scene.cols == cols, scene.rows == rows, prepareGrid(scene),
             let grid = gridTextures,
@@ -367,12 +375,15 @@ final class SceneRenderer {
 
         return finish(
             grid, style: style, coverage: coverage, command: cmd, pass: pass,
-            drawable: drawable, timings: timings)
+            drawable: drawable, timings: timings,
+            inspection: inspection.map {
+                resolveInspection($0, grid: grid, style: style, raster: backend == .gpu ? gpu?.grid : nil)
+            })
     }
 
     private func drawPathTracing(
         scene: RenderScene, pass: MTLRenderPassDescriptor, present drawable: MTLDrawable?,
-        profileStages: Bool, cpuProfile: CPUFrameProfile?
+        profileStages: Bool, cpuProfile: CPUFrameProfile?, inspection: InspectionRequest?
     ) -> MTLCommandBuffer? {
         guard scene.cols == cols, scene.rows == rows, let adapter = scene.pathTracing else { return nil }
         if let previous = lastCommand, previous.status == .error {
@@ -398,7 +409,7 @@ final class SceneRenderer {
         do {
             return try drawTrace(
                 pathTracer, camera: scene.cam, style: scene.style, pass: pass, present: drawable,
-                profileStages: profileStages, cpuProfile: cpuProfile)
+                profileStages: profileStages, cpuProfile: cpuProfile, inspection: inspection)
         } catch {
             discardPathTracing()
             NSLog("Asciine: Path tracing frame failed: %@", error.localizedDescription)
@@ -416,7 +427,7 @@ final class SceneRenderer {
         _ tracer: PathTracer, camera: Camera, style fallbackStyle: @autoclosure () -> ASCIICompositeStyle,
         pass: MTLRenderPassDescriptor,
         present drawable: MTLDrawable?, profileStages: Bool = false, cpuProfile: CPUFrameProfile? = nil,
-        samples: UInt32? = nil
+        samples: UInt32? = nil, inspection: InspectionRequest? = nil
     ) throws -> MTLCommandBuffer {
         guard presenter.atlas != nil,
             let (cmd, timings) = makeFrame(profileStages: profileStages, cpuProfile: cpuProfile)
@@ -434,7 +445,10 @@ final class SceneRenderer {
             let frame = finish(
                 tracer.grid, style: style,
                 coverage: style.surfaceBacking.w > 0 || style.additiveUncoveredGlyphs ? tracer.coverage : nil,
-                command: cmd, pass: pass, drawable: drawable, timings: timings)
+                command: cmd, pass: pass, drawable: drawable, timings: timings,
+                inspection: inspection.map {
+                    resolveInspection($0, grid: tracer.grid, style: style, tracer: tracer, samples: samples)
+                })
         else { throw PathTracingError("Could not encode the ASCII presentation.") }
         return frame
     }
@@ -467,19 +481,78 @@ final class SceneRenderer {
     private func finish(
         _ grid: ASCIIGridTextures, style: ASCIICompositeStyle, coverage: MTLTexture?,
         command cmd: MTLCommandBuffer,
-        pass: MTLRenderPassDescriptor, drawable: MTLDrawable?, timings: GPUStageTimings?
+        pass: MTLRenderPassDescriptor, drawable: MTLDrawable?, timings: GPUStageTimings?,
+        inspection: (frame: InspectionFrame, input: InspectionInput?)?
     ) -> MTLCommandBuffer? {
+        var frame = inspection?.frame
+        if let inspection, let input = inspection.input {
+            if presenter.encodeInspection(
+                input, request: inspection.frame.request, linearLight: style.linearLight, grid: metrics,
+                command: cmd, pass: pass)
+            {
+                frame?.effective = inspection.frame.request.view
+            } else {
+                frame?.failure = "Could not prepare diagnostic presentation."
+            }
+        }
+        let showsInspection = frame.map { $0.effective != .ascii } ?? false
         guard
-            presenter.encode(
-                grid, style: style, coverage: coverage,
-                origin: SIMD2(originX, originY), cellSize: SIMD2(cellW, cellH), targetSize: targetSize,
-                command: cmd, pass: pass, timings: timings)
+            showsInspection
+                || presenter.encode(
+                    grid, style: style, coverage: coverage,
+                    origin: SIMD2(originX, originY), cellSize: SIMD2(cellW, cellH), targetSize: targetSize,
+                    command: cmd, pass: pass, timings: timings)
         else { return nil }
         if let drawable = drawable { cmd.present(drawable) }
         cmd.commit()
         lastCommand = cmd
+        inspectionFrame = frame
         sampledStages = timings != nil
         return cmd
+    }
+
+    /// Called after the ordinary producers finish encoding. Read only the
+    /// current raster mapping or the tracer that encoded this command.
+    private func resolveInspection(
+        _ request: InspectionRequest, grid: ASCIIGridTextures, style: ASCIICompositeStyle,
+        raster: MetalRasterizer? = nil, tracer: PathTracer? = nil, samples: UInt32? = nil
+    ) -> (InspectionFrame, InspectionInput?) {
+        let sources: InspectionFrame.Sources
+        if let tracer {
+            sources = .trace(
+                hasGuide: tracer.shadingNormalDepthGuide != nil,
+                hasTransport: tracer.preSpatialSurfaceRadiance != nil,
+                hasFilteredRadiance: tracer.postSpatialSurfaceRadiance != nil)
+        } else if let raster {
+            sources = .raster(hasDepth: raster.depthMapping != nil)
+        } else {
+            sources = .cpu
+        }
+        var frame = InspectionFrame(
+            request: request, sources: sources, linearLight: style.linearLight, extendedRange: style.hdrOutput)
+        let input: InspectionInput?
+        switch request.view {
+        case .ascii: input = nil
+        case .packedRGB: input = .packed(grid.cells)
+        case .blurredGlow: input = .packed(grid.glow)
+        case .surfaceCoverage: input = (tracer?.coverage ?? raster?.tags).map(InspectionInput.coverage)
+        case .forwardDepth, .shadingNormals:
+            if let tracer, let guide = tracer.shadingNormalDepthGuide {
+                input = .traceGuide(guide, tags: tracer.coverage, normals: request.view == .shadingNormals)
+            } else if request.view == .forwardDepth, let raster, let mapping = raster.depthMapping {
+                input = .rasterDepth(raster.depth, tags: raster.tags, mapping: mapping)
+            } else {
+                input = nil
+            }
+        case .preSpatialRadiance, .postSpatialRadiance:
+            let attributes =
+                request.view == .preSpatialRadiance
+                ? tracer?.preSpatialSurfaceRadiance : tracer?.postSpatialSurfaceRadiance
+            input = attributes.map(InspectionInput.radiance)
+            frame.traceSampling = tracer?.surfaceRadianceSampling(samples: samples)
+        }
+        if input == nil { frame.failure = sources.unavailableReason(for: request.view) }
+        return (frame, input)
     }
 
     // Read after the host's existing wait for the IOSurface, without a second submission.

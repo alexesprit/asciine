@@ -138,6 +138,24 @@ final class PathTracer {
     private var previousPose: (camera: Camera, instances: [TraceInstance])?
     let grid: ASCIIGridTextures
     var coverage: MTLTexture { tags }
+    /// Primary-hit world shading normal (XYZ) and camera-forward depth (W).
+    /// The guide is written independently of the surface transport gate.
+    var shadingNormalDepthGuide: MTLTexture? { diagnostics }
+    var preSpatialSurfaceRadiance: MTLTexture? {
+        stage == PathTracingSettings.Pass.transport.rawValue ? unfilteredAttributes : nil
+    }
+    var postSpatialSurfaceRadiance: MTLTexture? {
+        preSpatialSurfaceRadiance != nil && unfilteredAttributes !== filteredAttributes ? filteredAttributes : nil
+    }
+    func surfaceRadianceSampling(samples: UInt32?) -> String {
+        let policy =
+            if accumulation != nil { "Progressive sampling" } else if temporal == nil {
+                "Temporal accumulation off"
+            } else if freshTemporalOutput { "Fresh output with maintained temporal history" } else {
+                "Bounded temporal accumulation"
+            }
+        return "\(samples ?? sampling.samples) spp · \(policy)"
+    }
     var compositeStyle: ASCIICompositeStyle? {
         guard var style = input.compositeStyle?() else { return nil }
         if stage != PathTracingSettings.Pass.transport.rawValue { style.linearLight = false }
@@ -145,6 +163,7 @@ final class PathTracer {
     }
     private let accumulation: MTLBuffer?
     private let temporal: TemporalResources?
+    private let freshTemporalOutput: Bool
     private var radianceHistoryParity = false
     private var previousDeformRefits: Int?
     private var invalidateTransport = true
@@ -171,6 +190,7 @@ final class PathTracer {
         overlay = input.overlay
         sampling = settings.sampling
         stage = settings.pass.rawValue
+        freshTemporalOutput = settings.freshOnly
         guard input.resolveExposure.isFinite && input.resolveExposure > 0 else {
             throw PathTracingError("Invalid path tracing resolve exposure.")
         }

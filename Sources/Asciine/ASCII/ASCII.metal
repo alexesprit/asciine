@@ -113,3 +113,5 @@ fragment float4 scalar_fragment(VOut in [[stage_in]],
                                 texture2d<uint, access::read> coverage [[texture(3)]]) {
     return composite<true>(in, u, cells, atlas, glow, coverage);
 }
+
+#include "Inspection.h"
