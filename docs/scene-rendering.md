@@ -46,6 +46,36 @@ The raster paths use the interpolated vertex illumination to select a glyph from
 
 For procedural skies, `SkyField` evaluates environmental radiance and cloud transmittance. Raster resolve and trace resolve use `ASCIISky` for sky glyphs on uncovered cells. The trace scene can supply a presentation sky independently of its transport sky. See [sky field](../Sources/Asciine/Rendering/SkyField.swift), [sky glyph selection](../Sources/Asciine/Rendering/ASCIISky.swift), and [trace inputs](../Sources/Asciine/Rendering/PathTracing/TraceScene.swift).
 
+### Edit Spheres materials
+
+In the standalone host, select **Spheres**, choose **Path Trace** in **Playback**,
+then select **Ground**, **Coral Sphere**, **Blue Sphere**, or **Gold Sphere** in
+**Materials**. Each surface has independent settings.
+
+- **Authored Default** restores the original scene material. **Reset Selected**
+  and **Reset All** restore the selected surface or all four surfaces.
+- **Diffuse** edits linear RGB pigment.
+- **Legacy Mirror/Diffuse** edits linear RGB pigment and the probability of an
+  ideal mirror bounce. The remaining probability selects diffuse scattering.
+- **Isotropic GGX** edits perceptual roughness and linear RGB Fresnel F0.
+  Each control spans zero to one. The existing presentation pigment is retained
+  independently of F0 and still supplies the glyph illumination reference.
+  GGX is reflection-only with single scattering. See the [GGX section](#isotropic-ggx)
+  for the roughness mapping and narrow-lobe precision limit at grazing angles.
+
+The sidebar shows requested parameters. It confirms application when a
+completed path-traced frame uses that revision. CPU and Metal rasterization
+show the authored raster materials while retaining any pending edits. Switching
+scenes ends the material session. Restarting Spheres, resizing, and changing
+renderers or sample counts preserve the current requests. Session overrides
+are held in memory in the standalone view.
+
+Use **Pause** with a stationary camera to compare materials under fixed
+geometry. The Fly Camera, density, trace-sample controls, and Render Inspector
+continue to work. Continuous slider movement can temporarily increase noise
+because each effective change starts a new accumulation. Let the material
+settle to see the result with normal accumulation.
+
 ### Trace data flow
 
 1. `path_trace_v3` casts a primary ray through each cell center. `intersectSurface` reconstructs the surface from the Metal hit, mesh attributes, and instance records. The kernel evaluates directional and spot lighting and emission at the primary hit. `samplePathRadiance` adds explicit area-light samples and contributions reached through path continuation. See the [Metal camera basis](../Sources/Asciine/Rendering/Shaders/Camera.h), [trace shader](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTrace.metal), and [area-light sampler](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceAreaLights.h).
@@ -474,12 +504,46 @@ changing material indices, topology, emission, reflection, transmission, or
 glyph semantics. Updates must supply the existing material count with finite
 RGB values in `[0, 1]`; changed entries must be non-emissive diffuse materials.
 The tracer replaces the material buffer and clears transport and glyph history,
-since secondary illumination can change globally. Existing consumers without
-a pigment source retain their fixed material buffers and history behavior.
+since secondary illumination can change globally. Tracers without either material update source retain their fixed material buffers and history behavior.
 
-### Static isotropic GGX
+### Runtime material updates
 
-A trace adapter can author `TraceReflection.ggx(roughness:f0:)` for a static,
+A scene can opt in to a revisioned snapshot of pigment and opaque reflection
+overrides. The scene owns editable identities, slot assignments, and the
+immutable authored table. The runtime source supplies the latest complete
+override map at the frame boundary. An omitted entry restores that slot's
+authored values. Multiple edits before a frame coalesce into one snapshot.
+
+Only opaque, non-emissive diffuse, legacy mirror/diffuse, and isotropic GGX
+slots can participate. Material assignment, glyph policy, sidedness, emission,
+thin transmission, dielectric and variable gloss fields remain construction-time
+properties for this contract. The Aquarium pigment-only source retains its
+existing rules. Each tracer accepts one material update source.
+
+TraceAcceleration validates and packs the entire candidate before replacing
+the material buffer. A rejected revision leaves the previous table active.
+Metal command buffers retain their bound table through completion. Trace,
+temporal, and glyph resolve bind the same replacement table for the frame.
+If the packed fields match, the revision is accepted without an upload or
+history reset. This includes distinct positive roughness values that share
+the GGX floor.
+
+The tracer resets bounded temporal radiance, progressive radiance, and glyph
+history on an effective edit. The reset applies to the complete frame because
+secondary rays can carry changed radiance to other objects. The other ordinary
+frame conditions for updating acceleration structures continue to apply.
+
+Spheres' standalone source opts into the existing GGX-capable transport
+pipeline at tracer construction. Transitions between supported models only
+replace the table. The regular path-tracing and screensaver specialization
+still derives GGX capability from the authored materials. See the [trace
+inputs](../Sources/Asciine/Rendering/PathTracing/TraceScene.swift),
+[material upload](../Sources/Asciine/Rendering/PathTracing/TraceAcceleration.swift),
+and [tracer](../Sources/Asciine/Rendering/PathTracing/PathTracer.swift).
+
+### Isotropic GGX
+
+A trace adapter can use `TraceReflection.ggx(roughness:f0:)` for an opaque,
 non-emissive surface. Perceptual roughness and linear RGB F0 are finite in
 `[0, 1]`. Positive roughness maps to `alpha = max(roughness, 0.01)^2`.
 The floor regularizes the narrowest finite response. Zero roughness reflects
@@ -524,8 +588,7 @@ pigment shading for a GGX slot, and mirror mode gives it zero legacy mirror
 probability. No production adapter assigns GGX by default.
 
 The shared 80-byte table keeps the legacy field offsets and appends F0 and
-alpha at byte 64. The trace pipeline specializes once per tracer for the
-presence of GGX. Temporal and resolve use the same stride and their normal
+alpha at byte 64. The trace pipeline specializes once per tracer for GGX capability. Temporal and resolve use the same stride and their normal
 material bindings. The four-sample preset and existing history and filtering
 are shared with other materials. Reflected detail can move independently of the
 receiver tracked by history, and spatial filtering can soften small highlights.

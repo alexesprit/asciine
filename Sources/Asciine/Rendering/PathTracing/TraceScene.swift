@@ -23,11 +23,11 @@ struct TraceMesh {
     var samplesEmission = false
 }
 
-enum TraceReflection {
+enum TraceReflection: Equatable {
     case mirror(Float)
     case variableGloss
     case dielectric(Float)
-    /// Static isotropic reflection. Roughness is perceptual and F0 is linear RGB.
+    /// Isotropic GGX reflection. Roughness is perceptual and F0 is linear RGB.
     case ggx(roughness: Float, f0: V3)
 }
 
@@ -203,6 +203,23 @@ struct TracePigmentSource {
     let updateSince: (UInt64) -> TracePigments?
 }
 
+/// Only pigment and opaque reflection can be overridden. Omitted slots restore their authored values.
+struct TraceMaterialOverride: Equatable {
+    let pigment: V3
+    let reflection: TraceReflection
+}
+
+struct TraceMaterialSnapshot {
+    let revision: UInt64
+    let overrides: [Int: TraceMaterialOverride]
+}
+
+/// Opts a transport tracer into GGX-capable specialization for the life of the tracer.
+struct TraceMaterialSource {
+    let editableSlots: Set<Int>
+    let snapshot: () -> TraceMaterialSnapshot
+}
+
 /// Maps exposed linear radiance into glyph and glow colors before ASCII composition.
 enum TraceOutputTransform: String {
     case legacy
@@ -242,6 +259,7 @@ struct TraceScene {
     var needsHistoryReset: (() -> Bool)?
     var appearance: TraceAppearanceSource?
     var pigments: TracePigmentSource?
+    var materialEdits: TraceMaterialSource?
     var medium: TraceMedium?
     var surfaceWaves: (() -> TraceSurfaceWaves)?
     let instances: () -> [TraceInstance]

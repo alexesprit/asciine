@@ -175,6 +175,8 @@ final class PathTracer {
     private var lastTransportLighting: TraceLighting?
     private var appearanceRevision: UInt64?
     private var pigmentRevision: UInt64?
+    private(set) var materialRevision: UInt64?
+    private(set) var materialRejection: (revision: UInt64, message: String)?
     var areaLightCount: Int { acceleration.areaLights.count }
     private(set) var updateCPU = 0.0
 
@@ -220,10 +222,14 @@ final class PathTracer {
         var focusesLight = settings.pass == .transport && input.surfaceWaves != nil
         var usesGGX =
             settings.pass == .transport
-            && input.materials.contains {
-                if case .ggx = $0.reflection { return true }
-                return false
-            }
+            && (input.materialEdits != nil
+                || input.materials.contains {
+                    if case .ggx = $0.reflection { return true }
+                    return false
+                })
+        if input.materialEdits != nil && !usesGGX {
+            throw PathTracingError("Live reflection editing requires the transport pass.")
+        }
         if usesGGX, !settings.multipleImportance || sampling.bounces == 0 || focusesLight || usesDielectrics {
             throw PathTracingError(
                 "GGX transport requires MIS, positive bounces, and no focused waves or closed dielectrics.")
@@ -401,6 +407,7 @@ final class PathTracer {
         if input.needsHistoryReset?() == true || cameraCut {
             resetHistory()
         }
+        applyMaterialEdits(device: command.device)
         let instances = input.instances()
         if let revision = pigmentRevision, let pigments = input.pigments?.updateSince(revision) {
             try acceleration.updatePigments(pigments.pigments, scene: input, device: command.device)
@@ -658,6 +665,19 @@ final class PathTracer {
             let count = samples ?? sampling.samples
             sampleIndex &+= count
             if accumulation != nil { sampling.history += count }
+        }
+    }
+
+    private func applyMaterialEdits(device: MTLDevice) {
+        guard let source = input.materialEdits else { return }
+        let snapshot = source.snapshot()
+        guard snapshot.revision != materialRevision, snapshot.revision != materialRejection?.revision else { return }
+        do {
+            if try acceleration.updateMaterials(snapshot, device: device) { resetHistory() }
+            materialRevision = snapshot.revision
+            materialRejection = nil
+        } catch {
+            materialRejection = (snapshot.revision, error.localizedDescription)
         }
     }
 

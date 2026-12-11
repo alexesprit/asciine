@@ -34,6 +34,7 @@ class SpheresScene {
 }
 
 final class SpheresIndependentScene: SpheresScene, DevelopmentCameraScene, IndependentScene {
+    var materialEdits: SpheresMaterialEdits?
     private var localTime: Float = 0
     override var time: Float { localTime }
     func advanceLive(elapsed: Double, playbackRate: Double) { advance(Float(elapsed * playbackRate)) }

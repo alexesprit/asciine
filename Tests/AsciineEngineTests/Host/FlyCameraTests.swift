@@ -17,7 +17,7 @@ struct FlyCameraTests {
     }
     @Test(arguments: SceneChoice.allCases) func resetAndSceneReplacementKeepOwnership(choice: SceneChoice) throws {
         var diagnostics = DevelopmentSceneDiagnostics()
-        diagnostics.selectCameraScene(choice)
+        diagnostics.selectScene(choice)
         let scene = try choice.make(cols: 64, rows: 40, cellAspect: 2, seed: 7, options: SceneOptions())
         let cameraScene = try #require(scene as? DevelopmentCameraScene)
         let authored = scene.cam
@@ -39,7 +39,7 @@ struct FlyCameraTests {
         #expect(cameraScene.developmentCameraPose == nil)
         #expect(scene.cam.pos != pose.position)
         diagnostics.updateCamera(["action": "start"], scene: scene)
-        diagnostics.selectCameraScene(choice == .spheres ? .aquarium : .spheres)
+        diagnostics.selectScene(choice == .spheres ? .aquarium : .spheres)
         #expect(diagnostics.flyCamera.pose == nil && diagnostics.flyCamera.movement == .zero)
     }
 

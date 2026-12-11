@@ -1,7 +1,7 @@
 import simd
 
 /// Mirrors `Material` in `PathTrace.metal`. `TraceAcceleration` uploads the material table.
-struct TraceMaterialUniforms {
+struct TraceMaterialUniforms: Equatable {
     private enum Mode: UInt8 { case legacy, variableGloss, ggx }
 
     // periphery:ignore - Read by the Metal path tracing kernels.
