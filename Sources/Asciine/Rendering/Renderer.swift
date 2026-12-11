@@ -266,7 +266,6 @@ final class SceneRenderer {
         updated.hdrOutput = true
         updated.hdrGain = presentationHDR.gain
         updated.hdrRasterGain = raster ? presentationHDR.gain : 1
-        updated.hdrHeadroom = presentationHDR.headroom
         return updated
     }
 

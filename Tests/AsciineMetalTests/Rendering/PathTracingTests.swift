@@ -332,7 +332,7 @@ struct PathTracingTests {
 
     @Test func oceanNightFillChangesTransportEndpointsWithoutChangingPresentationSky() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let street = OceanDriveScene(
+        let street = try OceanDriveScene(
             cols: 48, rows: 24, cellAspect: 2, seed: 7, trafficEnabled: false,
             clock: .fixed(0), weatherOverride: WeatherOverride(preset: .clear), celestial: .fullMoon)
         let dark = try street.makeTraceInput(device: device, options: OceanDriveTraceOptions())

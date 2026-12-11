@@ -217,7 +217,7 @@ extension MetalTests {
         descriptor.usage = .renderTarget
         let target = try #require(device.makeTexture(descriptor: descriptor))
         let queue = try #require(device.makeCommandQueue())
-        let scene = choice.make(
+        let scene = try choice.make(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7,
             options: SceneOptions(clock: .fixed(12 * 3600)))
         scene.advance(1.5)

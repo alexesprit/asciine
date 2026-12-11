@@ -96,7 +96,6 @@ struct RaytraceOptions {
     var cpuPalms = false
     var wind = true
     var visibleRain = false
-    var reflectionHistory = false
     var roughness: Float = 0.16
     var roadGlyph = RoadGlyph.highlight
     private var denoiseOverride: Denoise?
@@ -147,7 +146,7 @@ struct RaytraceOptions {
             areaSampling: areaSampling, multipleImportance: multipleImportance, suppressIsolated: suppressIsolated,
             pass: mode.pass, denoise: denoise, sampling: transportSampling,
             accumulate: progressive || accumulate != nil || referenceSamples != nil,
-            diagnostics: diagnostics != nil, reflectionHistory: reflectionHistory, temporal: temporal,
+            diagnostics: diagnostics != nil, temporal: temporal,
             freshOnly: freshOnly)
     }
 
@@ -180,7 +179,6 @@ struct RaytraceOptions {
             switch option {
             case "--cpu-palms": cpuPalms = true; oceanOptions = true
             case "--no-wind": wind = false; oceanOptions = true
-            case "--reflection-history": reflectionHistory = true; oceanOptions = true
             case "--fresh-only": freshOnly = true
             case "--visible-rain": visibleRain = true; oceanOptions = true
             case "--production-lighting": productionLighting = true
@@ -506,7 +504,7 @@ struct RaytraceOptions {
             throw offscreenFailure("--asset requires Ocean Drive and uses its own camera framing.")
         }
         guard !requireAssets || (scene == .oceanDrive && asset == nil) else {
-            throw offscreenFailure("--require-assets verifies the bundled Ocean Drive scene.")
+            throw offscreenFailure("--require-assets lists the bundled Ocean Drive scene assets.")
         }
         if mode.rasterBackend != nil
             && (wetness != nil || roughness != 0.16 || roadGlyph != .highlight || emission != .transport)
@@ -527,9 +525,6 @@ struct RaytraceOptions {
         }
         if scene == .aquarium && outputTransform != nil {
             throw offscreenFailure("--output-transform is unavailable for Aquarium.")
-        }
-        if reflectionHistory && denoise != .adaptive {
-            throw offscreenFailure("--reflection-history requires adaptive denoising.")
         }
         if denoise != .off || progressive || accumulate != nil
             || hasSamplingOptions
@@ -592,7 +587,6 @@ struct RaytraceOptions {
             }
             guard !scene.supportsTimeOfDay || (clock != nil && clock != .local)
             else { throw offscreenFailure("Benchmark trials require a fixed or cycle --time-of-day for this scene.") }
-            if scene == .oceanDrive { requireAssets = true }
         }
         if measureGlyphSwitch || measureRefit {
             guard !(measureGlyphSwitch && measureRefit), !benchmarkTrial, !window, soak == nil,
@@ -696,7 +690,7 @@ final class RaytraceExperiment {
                 lens = OceanDriveLens(eye: eye, direction: target - eye, focalHeight: 0.9)
             }
             lens.eye.y = options.eyeHeight ?? lens.eye.y
-            let ocean = OceanDriveScene(
+            let ocean = try OceanDriveScene(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
                 lens: lens, trafficEnabled: sceneOptions.trafficEnabled, clock: sceneOptions.clock,
                 weatherRates: WeatherRates(atmosphereScale: sceneOptions.weatherSpeed),
@@ -704,7 +698,7 @@ final class RaytraceExperiment {
             ocean.rainMode = sceneOptions.rain
             scene = ocean
         } else {
-            scene = options.scene.make(
+            scene = try options.scene.make(
                 cols: metrics.cols, rows: metrics.rows, cellAspect: aspect, seed: UInt64(options.sampling.seed),
                 options: sceneOptions)
         }
@@ -722,15 +716,9 @@ final class RaytraceExperiment {
             }
             reef.configureDiagnostics(ReefDiagnosticPayload.decode(fields))
         }
-        if options.requireAssets, let ocean = scene as? OceanDriveScene {
-            let missing = ocean.geometry.missingBundledAssets(traffic: sceneOptions.trafficEnabled)
-            guard missing.isEmpty else {
-                throw offscreenFailure("Required assets failed: \(missing.joined(separator: ", "))")
-            }
-            if !options.benchmarkTrial {
-                for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
-                    print("Loaded \(url.path)")
-                }
+        if options.requireAssets, !options.benchmarkTrial, let ocean = scene as? OceanDriveScene {
+            for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
+                print("Loaded \(url.path)")
             }
         }
         guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
@@ -912,7 +900,7 @@ func runRaytrace(_ arguments: [String]) throws {
               Path tracing: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
               Non-Aquarium path tracing output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
               Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
-              Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--reflection-history] [--firefly-filter on|off]
+              Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--firefly-filter on|off]
               Path tracing sequence: [--motion-stress fast|camera|combined|cut]
               Path tracing accumulation: [--accumulate TOTAL_SAMPLES] or [--freeze --progressive] or [--progressive --sequence N]
               Path tracing reference capture: [--reference-spp N --trace-seed N --denoise off] with optional --sequence N
@@ -996,10 +984,13 @@ private func printRaytraceConfiguration(_ experiment: RaytraceExperiment, option
                 acceleration.persistentBytes, acceleration.buildScratchBytes))
     }
     if options.mode == .pathTracing {
+        let fireflyFilter =
+            options.denoise == .off
+            ? "inactive(denoise-off)" : (options.pathSettings.effectiveFireflyFilter ? "on" : "off")
         print(
             "samples/cell=\(options.sampling.samples) bounces=\(options.sampling.bounces) seed=\(options.sampling.seed)"
                 + " area_sampling=\(options.areaSampling.rawValue)"
-                + " mis=\(options.multipleImportance) firefly_filter=\(options.suppressIsolated)"
+                + " mis=\(options.multipleImportance) firefly_filter=\(options.suppressIsolated) firefly_filter_effective=\(fireflyFilter)"
                 + " progressive=\(options.pathSettings.accumulate) denoise=\(options.denoise.rawValue)"
         )
         if let traceSeed = options.traceSeed { print("trace_seed=\(traceSeed)") }

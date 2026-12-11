@@ -21,14 +21,14 @@ Palms bend in a light breeze. Repeating a capture with the same seed and simulat
 
 The two palm rows line up across the road at 9 m intervals. Nine curb lamps alternate sides midway between adjacent palms in the indexed street mesh used by CPU rasterization, Metal rasterization, and path tracing. Each row has 18 m between lamps and is offset by 9 m from the opposite row. Placement yaw rotates the complete fixture about its base, so both supports and heads extend inward over the road; head tilt remains independent. The lenses face the road. Edit [StreetLamp.blend](../../Sources/Asciine/OceanDrive/Assets/Sources/Street/StreetLamp.blend) and use the asset export workflow below to update the fixture.
 
-The curb lamps turn on at 18:00 and off at 06:00 on the Ocean Drive clock. During daylight the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--time-of-day` to `12:00` to check the daytime appearance.
+The curb lamps are on from 18:00 to 06:00 on the Ocean Drive clock and whenever filtered atmospheric gloom reaches 0.55. Otherwise the fixtures stay visible with unlit lenses. Path tracing also samples the lenses for illumination and reflections. Preview the production layout at midnight with this command. Change `--time-of-day` to `12:00` to check the daytime appearance.
 
 ```sh
 build/asciine-render raytrace --scene ocean-drive --mode path-tracing --production-lighting \
   --window --time-of-day 00:00 --samples 4
 ```
 
-The `raytrace` command uses the scene's curb fixtures by default. `--production-lighting` also selects the production night sky fill and rain overlay for path tracing captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
+Full-scene initialization requires valid packaged scenery meshes and, when traffic is enabled, vehicle meshes. A missing or invalid asset stops initialization with its path and validation error. The `raytrace --require-assets` option lists the assets loaded for a full-scene capture. `--production-lighting` also selects the production night sky fill and rain overlay for path tracing captures. The separate `--street-lamp` diagnostic isolates one fixture and follows the selected mode at any scene time. See `raytrace --help` for its controls.
 
 Path-traced curb lamps use the power-normalized asymmetric profile (20° aim, exponent 2, transverse sharpness 10), spreading light along the road while reducing rearward spill. Other emitters remain Lambertian. For controlled path-tracing photometry comparisons, `--street-lamp-emission lambertian` preserves constant radiance. `--street-lamp-emission 20,2,10` selects aim (degrees relative to the lens normal, toward its local overhang), cosine exponent and transverse sharpness. This example spreads farther along the road than across it. Supported ranges are absolute aim below 80°, exponent 1–32 and sharpness 0–32. Power normalization preserves intensity and emitter area; the option changes neither placement nor light selection. It applies to production fixtures or the isolated `--street-lamp` diagnostic. Raster adapters retain their stylized illumination and reject directional-profile requests.
 

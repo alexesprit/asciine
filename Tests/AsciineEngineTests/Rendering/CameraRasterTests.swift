@@ -147,7 +147,7 @@ struct CameraRasterTests {
 
     @Test(arguments: SceneChoice.allCases)
     func resetRestoresAuthoredCPURendering(choice: SceneChoice) throws {
-        let scene = choice.make(cols: 64, rows: 40, cellAspect: 2, seed: 7, options: SceneOptions(clock: .fixed(0)))
+        let scene = try choice.make(cols: 64, rows: 40, cellAspect: 2, seed: 7, options: SceneOptions(clock: .fixed(0)))
         let adjustable = try #require(scene as? DevelopmentCameraScene)
         let adapter = try #require(scene.cpuBackend?.makeCPU())
         _ = adapter.render(measure: false, profile: nil)

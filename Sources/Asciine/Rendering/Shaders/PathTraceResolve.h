@@ -15,8 +15,6 @@ struct GlyphHistory {
     float4 surface;
     uint4 identity;
     uint2 objectID;
-    uint reflection;
-    float directLuma;
 };
 static_assert(sizeof(GlyphHistory) == 48, "Match the host glyph history stride");
 
@@ -71,7 +69,6 @@ kernel void path_resolve_v3(
     texture2d<float, access::read> effects [[texture(6), function_constant(filterIndirect)]],
     texture2d<uint, access::read> materialSlots [[texture(7)]],
     texture2d<float, access::read> raw [[texture(8)]],
-    texture2d<uint, access::read> historyGuide [[texture(9), function_constant(reflectionHistory)]],
     texture2d<float, access::read> volume [[texture(10), function_constant(usesScattering)]],
     device GlyphHistory *history [[buffer(0), function_constant(stabilize)]],
     constant uint &hasHistory [[buffer(1), function_constant(stabilize)]],
@@ -128,7 +125,6 @@ kernel void path_resolve_v3(
     float4 result;
     float4 surface = float4(0.0f);
     uint blocker = 0;
-    float directLuma = 0.0f;
     if (filterIndirect) {
         float4 center = scatter.read(p);
         surface = geometry.read(p);
@@ -176,7 +172,6 @@ kernel void path_resolve_v3(
         float3 pigment = material.pigment;
         float4 source = raw.read(p);
         float3 direct = source.rgb * source.w - center.rgb;
-        directLuma = dot(direct, float3(0.2126f, 0.7152f, 0.0722f));
         cell.color = max(float3(0.0f), direct + sum / weightSum);
         result = resolveInput(cell.color, pigment);
         attributes.write(result, p);
@@ -213,13 +208,10 @@ kernel void path_resolve_v3(
     uint glyph = uint(level);
     if (stabilize) {
         uint2 objectID = instances[guide >> 16].identity.yz;
-        uint reflection = reflectionHistory ? historyGuide.read(p).x : 0;
         if (!material.glyph && hasHistory) {
             // History stays in this cell. Reprojection only estimates how far the surface moved.
             GlyphHistory prior = history[cellIndex];
-            bool sameLighting = !reflectionHistory
-                || (prior.reflection == reflection && abs(prior.directLuma - directLuma) < 0.05f);
-            if (sameLighting && prior.identity.x == tag && prior.identity.y == blocker && prior.identity.w == (guide & 0xffff) && all(prior.objectID == objectID)
+            if (prior.identity.x == tag && prior.identity.y == blocker && prior.identity.w == (guide & 0xffff) && all(prior.objectID == objectID)
                 && abs(prior.surface.w - surface.w) < 0.12f && dot(prior.surface.xyz, surface.xyz) > 0.985f) {
                 float last = float(prior.identity.z);
                 float margin = 0.18f;
@@ -232,7 +224,7 @@ kernel void path_resolve_v3(
                 }
             }
         }
-        history[cellIndex] = {surface, uint4(tag, blocker, glyph, guide & 0xffff), objectID, reflection, directLuma};
+        history[cellIndex] = {surface, uint4(tag, blocker, glyph, guide & 0xffff), objectID};
     }
     cell.glyph = material.glyph ? uchar(material.glyph) : uchar(ramp[glyph]);
     if (usesScattering) {

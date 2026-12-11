@@ -8,7 +8,7 @@ struct Uniforms {
     float gw, gh;      // grid size, cells
     float rw, rh;      // target size, pixels
     float4 gradientTop, gradientBottom, surfaceBacking;
-    float4 hdrParams;  // x = HDR gain, y = reserved display headroom (unused), z = raster highlight gain, w reserved
+    float4 hdrParams;  // x = HDR gain, y reserved, z = raster highlight gain, w reserved
 };
 
 // sRGB OETF without the SDR clamp: monotonic for all positive linear values, so

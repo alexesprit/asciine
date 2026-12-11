@@ -1555,7 +1555,7 @@ private func checkIndexedOceanDrive(device: MTLDevice) throws {
             .init(indices: SIMD3(3, 1, 0), material: .init(finish: .paving, pigment: V3(0, 1, 0)), owner: 6),
         ])
     let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
-    let scene = OceanDriveScene(
+    let scene = try OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
         geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
     let renderer = try traceFixtureRenderer(device, grid: grid)
@@ -1601,8 +1601,8 @@ private func checkLiveOceanWindows(device: MTLDevice) throws {
             .init(indices: SIMD3(0, 1, 2), material: .init(finish: .window, pigment: glass), owner: 10, windowKey: key)
         ])
     var geometry = OceanDriveGeometry(mesh: mesh)
-    geometry.appendStreetLamps()
-    let scene = OceanDriveScene(
+    geometry.appendStreetLamps(try OceanDriveGeometry.checkedAsset(OceanDriveStreetLamp.assetPath))
+    let scene = try OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7,
         lens: OceanDriveLens(eye: .zero, direction: V3(0, 0, -1)), trafficEnabled: false,
         geometry: geometry, clock: .fixed(evening))
@@ -2028,10 +2028,8 @@ private func checkTracedBrakes(device: MTLDevice) throws {
         distance: 10, speed: 8, lampGain: 1.35, headlightTint: .cool)
     let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [leader, follower])
     let lens = OceanDriveLens(eye: V3(-5, 1.4, 7.5), direction: V3(1, -0.03, 0), focalHeight: 3)
-    let scene = OceanDriveScene(
+    let scene = try OceanDriveScene(
         cols: grid.cols, rows: grid.rows, cellAspect: 2, seed: 7, lens: lens, traffic: traffic, clock: .fixed(0))
-    try traceCheck(
-        scene.geometry.missingBundledAssets(traffic: true).isEmpty, "Required production street and vehicle assets")
     let renderer = try traceFixtureRenderer(device, grid: grid)
     let input = try scene.makeTraceInput(
         device: device, options: OceanDriveTraceOptions(pass: .shadows, visibleRain: false))

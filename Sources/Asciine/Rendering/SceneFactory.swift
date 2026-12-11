@@ -32,12 +32,12 @@ extension SceneChoice {
     }
 
     func make(cols: Int, rows: Int, cellAspect: Float, seed: UInt64, options: SceneOptions = SceneOptions())
-        -> IndependentScene
+        throws -> IndependentScene
     {
         switch self {
         case .oceanDrive:
             let rates = WeatherRates(atmosphereScale: options.weatherSpeed)
-            let scene = OceanDriveScene(
+            let scene = try OceanDriveScene(
                 cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, trafficEnabled: options.trafficEnabled,
                 clock: options.clock, weatherRates: rates, weatherOverride: options.weatherOverride,
                 celestial: options.celestial)

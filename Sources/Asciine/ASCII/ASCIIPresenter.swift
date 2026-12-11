@@ -27,8 +27,6 @@ struct ASCIICompositeStyle {
     var hdrGain: Float = 1
     /// Raster highlight scaling before glyph blending; trace payloads are already scaled.
     var hdrRasterGain: Float = 1
-    /// Display capability metadata, reserved in the shader; not an output clamp.
-    var hdrHeadroom: Float = 1
 }
 
 private struct CompositeUniforms {
@@ -218,7 +216,7 @@ final class ASCIIPresenter {
             gradientTop: SIMD4(style.top, style.glowStrength),
             gradientBottom: SIMD4(style.bottom, Float(presentationFlags)),
             surfaceBacking: style.surfaceBacking,
-            hdrParams: SIMD4(style.hdrGain, style.hdrHeadroom, style.hdrRasterGain, 0))
+            hdrParams: SIMD4(style.hdrGain, 0, style.hdrRasterGain, 0))
         let compositePass: MTLRenderPassDescriptor
         if let timings, timings.atStageBoundary, let profiledPass = pass.copy() as? MTLRenderPassDescriptor {
             timings.attachRenderSamples(to: profiledPass, stage: .composite)

@@ -5,8 +5,7 @@ import Metal
 /// HDR is treated as an *output capability*, orthogonal to rendering technique
 /// and execution backend. This state is owned by the host (one per view/display)
 /// and applied to the renderer; scenes do not author HDR policy. Offscreen tools
-/// and tests may construct it directly to force the extended-range data path with
-/// an assumed headroom, independent of any physical display.
+/// and tests may construct it directly to force the extended-range data path independently of a physical display.
 struct HDRPresentation: Equatable {
     /// Whether the extended-range pipeline is active. The host leaves this false
     /// (SDR fallback) when the target display exposes no EDR headroom.
@@ -15,10 +14,8 @@ struct HDRPresentation: Equatable {
     /// output range. One preserves the experimental payload; zero keeps the SDR
     /// base. Raster scales values above white; trace extends its SDR-mapped knee.
     var gain: Float
-    /// EDR headroom on the target display (values > 1 are usable only with EDR).
-    var headroom: Float
 
-    static let off = HDRPresentation(enabled: false, gain: 1, headroom: 1)
+    static let off = HDRPresentation(enabled: false, gain: 1)
 
     /// The composite render-target format: extended half-float in HDR mode,
     /// otherwise the historical 8-bit surface.

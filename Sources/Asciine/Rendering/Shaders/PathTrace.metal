@@ -7,7 +7,6 @@ using namespace raytracing;
 constant uint mode [[function_constant(0)]];
 constant bool progressive [[function_constant(1)]];
 constant bool pathTracing = mode == 4;
-constant bool reflectionHistory [[function_constant(6)]];
 constant bool usesTemporal [[function_constant(7)]];
 constant bool freshOnly [[function_constant(8)]];
 constant bool temporalDiagnostics [[function_constant(9)]];
@@ -559,7 +558,6 @@ kernel void path_trace_v3(
     texture2d<float, access::write> effects [[texture(3)]],
     texture2d<float, access::write> scatter [[texture(4)]],
     texture2d<uint, access::write> materialSlots [[texture(5)]],
-    texture2d<uint, access::write> historyGuide [[texture(6), function_constant(reflectionHistory)]],
     texture2d<float, access::write> spotlightIrradiance [[texture(7)]],
     texture2d<float, access::write> volume [[texture(8), function_constant(usesScattering)]],
     uint2 p [[thread_position_in_grid]]) {
@@ -663,20 +661,6 @@ kernel void path_trace_v3(
         }
     }
     if (usesTemporal) temporalFrames[cell] = frame;
-    if (reflectionHistory) {
-        uint reflected = 0;
-        if (hit.tag && meshes.materials[hit.material].variableGloss && lighting.glossCoverage > 0.0f) {
-            float3 direction = mirrorDirection(hit, primary.direction);
-            ray probe = secondaryRay(primary.origin + primary.direction * hit.distance, hit.geometricNormal, direction);
-            Hit guide = intersectSurface(probe, scene, meshes, lighting.direction);
-            if (guide.tag) {
-                uint4 id = instances[guide.slot].identity;
-                uint range = uint(guide.distance * 4.0f);
-                reflected = hash(guide.tag ^ hash(id.y) ^ hash(id.z) ^ hash(guide.material) ^ hash(range));
-            }
-        }
-        historyGuide.write(reflected, p);
-    }
     uint tag = hit.tag;
     // Shared by temporal and glyph resolve. Low 16 bits select material, high 16 bits select instance.
     materialSlots.write((hit.slot << 16) | hit.material, p);

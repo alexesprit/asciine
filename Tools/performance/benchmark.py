@@ -324,10 +324,20 @@ def validate_trace_config(value, uses_trace, fields, name):
 
 def signature(trial):
     current = trial["result"]
+    workload = current["workload"]
+    trace = workload.get("trace")
+    if isinstance(trace, dict):
+        trace = dict(trace)
+        # Older artifacts recorded a disabled reflection guide and the requested firefly filter.
+        if trace.get("reflectionHistory") is False:
+            trace.pop("reflectionHistory")
+        if trace.get("denoise") == "off" and "fireflyFilter" in trace:
+            trace["fireflyFilter"] = False
+        workload = {**workload, "trace": trace}
     return (
         current["measurementVersion"],
         current["plan"],
-        current["workload"],
+        workload,
         {key: current["environment"][key] for key in ("deviceRegistryID", "device", "os")},
     )
 

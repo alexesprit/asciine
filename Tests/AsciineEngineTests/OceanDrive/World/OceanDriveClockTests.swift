@@ -16,7 +16,7 @@ struct OceanDriveClockTests {
     }
 
     @Test func civilTimeAndEnvironmentTrackTheClock() throws {
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
+        let scene = try OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
         let instant = Date(timeIntervalSince1970: 0)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: -60)!
@@ -27,7 +27,7 @@ struct OceanDriveClockTests {
 
         var date = instant
         var reads = 0
-        let live = OceanDriveScene(cols: 48, rows: 32, cellAspect: 1, seed: 7, clock: .fixed(0)) {
+        let live = try OceanDriveScene(cols: 48, rows: 32, cellAspect: 1, seed: 7, clock: .fixed(0)) {
             reads += 1
             return date
         }
@@ -50,15 +50,18 @@ struct OceanDriveClockTests {
         let day = scene.environment
         guard day.neon < midnight.neon, day.windows < midnight.windows, day.streetLamps < midnight.streetLamps,
             day.vehicleLamps < midnight.vehicleLamps,
-            day.ambient > midnight.ambient, day.direction != midnight.direction,
+            day.ambient > midnight.ambient, day.sunRasterStrength > midnight.sunRasterStrength,
+            day.rasterLight(normal: V3(0, 1, 0), twoSided: false).intensity
+                > midnight.rasterLight(normal: V3(0, 1, 0), twoSided: false).intensity,
             day.skyBottom != midnight.skyBottom, day.skyTop != midnight.skyTop
         else { throw VerificationFailure("Missing day/night lighting response.") }
         var previous = OceanDriveEnvironment(seconds: 0)
         for minute in 1...1440 {
             let next = OceanDriveEnvironment(seconds: Double(minute % 1440 * 60))
-            guard simd_distance(previous.direction, next.direction) < 0.035,
+            guard simd_distance(previous.sunDirection, next.sunDirection) < 0.035,
+                simd_distance(previous.moonDirection, next.moonDirection) < 0.035,
                 simd_distance(previous.skyBottom, next.skyBottom) < 0.035,
-                simd_distance(previous.tint, next.tint) < 0.035,
+                simd_distance(previous.ambientColor, next.ambientColor) < 0.035,
                 abs(previous.neon - next.neon) < 0.015
             else { throw VerificationFailure("Light discontinuity at minute \(minute).") }
             previous = next
@@ -72,14 +75,14 @@ struct OceanDriveClockTests {
         else { throw VerificationFailure("Changing the clock replaced geometry or advanced simulation.") }
     }
 
-    @Test func solarPathOverrideAdjustsTrajectoryInPlaceAndResetsCleanly() {
+    @Test func solarPathOverrideAdjustsTrajectoryInPlaceAndResetsCleanly() throws {
         let noon = 12.0 * 3600
         let baseline = OceanDriveEnvironment(seconds: noon)
         let explicitDefault = OceanDriveEnvironment(seconds: noon, solarPath: OceanDriveSolarPath())
         #expect(simd_distance(baseline.sunDirection, explicitDefault.sunDirection) < 1e-5)
         #expect(abs(baseline.sunElevation - explicitDefault.sunElevation) < 1e-5)
 
-        let scene = OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .fixed(12 * 3600))
+        let scene = try OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .fixed(12 * 3600))
         scene.advance(2)
         let beforeOverride = scene.environment
         let carIDsBefore = scene.traffic.cars.map(\.id)
@@ -95,8 +98,8 @@ struct OceanDriveClockTests {
         #expect(scene.environment == beforeOverride)
     }
 
-    @Test func civilTimeFreezeAndCycleSpeedPreserveWeatherAndTrafficProgression() {
-        let scene = OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .cycle)
+    @Test func civilTimeFreezeAndCycleSpeedPreserveWeatherAndTrafficProgression() throws {
+        let scene = try OceanDriveScene(cols: 96, rows: 32, cellAspect: 2, seed: 7, clock: .cycle)
         scene.advance(10)
         let frozenCivil = scene.civilSeconds
         let displacementBefore = scene.weather.atmosphere.cloudDisplacement
@@ -114,11 +117,11 @@ struct OceanDriveClockTests {
         let expected = (frozenCivil + 5 * 720 * 2).truncatingRemainder(dividingBy: 86400)
         #expect(abs(scene.civilSeconds - expected) < 1e-3)
     }
-    @Test func cycleTrafficSamplesTheEffectiveClockAtEachTrafficTick() {
-        func street() -> OceanDriveScene {
-            OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
+    @Test func cycleTrafficSamplesTheEffectiveClockAtEachTrafficTick() throws {
+        func street() throws -> OceanDriveScene {
+            try OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, clock: .cycle)
         }
-        let coarse = street(), fine = street()
+        let coarse = try street(), fine = try street()
         let hz = Double(OceanDriveTraffic.hz)
         var expected = coarse.traffic
 

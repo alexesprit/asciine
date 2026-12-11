@@ -424,7 +424,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         let agrees = matches("renderedBackend", requiredBackend) && matches("renderedTechnique", requiredTechnique)
         for saver in views where saver.responds(to: NSSelectorFromString("renderSetupFailure")) {
             if let reason = saver.value(forKey: "renderSetupFailure") as? String {
-                FileHandle.standardError.write(Data(("Path tracing setup failed. " + reason + "\n").utf8))
+                FileHandle.standardError.write(Data(("Render setup failed. " + reason + "\n").utf8))
             }
         }
         views.forEach { $0.stopAnimation() }

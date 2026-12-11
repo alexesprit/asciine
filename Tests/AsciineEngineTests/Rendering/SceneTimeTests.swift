@@ -11,8 +11,8 @@ struct SceneTimeTests {
         let midnight = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_700_000_000))
         let noon = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: midnight))
         var civil = midnight
-        let scene = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { civil })
-        let night = OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { midnight })
+        let scene = try OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { civil })
+        let night = try OceanDriveScene(cols: 32, rows: 16, cellAspect: 2, seed: 7, clock: .local, now: { midnight })
         #expect(scene.traffic.cars == night.traffic.cars)
         let before = scene.environment
         civil = noon
@@ -40,7 +40,7 @@ struct SceneTimeTests {
     @Test func livePlaybackRateRetainsEachScenesSteppingPolicy() throws {
         let calendar = Calendar.autoupdatingCurrent
         var local = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_700_000_000))
-        let street: IndependentScene = OceanDriveScene(
+        let street: IndependentScene = try OceanDriveScene(
             cols: 32, rows: 16, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .local, now: { local })
         local = try #require(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: local))
         street.advanceLive(elapsed: 2, playbackRate: 4)

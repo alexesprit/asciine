@@ -132,7 +132,6 @@ final class PathTracer {
     private let volume: MTLTexture?
     let spotlightIrradiance: MTLTexture?
     private let glyphHistory: MTLBuffer?  // Same-cell hysteresis in path_resolve_v3.
-    private let historyGuide: MTLTexture?
     private var hasGlyphHistory = false
     private var lastOutputTransform: TraceOutputTransform?
     private let adaptiveGlyphs: Bool
@@ -252,8 +251,6 @@ final class PathTracer {
         constants.setConstantValue(&progressive, type: .bool, index: 1)
         var multipleImportance = settings.multipleImportance
         constants.setConstantValue(&multipleImportance, type: .bool, index: 12)
-        var reflectionHistory = settings.reflectionHistory
-        constants.setConstantValue(&reflectionHistory, type: .bool, index: 6)
         var temporalInput = usesTemporal
         var freshOnly = settings.freshOnly
         var temporalDiagnostics = usesTemporal && settings.diagnostics
@@ -282,7 +279,7 @@ final class PathTracer {
         constants.setConstantValue(&stabilize, type: .bool, index: 2)
         constants.setConstantValue(&adapt, type: .bool, index: 3)
         constants.setConstantValue(&filter, type: .bool, index: 4)
-        var suppressIsolated = settings.suppressIsolated
+        var suppressIsolated = settings.effectiveFireflyFilter
         constants.setConstantValue(&suppressIsolated, type: .bool, index: 13)
         var hdrCells = hdr.enabled
         constants.setConstantValue(&hdrCells, type: .bool, index: gridHDRCellsFunctionConstant)
@@ -304,7 +301,6 @@ final class PathTracer {
         unfilteredAttributes = filter ? try texture(.rgba32Float) : filteredAttributes
         tags = try texture(.r32Uint)
         packedMaterialSlots = try texture(.r32Uint)
-        historyGuide = reflectionHistory ? try texture(.r32Uint) : nil
         glowA = try texture(.rgba32Float)
         glowB = try texture(.rgba32Float)
         let needsGuides = settings.diagnostics || settings.denoise != .off
@@ -449,6 +445,12 @@ final class PathTracer {
             encoder.endEncoding()
         }
         let currentPose = adaptiveGlyphs || temporal != nil ? (camera: camera, instances: instances) : nil
+        let priorByID: [UInt64: TraceInstance] =
+            if let previousPose, adaptiveGlyphs || (temporal != nil && temporalReset == .continuous) {
+                Dictionary(uniqueKeysWithValues: previousPose.instances.map { ($0.id, $0) })
+            } else {
+                [:]
+            }
         // path_trace_v3 writes visibility plus trace attributes or TemporalFrame records.
         try dispatch(trace, stage: .trace) { encoder in
             acceleration.bind(encoder)
@@ -490,7 +492,6 @@ final class PathTracer {
             encoder.setTexture(packedMaterialSlots, index: 5)
             encoder.setTexture(spotlightIrradiance, index: 7)
             if let volume { encoder.setTexture(volume, index: 8) }
-            if let historyGuide { encoder.setTexture(historyGuide, index: 6) }
         }
         // Bounded history reads the previous surface's radiance and writes a new per-cell history.
         if let temporal {
@@ -498,14 +499,13 @@ final class PathTracer {
             var priorView = gridProjection(prior?.camera ?? camera, cols: metrics.cols, rows: metrics.rows)
             let priorCamera = prior?.camera ?? camera
             var priorEye = priorCamera.orthographic ? SIMD4(priorCamera.fwd, 1) : SIMD4(priorCamera.pos, 0)
-            if temporalReset == .continuous, let prior {
-                let byID = Dictionary(uniqueKeysWithValues: prior.instances.map { ($0.id, $0) })
+            if temporalReset == .continuous, prior != nil {
                 let deformingMesh = input.deformation?.mesh
                 let mapped = temporal.motion.contents().bindMemory(
                     to: TemporalMotion.self, capacity: acceleration.capacity)
                 for (index, instance) in instances.enumerated() {
                     mapped[index] = TemporalMotion(
-                        instance: instance, previous: byID[instance.id], deforming: instance.mesh == deformingMesh)
+                        instance: instance, previous: priorByID[instance.id], deforming: instance.mesh == deformingMesh)
                 }
             }
             var control = SIMD2(temporalReset.rawValue, sampling.samples)
@@ -548,7 +548,6 @@ final class PathTracer {
             acceleration.bindMaterials(encoder, index: 2)
             encoder.setBytes(&frameProjection, length: MemoryLayout<CameraRay>.stride, index: 3)
             encoder.setTexture(packedMaterialSlots, index: 7)
-            if let historyGuide { encoder.setTexture(historyGuide, index: 9) }
             encoder.setBytes(&uniforms, length: MemoryLayout<TraceFrameUniforms>.stride, index: 6)
             encoder.setBytes(&presentationSky, length: MemoryLayout<SkyField>.stride, index: 8)
             var presentation = TraceResolveUniforms(
@@ -572,11 +571,10 @@ final class PathTracer {
                     encoder.setBytes(&hasHistory, length: MemoryLayout<UInt32>.stride, index: 1)
                 }
                 if let margins = temporal?.glyphMotionMargins { encoder.setBuffer(margins, offset: 0, index: 10) }
-                if adaptiveGlyphs, let currentPose {
-                    let prior = previousPose ?? currentPose
-                    var priorView = gridProjection(prior.camera, cols: metrics.cols, rows: metrics.rows)
-                    let priorByID = Dictionary(uniqueKeysWithValues: prior.instances.map { ($0.id, $0) })
-                    let offsets = currentPose.instances.map { instance in
+                if adaptiveGlyphs {
+                    var priorView = gridProjection(
+                        previousPose?.camera ?? camera, cols: metrics.cols, rows: metrics.rows)
+                    let offsets = instances.map { instance in
                         let old = priorByID[instance.id]?.translation ?? instance.translation
                         return SIMD4<Float>(old - instance.translation, 0)
                     }

@@ -80,10 +80,8 @@ struct OceanDriveEnvironment: Equatable {
     let cloudDisplacement: SIMD2<Double>
 
     // Effective lighting & presentation fields
-    let direction: V3
     let ambient: Float
     let ambientColor: V3
-    let tint: V3
     let sunRasterStrength: Float
     let moonRasterStrength: Float
     let neon, windows, streetLamps, vehicleLamps: Float
@@ -172,13 +170,6 @@ struct OceanDriveEnvironment: Equatable {
         moonColor = lerp(clearMoonColor, V3(0.70, 0.76, 0.86), cloudOpacity * 0.4 + haze * 0.25)
         moonIntensity = moonVisibility * lunarIllumination * directTransmission
 
-        // Smoothly blended dominant direction for legacy/diagnostic single-vector callers.
-        let upperSun = norm(V3(sunDir.x, max(0.12, sunDir.y), sunDir.z))
-        let upperMoon = norm(V3(moonDir.x, max(0.12, moonDir.y), moonDir.z))
-        let blended = lerp(upperMoon, upperSun, daylight)
-        let arch = 1 - abs(2 * daylight - 1)
-        direction = norm(blended + V3(0, 0.65 * arch, 0), V3(0, 1, 0))
-
         // Visible sky colors: clear -> hazy -> overcast -> rainy, preserving day/twilight/night character.
         let moonSkyLift = (1 - daylight) * moonVisibility * lunarIllumination * (1 - 0.65 * cloudOpacity)
         let clearTop = lerp(
@@ -241,7 +232,6 @@ struct OceanDriveEnvironment: Equatable {
         let diffuseTint = lerp(
             lerp(clearDiffuseTint, hazyDiffuseTint, haze * 0.55),
             overcastDiffuseTint, cloudOpacity * 0.85)
-        tint = diffuseTint
         ambientColor = diffuseTint * baseAmbient
 
         // Raster directional strengths (coherently scaled with weather and celestial visibility).

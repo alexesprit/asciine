@@ -350,6 +350,24 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported offscreen benchmark protocol"):
             self.parse(trial() | {"schemaVersion": 1})
 
+    def test_retired_disabled_reflection_guide_is_compatible(self):
+        before, after = trial(), trial()
+        after["workload"]["trace"] = {"denoise": "adaptive"}
+        before["workload"]["trace"] = {"denoise": "adaptive", "reflectionHistory": False}
+        require_compatible({"result": before}, {"result": after})
+        before["workload"]["trace"]["reflectionHistory"] = True
+        with self.assertRaisesRegex(ValueError, "effective workload"):
+            require_compatible({"result": before}, {"result": after})
+
+    def test_firefly_filter_compares_by_effective_state_when_denoising_is_off(self):
+        before, after = trial(), trial()
+        before["workload"]["trace"] = {"denoise": "off", "fireflyFilter": True}
+        after["workload"]["trace"] = {"denoise": "off", "fireflyFilter": False}
+        require_compatible({"result": before}, {"result": after})
+        before["workload"]["trace"]["denoise"] = after["workload"]["trace"]["denoise"] = "adaptive"
+        with self.assertRaisesRegex(ValueError, "effective workload"):
+            require_compatible({"result": before}, {"result": after})
+
     def test_fallback_and_workload_compatibility(self):
         for key, value in (("requestedBackend", "gpu"), ("requestedTechnique", "path-tracing")):
             result = trial()

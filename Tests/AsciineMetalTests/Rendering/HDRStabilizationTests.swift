@@ -12,7 +12,7 @@ extension MetalTests {
         renderer.selectBackend(.cpu)
         let scene = HDRCPUFixture(cols: renderer.cols, rows: renderer.rows)
         #expect(scene.output.hdrCells.isEmpty && scene.output.hdrGlow.isEmpty)
-        #expect(renderer.selectHDRPresentation(HDRPresentation(enabled: true, gain: 1, headroom: 16)))
+        #expect(renderer.selectHDRPresentation(HDRPresentation(enabled: true, gain: 1)))
         let queue = try #require(device.makeCommandQueue())
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float, width: 643, height: 403, mipmapped: false)
@@ -265,7 +265,7 @@ extension MetalTests {
             ReefScene(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(12)),
             SpheresIndependentScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect),
-            OceanDriveScene(
+            try OceanDriveScene(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(0)),
         ]
         let queue = try #require(device.makeCommandQueue())
@@ -298,8 +298,8 @@ extension MetalTests {
                     #expect(renderer.selectGlyphStyle(style) == nil)
                     renderer.discardScene()
                     let before = try render(scene, .off)
-                    let zero = halfValues(try render(scene, HDRPresentation(enabled: true, gain: 0, headroom: 16)))
-                    let positive = halfValues(try render(scene, HDRPresentation(enabled: true, gain: 1, headroom: 16)))
+                    let zero = halfValues(try render(scene, HDRPresentation(enabled: true, gain: 0)))
+                    let positive = halfValues(try render(scene, HDRPresentation(enabled: true, gain: 1)))
                     // Force a fresh tracer for a deterministic SDR comparison.
                     _ = try render(scene, .off)
                     renderer.discardScene()

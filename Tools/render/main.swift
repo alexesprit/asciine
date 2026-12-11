@@ -320,8 +320,15 @@ let options = SceneOptions(
     rain: rainMode ?? .off, clock: timeOfDay ?? .local,
     environment: ProcessInfo.processInfo.environment,
     weatherOverride: weatherOverride, weatherSpeed: weatherSpeed ?? 1)
-let scene = choice.make(
-    cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+let scene: IndependentScene
+do {
+    scene = try choice.make(
+        cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+} catch {
+    FileHandle.standardError.write(
+        Data("Could not initialize \(choice.rawValue): \(error.localizedDescription)\n".utf8))
+    exit(2)
+}
 (scene as? OceanDriveScene)?.configureMoon(
     phase: moonPhaseOverride.map(Double.init), angle: moonAngleDegrees.map(OceanDriveCelestial.hourAngle(degrees:)))
 renderer.selectConfiguration(

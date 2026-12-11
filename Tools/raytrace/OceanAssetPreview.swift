@@ -443,7 +443,7 @@ extension OceanDriveTriangleAsset {
             cars = []
         }
         let geometry = OceanDriveGeometry(mesh: model, carMeshes: cars, palms: palm.map { [$0] } ?? [])
-        return OceanDriveScene(
+        return try OceanDriveScene(
             cols: cols, rows: rows, cellAspect: cellAspect, seed: seed, lens: lens, traffic: traffic,
             trafficEnabled: false, geometry: geometry)
     }

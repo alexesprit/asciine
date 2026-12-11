@@ -43,6 +43,9 @@ struct MetalTests {
                 }
             }
         }
+        let trace = try ShaderLibrary.load("PathTrace", device: device)
+        #expect(!trace.functionNames.contains("grid_hud"))
+        _ = try trace.computePipeline("grid_blur")
         #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.stride == 32)
         #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.alignment == 16)
         #expect(MemoryLayout<IndexedTriangleMesh.Vertex>.offset(of: \.normal) == 16)
@@ -198,7 +201,7 @@ struct MetalTests {
         presenter.selectSurfacePixelFormat(.rgba16Float)
         let hdrStyle = ASCIICompositeStyle(
             top: .zero, bottom: .zero, glowStrength: 0, linearLight: true,
-            hdrOutput: true, hdrGain: 1, hdrHeadroom: 2)
+            hdrOutput: true, hdrGain: 1)
         let bytes = try draw(to: hdrTarget, style: hdrStyle)
         var floats = [Float16](repeating: 0, count: bytes.count / 2)
         bytes.withUnsafeBytes { raw in
@@ -238,8 +241,8 @@ struct MetalTests {
         let sdrImage = try image()
         #expect(renderer.gridTextures?.cells.pixelFormat == .rgba8Unorm)
 
-        // Enable HDR with an assumed headroom; rendering rebuilds a half-float grid.
-        renderer.selectHDRPresentation(HDRPresentation(enabled: true, gain: 1, headroom: 2))
+        // Enable HDR directly for the offscreen test and verify the half-float grid.
+        renderer.selectHDRPresentation(HDRPresentation(enabled: true, gain: 1))
         _ = try image()
         #expect(renderer.gridTextures?.cells.pixelFormat == .rgba16Float)
 
@@ -268,8 +271,8 @@ struct MetalTests {
         }
 
         // Deterministic night Ocean Drive, fixed seed/clock, wet + traffic.
-        func street() -> OceanDriveScene {
-            let s = OceanDriveScene(
+        func street() throws -> OceanDriveScene {
+            let s = try OceanDriveScene(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
                 seed: 7, clock: .fixed(0))
             s.rainMode = .on
@@ -306,10 +309,10 @@ struct MetalTests {
         }
 
         // Phase 1: GPU raster — per-material (tag) mean decoded-linear luma in each mode.
-        let scene = street()
+        let scene = try street()
         let sdrRGB = try renderRGB(.off, scene)
-        let hdr0RGB = try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), scene)
-        let hdr1RGB = try renderRGB(HDRPresentation(enabled: true, gain: 1, headroom: 16), scene)
+        let hdr0RGB = try renderRGB(HDRPresentation(enabled: true, gain: 0), scene)
+        let hdr1RGB = try renderRGB(HDRPresentation(enabled: true, gain: 1), scene)
         let tags = words(try readOffscreen([renderer.rasterTextures!.tags], queue: queue)[0])
         // Mirror ASCII.metal: fragment positions are output-pixel centers;
         // tags are cell-resolution and exclude pixels outside the grid.
@@ -357,10 +360,10 @@ struct MetalTests {
         // Phase 2: path tracing — final-image R-code stats per mode.
         renderer.selectConfiguration(
             RenderConfiguration(technique: .pathTracing, backend: .gpu), sceneSupportsPathTracing: true)
-        let traceScene = street()
+        let traceScene = try street()
         let sdrImg = try renderRGB(.off, traceScene)
-        let hdr0Img = try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), traceScene)
-        let hdr1Img = try renderRGB(HDRPresentation(enabled: true, gain: 1, headroom: 16), traceScene)
+        let hdr0Img = try renderRGB(HDRPresentation(enabled: true, gain: 0), traceScene)
+        let hdr1Img = try renderRGB(HDRPresentation(enabled: true, gain: 1), traceScene)
         func sortedR(_ rgb: [Float]) -> [Float] { (0..<width * height).map { rgb[$0 * 3] }.sorted() }
         func stats(_ label: String, _ r: [Float]) {
             let n = r.count
@@ -393,7 +396,7 @@ struct MetalTests {
         // must be near-identical; this bounds first-frame variance for the
         // cross-mode comparisons below.
         let sdrR2 = sortedR(try renderRGB(.off, traceScene))
-        let hdr0R2 = sortedR(try renderRGB(HDRPresentation(enabled: true, gain: 0, headroom: 16), traceScene))
+        let hdr0R2 = sortedR(try renderRGB(HDRPresentation(enabled: true, gain: 0), traceScene))
         stats("SDR#2", sdrR2)
         stats("HDR0#2", hdr0R2)
         func rp(_ r: [Float], _ q: Double) -> Float { r[Int(Double(r.count - 1) * q)] }
@@ -449,7 +452,7 @@ struct MetalTests {
     func scalarSwitchKeepsRasterResourcesAndPreservesClassic(choice: SceneChoice) throws {
         let (renderer, target, queue) = try offscreen(width: 640, height: 480)
         renderer.selectBackend(.gpu)
-        let scene = choice.make(
+        let scene = try choice.make(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
         func image() throws -> [UInt8] {
             try complete(drawOffscreen(renderer, scene, into: target))
@@ -470,7 +473,7 @@ struct MetalTests {
         let (renderer, target, queue) = try offscreen(width: 240, height: 144)
         renderer.selectBackend(.gpu)
         renderer.hud.showStatus = false
-        let scene = SceneChoice.aquarium.make(
+        let scene = try SceneChoice.aquarium.make(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
         scene.advance(2)
         func layers() throws -> [[UInt8]] {
@@ -681,8 +684,8 @@ extension MetalTests {
 
     @Test func oceanPalmsBendWhileRigidAttachmentsStayFixedAndRainRespectsCoverage() throws {
         let (renderer, target, queue) = try offscreen(width: 640, height: 400)
-        func street(rain: RainMode) -> OceanDriveScene {
-            let scene = OceanDriveScene(
+        func street(rain: RainMode) throws -> OceanDriveScene {
+            let scene = try OceanDriveScene(
                 cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
                 seed: 7, trafficEnabled: false, clock: .fixed(0))
             scene.rainMode = rain
@@ -698,7 +701,7 @@ extension MetalTests {
             let layers = try readOffscreen([raster.tags, grid.cells, raster.depth], queue: queue)
             return (words(layers[0]), layers[1], words(layers[2]))
         }
-        let dry = street(rain: .off)
+        let dry = try street(rain: .off)
         let still = try sample(dry)
         dry.windIntensity = 2
         let windy = try sample(dry)
@@ -721,7 +724,7 @@ extension MetalTests {
                 return windy.tags[$0] == roadTag || finish == .frond || finish == .bark
             })
 
-        let wet = street(rain: .on)
+        let wet = try street(rain: .on)
         let rain = try sample(wet)
         #expect(rain.tags == still.tags)
         let streaks = rain.tags.indices.filter { [UInt8(15), 60, 92].contains(rain.cells[$0 * 4 + 3]) }

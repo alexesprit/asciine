@@ -26,10 +26,10 @@ struct RenderConfigurationTests {
         #expect(gpu.resolve(sceneSupportsPathTracing: true, device: nil).fallbackReason == .device)
     }
 
-    @Test func onlySpheresAndOceanDriveDeclarePathTracing() {
+    @Test func allSceneChoicesDeclarePathTracing() throws {
         #expect(SceneChoice.allCases.filter(\.supportsPathTracing) == SceneChoice.allCases)
         for choice in SceneChoice.allCases {
-            let view = choice.make(cols: 64, rows: 32, cellAspect: 2, seed: 7)
+            let view = try choice.make(cols: 64, rows: 32, cellAspect: 2, seed: 7)
             #expect((view.pathTracing != nil) == choice.supportsPathTracing)
         }
     }

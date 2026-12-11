@@ -134,8 +134,8 @@ extension WeatherTests {
         #expect(weather.births.last?.displacement == weather.displacement)
     }
 
-    @Test func atmosphereEvolvesContinuouslyWhenRainIsOffAndClockIsFixed() {
-        let scene = OceanDriveScene(
+    @Test func atmosphereEvolvesContinuouslyWhenRainIsOffAndClockIsFixed() throws {
+        let scene = try OceanDriveScene(
             cols: 64, rows: 32, cellAspect: 2, seed: 11, trafficEnabled: false,
             clock: .fixed(14 * 3600), weatherRates: WeatherRates(atmosphereScale: 6))
         scene.rainMode = .off
@@ -191,7 +191,7 @@ extension WeatherTests {
         #expect(postRainWetCloudy)
     }
 
-    @Test func celestialLightingVariesByPhaseElevationAndWeather() {
+    @Test func celestialLightingVariesByPhaseElevationAndWeather() throws {
         let midnight = 0.0
         let fullMoon = OceanDriveEnvironment(
             seconds: midnight, weather: .clear, celestial: OceanDriveCelestial(lunarPhase: 0.5))
@@ -222,14 +222,14 @@ extension WeatherTests {
         #expect(twilightBoth.sunIntensity > 0.1 && twilightBoth.moonIntensity > 0.1)
 
         // Lunar phase evolves independently and does not repeat every simulated day (120s cycle).
-        let day1 = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .cycle)
+        let day1 = try OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .cycle)
         let phase0 = day1.celestial.lunarPhase
         day1.advance(120)
         #expect(abs(day1.celestial.lunarPhase - phase0) > 0.05)
     }
 
     @Test func reframePreservesWeatherOverrideAndCelestialState() throws {
-        let scene = OceanDriveScene(
+        let scene = try OceanDriveScene(
             cols: 64, rows: 32, cellAspect: 2, seed: 13, trafficEnabled: false,
             clock: .fixed(14 * 3600), weatherOverride: WeatherOverride(preset: .hazy),
             celestial: OceanDriveCelestial(lunarPhase: 0.3, moonHourAngle: .pi))
@@ -288,7 +288,7 @@ extension WeatherTests {
         #expect(moonDown.disk1ColorAndPhase.w < 0)
     }
 
-    @Test func asciiSkyResolvesCloudsCelestialPhasesAndSparsityAcrossRegimes() {
+    @Test func asciiSkyResolvesCloudsCelestialPhasesAndSparsityAcrossRegimes() throws {
         let origin = V3(4.5, 6.2, 20.2)
         let reservedRainGlyphs: Set<UInt8> = [ch("/"), ch("\\"), ch("|"), ch("'")]
         var skyRays: [V3] = []
@@ -359,7 +359,7 @@ extension WeatherTests {
         // Temporal stability during slow movement: adjacent 0.1s frames change only a tiny fraction
         // of sky cells, and changed cloud cells step gradually rather than flickering abruptly.
         let rampOrder = Array(" .,-~:=+*".utf8)
-        let driftScene = OceanDriveScene(
+        let driftScene = try OceanDriveScene(
             cols: 96, rows: 30, cellAspect: 2, seed: 7, trafficEnabled: false,
             clock: .fixed(14 * 3600), weatherOverride: WeatherOverride(preset: .partlyCloudy))
         func sampleSkyRowGrid(_ env: OceanDriveEnvironment) -> [Int] {
@@ -468,8 +468,8 @@ extension WeatherTests {
         #expect(stormDay.roadLampsOn)
     }
 
-    @Test func liveConfigureAppliesAndClearsDiagnosticOverridesWithoutResettingTimeline() {
-        let scene = OceanDriveScene(
+    @Test func liveConfigureAppliesAndClearsDiagnosticOverridesWithoutResettingTimeline() throws {
+        let scene = try OceanDriveScene(
             cols: 64, rows: 32, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(14 * 3600))
         scene.advance(5)
         scene.configure(
@@ -515,7 +515,8 @@ extension WeatherTests {
     }
 
     @Test func phaseAndAngleOverridesOperateIndependently() throws {
-        let scene = OceanDriveScene(cols: 48, rows: 24, cellAspect: 2, seed: 11, trafficEnabled: false, clock: .cycle)
+        let scene = try OceanDriveScene(
+            cols: 48, rows: 24, cellAspect: 2, seed: 11, trafficEnabled: false, clock: .cycle)
         let natural = scene.celestial
         scene.configureMoon(phase: nil, angle: .pi)
         scene.advance(6)

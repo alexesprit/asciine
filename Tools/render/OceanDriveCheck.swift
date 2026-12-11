@@ -13,19 +13,17 @@ func checkOceanDrive(device: MTLDevice) throws {
     else { throw snapshotError("Ocean Drive parity setup failed.") }
     renderer.layout(pixels: size, scale: 1)
     try checkBrakeLights(renderer: renderer, target: target, queue: queue)
-    func streetWithVisibleTraffic() -> OceanDriveScene {
+    func streetWithVisibleTraffic() throws -> OceanDriveScene {
         // The sampled frames exercise vehicle materials and lamps at every lighting setting.
         let traffic = OceanDriveTraffic(
             seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 40 * OceanDriveTraffic.hz)
-        return OceanDriveScene(
+        return try OceanDriveScene(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, traffic: traffic,
             clock: .fixed(0))
     }
     for cellScale in [CellScale.normal, .denser] {
         renderer.layout(pixels: size, scale: 1, cellScale: cellScale)
-        let moving = streetWithVisibleTraffic()
-        let missing = moving.geometry.missingBundledAssets(traffic: true)
-        guard missing.isEmpty else { throw snapshotError("Required assets failed: \(missing.joined(separator: ", "))") }
+        let moving = try streetWithVisibleTraffic()
         for dt: Float in [0, 1.5, 2.5, 4] {
             moving.advance(dt)
             try compareStreet(moving, renderer: renderer, target: target, queue: queue)
@@ -45,7 +43,7 @@ func checkOceanDrive(device: MTLDevice) throws {
             moving.advance(1)
             try compareStreet(moving, renderer: renderer, target: target, queue: queue, requireVisibleVehicle: false)
         }
-        let episodes = OceanDriveScene(
+        let episodes = try OceanDriveScene(
             cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7, clock: .fixed(0))
         episodes.rainMode = .dynamic
         for seconds: Float in [5, 15, 28, 35, 55, 75, 80] {

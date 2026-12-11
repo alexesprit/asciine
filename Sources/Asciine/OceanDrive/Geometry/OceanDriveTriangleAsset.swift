@@ -53,7 +53,9 @@ struct OceanDriveTriangleAsset {
             ? owner.resourceURL : owner.executableURL?.deletingLastPathComponent()
         directory = resources?.appendingPathComponent("OceanDrive", isDirectory: true)
         #endif
-        guard let directory else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: path + ".json"]) }
+        guard let directory else {
+            throw Invalid(url: URL(fileURLWithPath: path + ".json"), reason: "Missing Ocean Drive resource directory")
+        }
         let url = directory.appendingPathComponent(path + ".json")
         return try Self(url: url, expectedKind: kind, bundledPath: path)
     }
@@ -72,6 +74,8 @@ struct OceanDriveTriangleAsset {
             throw error
         } catch let error as DecodingError {
             throw invalid("invalid mesh JSON (\(error))")
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw invalid("Mesh file is missing")
         } catch {
             throw invalid(error.localizedDescription)
         }

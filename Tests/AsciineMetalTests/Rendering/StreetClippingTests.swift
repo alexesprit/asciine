@@ -16,7 +16,7 @@ extension MetalTests {
                 .init(indices: SIMD3(0, 1, 2), material: .init(finish: .paving, pigment: .one), owner: 0x1234),
                 .init(indices: SIMD3(3, 4, 5), material: .init(finish: .paving, pigment: .one), owner: 0x2345),
             ])
-        let scene = indexedStreet(mesh, focalHeight: 0.5)
+        let scene = try indexedStreet(mesh, focalHeight: 0.5)
         let layers = try streetLayers(scene)
         let tags = words(layers[0])
         // Homogeneous clipping intersects the triangle at y = 4.
@@ -36,7 +36,7 @@ extension MetalTests {
         let mesh = OceanDriveIndexedMesh(
             vertices: zip(positions, normals).map { .init(position: $0, normal: $1) },
             triangles: [.init(indices: SIMD3(0, 1, 2), material: .init(finish: .paving, pigment: .one), owner: 4)])
-        let scene = indexedStreet(mesh, focalHeight: 0.5)
+        let scene = try indexedStreet(mesh, focalHeight: 0.5)
         let cpu = scene.makeCPU()
         _ = cpu.render(measure: false, profile: nil)
         let cell = 5 * 8 + 3
@@ -66,7 +66,7 @@ extension MetalTests {
                 .init(indices: SIMD3(0, 1, 2), material: .init(finish: .paving, pigment: .one), owner: 1),
                 .init(indices: SIMD3(3, 4, 5), material: .init(finish: .paint, pigment: .one), owner: 2),
             ])
-        let scene = indexedStreet(mesh, focalHeight: 0.5)
+        let scene = try indexedStreet(mesh, focalHeight: 0.5)
         let layers = try streetLayers(scene)
         #expect(words(layers[0])[9] == 0x208)
         let attachment = Float(bitPattern: words(layers[1])[9])
@@ -88,7 +88,7 @@ extension MetalTests {
                 .init(indices: SIMD3(2, 1, 3), material: .init(finish: .paint, pigment: V3(1, 0, 0)), owner: 5),
                 .init(indices: SIMD3(3, 1, 0), material: .init(finish: .paving, pigment: V3(0, 1, 0)), owner: 6),
             ])
-        let scene = indexedStreet(mesh, focalHeight: 0.125)
+        let scene = try indexedStreet(mesh, focalHeight: 0.125)
         let layers = try streetLayers(scene)
         let tags = words(layers[0])
         let attrs = words(layers[2]).map { Float(bitPattern: $0) }
@@ -127,7 +127,7 @@ extension MetalTests {
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
         let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
         let geometry = OceanDriveGeometry(mesh: mesh, carMeshes: [.init(vertices: 0..<4, triangles: 0..<2, radius: 8)])
-        let scene = OceanDriveScene(
+        let scene = try OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry, clock: .fixed(0)
         )
 
@@ -152,9 +152,9 @@ extension MetalTests {
         #expect(lenses.map { $0.emission?.instanceGain } == [.primary, nil])
     }
 
-    private func indexedStreet(_ mesh: OceanDriveIndexedMesh, focalHeight: Float) -> OceanDriveScene {
+    private func indexedStreet(_ mesh: OceanDriveIndexedMesh, focalHeight: Float) throws -> OceanDriveScene {
         let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: focalHeight)
-        return OceanDriveScene(
+        return try OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
             geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
     }

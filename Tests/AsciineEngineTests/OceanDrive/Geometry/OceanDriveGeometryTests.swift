@@ -5,8 +5,8 @@ import Testing
 
 struct OceanDriveGeometryTests {
 
-    private func street() -> OceanDriveScene {
-        OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
+    private func street() throws -> OceanDriveScene {
+        try OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, clock: .fixed(0))
     }
 
     @Test(arguments: [
@@ -24,12 +24,13 @@ struct OceanDriveGeometryTests {
         let asset = try OceanDriveTriangleAsset.bundled(name, kind: kind)
         #expect(!asset.mesh.vertices.isEmpty && !asset.mesh.triangles.isEmpty)
         #expect(asset.url.path.hasSuffix("/" + name + ".json"))
-        #expect(street().geometry.assetSources[name] == asset.url)
+        let scene = try street()
+        #expect(scene.geometry.assetSources[name] == asset.url)
     }
 
     @Test func firstCoupeUsesThePackagedMesh() throws {
         let asset = try OceanDriveTriangleAsset.bundled("Vehicles/Coupe", kind: .vehicle)
-        let geometry = street().geometry
+        let geometry = try street().geometry
         let coupe = try #require(geometry.carMeshes.first)
         let paint = rgb(238, 90, 109)
         let triangles = geometry.mesh.triangles[coupe.triangles]
@@ -43,14 +44,14 @@ struct OceanDriveGeometryTests {
     @Test func modularSlotsCoverExtendedStreetAndPreserveCoreHotels() {
         let slots = OceanDriveGeometry.modularSlots()
         #expect(slots.map(\.x) == [-26, -16, -6, 4, 14, 24, 34, 44, 54])
-        #expect(slots[2].module.asset?.bundledPath == "Buildings/Hotel1" && slots[2].owner == 10)
-        #expect(slots[5].module.asset?.bundledPath == "Buildings/Hotel4" && slots[5].owner == 13)
+        #expect(slots[2].module.assetPath == "Buildings/Hotel1" && slots[2].owner == 10)
+        #expect(slots[5].module.assetPath == "Buildings/Hotel4" && slots[5].owner == 13)
         #expect(slots.allSatisfy { $0.owner < OceanDriveGeometry.firstCarOwner })
         #expect(Set(slots.map(\.owner)).count == slots.count)
     }
 
     @Test func palmRowsAndStreetLampsFollowCheckerboardLayout() throws {
-        let geometry = OceanDriveGeometry(seed: 7, traffic: false)
+        let geometry = try OceanDriveGeometry(seed: 7, traffic: false)
         let stations: [Float] = [-21.5, -12.5, -3.5, 5.5, 14.5, 23.5, 32.5, 41.5, 50.5, 59.5]
         for z: Float in [1.90, 13] {
             let row = geometry.palms.filter { $0.crown.z == z }
@@ -78,7 +79,7 @@ struct OceanDriveGeometryTests {
     }
 
     @Test func repeatedHotelSpillFollowsItsPlacement() throws {
-        let geometry = OceanDriveGeometry(seed: 7)
+        let geometry = try OceanDriveGeometry(seed: 7)
         let original = try #require(geometry.facadeSpills[11])
         let repeated = try #require(geometry.facadeSpills[18])
         #expect(repeated.anchor - original.anchor == SIMD2<Float>(50, 0))
@@ -93,8 +94,8 @@ struct OceanDriveGeometryTests {
         #expect(lit.y > 0)
     }
 
-    @Test func skylineWindowsShareTheirPlacedTowerOwner() {
-        let mesh = OceanDriveGeometry(seed: 7).mesh
+    @Test func skylineWindowsShareTheirPlacedTowerOwner() throws {
+        let mesh = try OceanDriveGeometry(seed: 7).mesh
         let bodies = mesh.triangles.filter { $0.material.towerNumber != nil }
         let ownerGroups = Dictionary(grouping: bodies, by: \.owner)
         #expect(ownerGroups.count == 24)
@@ -135,9 +136,9 @@ struct OceanDriveGeometryTests {
     }
 
     @Test func seededStreetMeshIsStableAndWithinDepthRange() throws {
-        let scene = street()
-        let geometry = scene.geometry.mesh, repeatGeometry = OceanDriveGeometry(seed: 7).mesh,
-            variant = OceanDriveGeometry(seed: 8).mesh
+        let scene = try street()
+        let geometry = scene.geometry.mesh, repeatGeometry = try OceanDriveGeometry(seed: 7).mesh,
+            variant = try OceanDriveGeometry(seed: 8).mesh
         guard geometry.vertices == repeatGeometry.vertices, geometry.triangles == repeatGeometry.triangles,
             geometry.vertices != variant.vertices,
             geometry.triangles.map(\.owner) == variant.triangles.map(\.owner),
@@ -149,8 +150,8 @@ struct OceanDriveGeometryTests {
     }
 
     @Test func trafficEntersAndLeavesOutOfView() throws {
-        let standard = street()
-        let wide = OceanDriveScene(cols: 440, rows: 50, cellAspect: 2, seed: 7, clock: .fixed(0))
+        let standard = try street()
+        let wide = try OceanDriveScene(cols: 440, rows: 50, cellAspect: 2, seed: 7, clock: .fixed(0))
         for scene in [standard, wide] {
             let mesh = scene.geometry.mesh
             let pavement = mesh.triangles.filter { $0.material.finish == .paving }.map { triangle in
@@ -214,7 +215,7 @@ struct OceanDriveGeometryTests {
     }
 
     @Test func lampAnchorsFollowTheGradeInBothDirections() throws {
-        let scene = street()
+        let scene = try street()
         for x in [OceanDriveGeometry.crest - 8, OceanDriveGeometry.crest + 8] {
             for direction: Float in [-1, 1] {
                 let lane = TrafficLane(entry: x, exit: x + 15 * direction, lateral: 4)
@@ -261,7 +262,7 @@ extension OceanDriveGeometryTests {
     }
 
     @Test(arguments: [false, true]) func streetTrianglesHaveFiniteAttributesAndConsistentWinding(traffic: Bool) throws {
-        let mesh = OceanDriveGeometry(seed: 7, traffic: traffic)
+        let mesh = try OceanDriveGeometry(seed: 7, traffic: traffic)
         let moving = Set(mesh.verticesByPalmPart.flatMap { $0 })
         #expect(Set(mesh.mesh.vertices.indices.filter { mesh.mesh.vertices[$0].deformationPart != nil }) == moving)
         for (i, triangle) in mesh.mesh.triangles.enumerated() {

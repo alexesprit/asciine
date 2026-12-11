@@ -67,11 +67,12 @@ $(foreach scene,$(SHADER_SCENES),$(eval $(call scene_library,$(scene),-legacy,le
 $(SHADER_DIR)/PathTrace.metallib: $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air
 
 $(METAL_DIR)/PathTrace.air: $(GRID_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h $(GRID_DIR)/DisplayTransfer.h
+$(METAL_DIR)/TraceGrid.air: TRACE_GRID_FLAGS := -DASCIINE_TRACE_GRID
 $(METAL_DIR)/TraceGrid.air: $(GRID_DIR)/Grid.metal $(GRID_DIR)/Grid.h
 $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
-		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -fmetal-math-mode=safe \
+		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -fmetal-math-mode=safe $(TRACE_GRID_FLAGS) \
 		-MMD -MP -MF $@.d -c $(filter %.metal,$^) -o $@
 	$(call metal_build_receipt,metal)
 

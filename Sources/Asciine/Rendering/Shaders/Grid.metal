@@ -1,5 +1,6 @@
 #include "Grid.h"
 
+#ifndef ASCIINE_TRACE_GRID
 kernel void grid_hud(
     constant uint4 &layout [[buffer(0)]],
     const device uchar *text [[buffer(1)]],
@@ -23,6 +24,8 @@ kernel void grid_hud(
     }
     if (g != 255) writeGlyph({g, float3(0.50f, 0.55f, 0.63f)}, p + uint2(4, 2), cells, layout.z);
 }
+
+#endif
 
 kernel void grid_blur(
     constant int2 &step [[buffer(0)]],

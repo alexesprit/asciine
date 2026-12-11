@@ -18,7 +18,7 @@ struct FlyCameraTests {
     @Test(arguments: SceneChoice.allCases) func resetAndSceneReplacementKeepOwnership(choice: SceneChoice) throws {
         var diagnostics = DevelopmentSceneDiagnostics()
         diagnostics.selectCameraScene(choice)
-        let scene = choice.make(cols: 64, rows: 40, cellAspect: 2, seed: 7, options: SceneOptions())
+        let scene = try choice.make(cols: 64, rows: 40, cellAspect: 2, seed: 7, options: SceneOptions())
         let cameraScene = try #require(scene as? DevelopmentCameraScene)
         let authored = scene.cam
         diagnostics.updateCamera(["action": "start"], scene: scene)
@@ -31,7 +31,7 @@ struct FlyCameraTests {
         #expect(diagnostics.flyCamera.pose == pose)
         scene.advance(1)
         #expect(scene.cam.pos == pose.position)
-        let replacement = choice.make(cols: 100, rows: 50, cellAspect: 2, seed: 7, options: SceneOptions())
+        let replacement = try choice.make(cols: 100, rows: 50, cellAspect: 2, seed: 7, options: SceneOptions())
         let replacementLens = replacement.cam.focal
         diagnostics.advanceCamera(elapsed: 0, scene: replacement)
         #expect(replacement.cam.pos == pose.position && replacement.cam.focal == replacementLens)
@@ -43,8 +43,9 @@ struct FlyCameraTests {
         #expect(diagnostics.flyCamera.pose == nil && diagnostics.flyCamera.movement == .zero)
     }
 
-    @Test func oceanCPURefreshMatchesFreshAdapterAfterTurningAndReset() {
-        let scene = OceanDriveScene(cols: 64, rows: 40, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(0))
+    @Test func oceanCPURefreshMatchesFreshAdapterAfterTurningAndReset() throws {
+        let scene = try OceanDriveScene(
+            cols: 64, rows: 40, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(0))
         let cached = OceanDriveCPU(scene: scene)
         var pose = CameraPose(scene.cam)
         pose.position += V3(3, 0, -8)

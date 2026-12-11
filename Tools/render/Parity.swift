@@ -304,7 +304,7 @@ func compareSphereBackends(device: MTLDevice) throws {
         let target = device.makeTexture(descriptor: desc), let queue = device.makeCommandQueue()
     else { throw snapshotError("Sphere parity setup failed.") }
     renderer.layout(pixels: size, scale: 1)
-    let scene = SceneChoice.spheres.make(
+    let scene = try SceneChoice.spheres.make(
         cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect, seed: 7)
     var previousTick = 0
     var previousOwners: [UInt16] = []

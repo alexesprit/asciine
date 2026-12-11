@@ -30,9 +30,10 @@ struct PathTracingSettings: Equatable {
     var sampling = RaytraceSampling(samples: 4)
     var accumulate = false
     var diagnostics = false
-    var reflectionHistory = false
     var temporal: Temporal = .off
     var freshOnly = false
+
+    var effectiveFireflyFilter: Bool { denoise != .off && suppressIsolated }
 
     static let saverPreset = Self(temporal: .bounded)
     static let diagnosticSamples: [UInt32] = [1, 2, 4, 8, 16]

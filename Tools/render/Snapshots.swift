@@ -197,7 +197,8 @@ private func captureSnapshots(in directory: URL, revision: String, choice: Scene
             throw snapshotError(
                 "Fixture expected grid \(cols)x\(rows), got \(renderer.cols)x\(renderer.rows).")
         }
-        let scene = choice.make(cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
+        let scene = try choice.make(
+            cols: cols, rows: rows, cellAspect: renderer.cellAspect, seed: seed, options: options)
         if let libraryName = scene.gpuBackend?.program.libraryName { shaderNames.insert(libraryName) }
         renderer.hud.showStatus = false
         var previousTick = 0

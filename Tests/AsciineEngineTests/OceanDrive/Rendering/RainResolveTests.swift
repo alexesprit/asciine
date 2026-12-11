@@ -15,10 +15,10 @@ struct RainResolveTests {
             id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
             distance: 22, speed: 3)
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
-        func street() -> OceanDriveScene {
-            OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic, clock: .fixed(0))
+        func street() throws -> OceanDriveScene {
+            try OceanDriveScene(cols: cols, rows: rows, cellAspect: aspect, seed: 7, traffic: traffic, clock: .fixed(0))
         }
-        let scene = street(), replay = street()
+        let scene = try street(), replay = try street()
         func tailCenter() throws -> Float {
             let red = scene.lamps.project(scene).filter { $0.color.w == 1 }
             guard red.count == 2, red.allSatisfy({ $0.color.y < $0.color.x * 0.2 }) else {
@@ -28,7 +28,7 @@ struct RainResolveTests {
         }
         scene.rainMode = .dynamic
         replay.rainMode = .dynamic
-        let timeline = street()
+        let timeline = try street()
         timeline.rainMode = .dynamic
         timeline.advance(35)
         guard !timeline.weather.hasDrops, timeline.weather.wetness > 0 else {
@@ -97,7 +97,7 @@ struct RainResolveTests {
             id: 7, lane: 0, appearance: 0, length: settings.vehicleLengths[0], desiredSpeed: 3,
             distance: 15, speed: 3)
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
-        let scene = OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
+        let scene = try OceanDriveScene(cols: 192, rows: 60, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
         let cpu = scene.makeCPU()
         let buf = cpu.output.buf
         func splashes() -> [Int] {

@@ -196,8 +196,7 @@ enum RaytraceTrial {
                     "seed": settings.sampling.seed, "temporal": settings.temporal.rawValue,
                     "freshOnly": settings.freshOnly, "progressive": settings.accumulate,
                     "denoise": settings.denoise.rawValue, "areaSampling": settings.areaSampling.rawValue,
-                    "multipleImportance": settings.multipleImportance, "fireflyFilter": settings.suppressIsolated,
-                    "reflectionHistory": settings.reflectionHistory,
+                    "multipleImportance": settings.multipleImportance, "fireflyFilter": settings.effectiveFireflyFilter,
                     "outputTransform": options.outputTransform?.rawValue ?? "authored",
                 ] as [String: Any] : NSNull(),
         ]

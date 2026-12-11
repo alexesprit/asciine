@@ -326,6 +326,44 @@ struct OceanCaptureCLITests {
         #expect(unknown.status == 2 && unknown.stderr.contains("traffic configuration is unknown"))
     }
 
+    @Test func fullStreetRejectsMissingAndInvalidAssets() throws {
+        let binary = try #require(RenderCLIHelper.renderBinary)
+        let files = FileManager.default
+        let root = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: binary, create: true)
+        defer { try? files.removeItem(at: root) }
+        let staged = root.appendingPathComponent("asciine-render")
+        try files.copyItem(at: binary, to: staged)
+        let product = binary.deletingLastPathComponent()
+        for name in ["Shaders", "OceanDrive"] {
+            try files.copyItem(at: product.appendingPathComponent(name), to: root.appendingPathComponent(name))
+        }
+
+        let capture = ["--scene", "ocean-drive", "--size", "320x200", "--time-of-day", "00:00"]
+        let output = root.appendingPathComponent("capture.png")
+        let arguments = capture + ["--out", output.path]
+        let complete = try RenderCLIHelper.run(arguments, binary: staged)
+        try #require(complete.status == 0, "\(complete.stderr)")
+        let promenade = root.appendingPathComponent("OceanDrive/Street/Promenade.json")
+        let saved = root.appendingPathComponent("Promenade.json")
+        try files.moveItem(at: promenade, to: saved)
+        let missing = try RenderCLIHelper.run(arguments, binary: staged)
+        #expect(missing.status == 2)
+        #expect(missing.stderr.contains("Street/Promenade.json"))
+        #expect(missing.stderr.contains("Mesh file is missing"))
+        try files.moveItem(at: saved, to: promenade)
+
+        let palm = root.appendingPathComponent("OceanDrive/Vegetation/Palm.json")
+        try Data("{}".utf8).write(to: palm, options: .atomic)
+        var trace = ["raytrace", "--mode", "cpu", "--out", output.path] + capture
+        let invalid = try RenderCLIHelper.run(trace, binary: staged)
+        #expect(invalid.status == 2)
+        #expect(invalid.stderr.contains("Vegetation/Palm.json") && invalid.stderr.contains("invalid mesh JSON"))
+        trace.append("--require-assets")
+        let strict = try RenderCLIHelper.run(trace, binary: staged)
+        #expect(strict.status == invalid.status && strict.stderr == invalid.stderr)
+    }
+
     @Test func snapshotCaptureRecordsBuildReceiptsAndRejectsStaleReceipts() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-snapshot-provenance-\(UUID().uuidString)")
@@ -530,6 +568,27 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func reportsFireflyFilterRequestAndEffectiveState() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-firefly-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let common = [
+            "raytrace", "--scene", "spheres", "--mode", "path-tracing", "--size", "320x200", "--freeze",
+            "--out", root.appendingPathComponent("frame.png").path,
+        ]
+        for (denoise, requested, effective) in [("off", "on", "inactive(denoise-off)"), ("spatial", "on", "on")] {
+            let result = try RenderCLIHelper.run(common + ["--denoise", denoise, "--firefly-filter", requested])
+            try #require(result.status == 0, "\(result.stderr)")
+            #expect(result.stdout.contains("firefly_filter=true firefly_filter_effective=\(effective)"))
+        }
+        let retired = try RenderCLIHelper.run([
+            "raytrace", "--reflection-history", "--scene", "ocean-drive", "--mode", "path-tracing",
+            "--size", "320x200", "--time-of-day", "00:00", "--out", root.appendingPathComponent("retired.png").path,
+        ])
+        #expect(retired.status == 2 && retired.stderr.contains("Unknown ray tracing option --reflection-history"))
+    }
+
     @Test func offscreenTrialKeepsTheMeasurementStartFixed() throws {
         let arguments = [
             "raytrace", "--benchmark-trial", "--mode", "raster", "--scene", "spheres",

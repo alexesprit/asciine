@@ -7,7 +7,7 @@ struct OceanDriveIndexedRasterTests {
     private let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: 0.125)
 
     @Test(arguments: [false, true])
-    func sharedCornersSelectPrimitiveMaterialsAndInterpolateLighting(reordered: Bool) {
+    func sharedCornersSelectPrimitiveMaterialsAndInterpolateLighting(reordered: Bool) throws {
         let positions = [V3(-3, 3, -1), V3(-3, -3, -1), V3(3, 3, -1), V3(3, -3, -1)]
         let up = V3(0, 1, 0), down = -up
         let normals = [up, down, down, down]
@@ -23,7 +23,7 @@ struct OceanDriveIndexedRasterTests {
                     indices: SIMD3(indices[2], indices[1], indices[3]), material: .init(finish: .paint, pigment: .one),
                     owner: 5),
             ])
-        let scene = OceanDriveScene(
+        let scene = try OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, trafficEnabled: false,
             geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
         let raster = scene.makeCPU()
@@ -39,8 +39,9 @@ struct OceanDriveIndexedRasterTests {
         #expect(grid.oid[second] == 5 && grid.mat[second] == OceanDriveGeometry.Finish.paint.rawValue)
     }
 
-    @Test func cachedStreetRelightsAndReprojectsLikeAFreshAdapter() {
-        let scene = OceanDriveScene(cols: 96, rows: 54, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(0))
+    @Test func cachedStreetRelightsAndReprojectsLikeAFreshAdapter() throws {
+        let scene = try OceanDriveScene(
+            cols: 96, rows: 54, cellAspect: 2, seed: 7, trafficEnabled: false, clock: .fixed(0))
         let cached = scene.makeCPU()
         _ = cached.render(measure: false, profile: nil)
         let original = cached.output.buf.oid
@@ -68,10 +69,11 @@ struct OceanDriveIndexedRasterTests {
         #expect(cached.output.buf.oid == original)
     }
 
-    @Test func vehicleBeamsBrightenDryRoadCellsAtNight() {
+    @Test func vehicleBeamsBrightenDryRoadCellsAtNight() throws {
         let traffic = OceanDriveTraffic(
             seed: 7, settings: OceanDriveGeometry.trafficSettings, warmupTicks: 30 * OceanDriveTraffic.hz)
-        let scene = OceanDriveScene(cols: 256, rows: 112, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
+        let scene = try OceanDriveScene(
+            cols: 256, rows: 112, cellAspect: 2, seed: 7, traffic: traffic, clock: .fixed(0))
         scene.rainMode = .off
         scene.advance(11)
         let raster = scene.makeCPU()
@@ -103,7 +105,7 @@ struct OceanDriveIndexedRasterTests {
         let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
         let geometry = OceanDriveGeometry(
             mesh: mesh, carMeshes: [.init(vertices: 0..<3, triangles: 0..<1, radius: 2)])
-        let scene = OceanDriveScene(
+        let scene = try OceanDriveScene(
             cols: 8, rows: 8, cellAspect: 1, seed: 7, lens: lens, traffic: traffic, geometry: geometry, clock: .fixed(0)
         )
         let raster = scene.makeCPU()

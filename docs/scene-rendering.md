@@ -90,8 +90,7 @@ directly. HDR never forces a scene into linear-light composition. Half-float and
 8-bit storage have different quantization throughout packing, glow and composition.
 Zero gain preserves the SDR mapping but does not guarantee the release visual
 tolerance of one code step at every pixel, especially for linear-light tracing.
-Keep release tolerances unchanged and measure HDR comparisons separately. Headroom currently remains in presentation state and
-reserved uniform storage for diagnostics compatibility but does not alter output.
+Keep release tolerances unchanged and measure HDR comparisons separately. Display capability and headroom telemetry stay in the host.
 Ocean Drive's separate trace overlay still uses SDR packing. Float payloads do
 not create extra raster highlights where the scene supplies none.
 
@@ -320,7 +319,7 @@ The `raytrace` subcommand uses `--mode` to select a raster backend, a diagnostic
 | `mirror` | Diagnostic shadowing plus one ideal reflection on reflective surfaces. Use the reflection output to identify what the secondary ray hits. |
 | `path-tracing` | The full light-transport estimator, with configurable sampling, bounces, denoising, and accumulation. |
 
-Update older commands to use the descriptive mode names above. Capture manifests retain the exact invocation, so older captures and benchmark results can still be read. Temporal comparisons select each renderer's advertised path-tracing spelling, including the spelling required by an older baseline executable. See the [temporal provenance workflow](temporal-accumulation.md#capture-and-compare).
+The firefly filter runs within spatial denoising. With `--denoise off`, the CLI reports the requested filter and marks it inactive. Update older commands to use the descriptive mode names above. Capture manifests retain the exact invocation, so older captures and benchmark results can still be read. Temporal comparisons select each renderer's advertised path-tracing spelling, including the spelling required by an older baseline executable. See the [temporal provenance workflow](temporal-accumulation.md#capture-and-compare).
 
 ### Time of Day
 

@@ -100,7 +100,7 @@ final class OceanDriveScene: DevelopmentCameraScene, IndependentScene, MetalRast
         clock: SceneClock = .local, now: @escaping () -> Date = Date.init,
         weatherRates: WeatherRates = WeatherRates(), weatherOverride: WeatherOverride? = nil,
         celestial: OceanDriveCelestial? = nil
-    ) {
+    ) throws {
         self.lens = lens
         self.seed = seed
         self.weatherRates = weatherRates
@@ -122,7 +122,7 @@ final class OceanDriveScene: DevelopmentCameraScene, IndependentScene, MetalRast
         let enabled = traffic != nil || trafficEnabled
         self.trafficEnabled = enabled
         followsTrafficClock = traffic == nil
-        self.geometry = geometry ?? OceanDriveGeometry(seed: seed, traffic: enabled)
+        self.geometry = try geometry ?? OceanDriveGeometry(seed: seed, traffic: enabled)
         self.traffic =
             traffic
             ?? OceanDriveTraffic(

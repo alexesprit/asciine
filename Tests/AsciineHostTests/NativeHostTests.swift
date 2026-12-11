@@ -159,6 +159,20 @@ struct NativeHostTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
         #expect(world.tick == stopped)
     }
+    @Test func hdrDiagnosticsReportRequestedGainAndUnavailableDisplayCapability() throws {
+        try #require(AsciineView.configureHostLifecycle(.standalone))
+        let view = try #require(AsciineView(frame: NSRect(x: 0, y: 0, width: 480, height: 300), isPreview: false))
+        defer { view.stopAnimation() }
+        view.applyHDRDiagnostics(["enabled": true, "gain": 0.5])
+        let diagnostics = view.hdrDiagnostics()
+        #expect(diagnostics["enabled"] as? Bool == true)
+        #expect(diagnostics["effectiveEnabled"] as? Bool == false)
+        #expect(diagnostics["gain"] as? Float == 0.5)
+        #expect(diagnostics["headroom"] as? Float == 1)
+        #expect(diagnostics["currentHeadroom"] as? Float == 1)
+        #expect((diagnostics["summary"] as? String)?.contains("no headroom") == true)
+    }
+
     @Test func diagnosticSamplesReportResolutionAndRecreateOnlyTraceHistory() throws {
         let original = Settings.environment
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

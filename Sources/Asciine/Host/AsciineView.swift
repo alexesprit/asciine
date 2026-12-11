@@ -38,6 +38,7 @@ public final class AsciineView: ScreenSaverView {
     private var front = 0
     private(set) var renderer: SceneRenderer?
     private var scene: RenderScene?
+    private var sceneInitializationFailure: String?
     private(set) var session: LiveWorld?
     private var projectedLayout: DisplayLayout?
     private var projectedDisplay: DisplayRegion?
@@ -319,7 +320,7 @@ public final class AsciineView: ScreenSaverView {
     @objc var renderedBackend: String? { renderer?.backend.rawValue }
     @objc private(set) var renderedTechnique: String?
     @objc var renderFallbackReason: String? { renderer?.selection.fallbackReason?.rawValue }
-    @objc var renderSetupFailure: String? { renderer?.traceSetupFailure }
+    @objc var renderSetupFailure: String? { sceneInitializationFailure ?? renderer?.traceSetupFailure }
 
     // Views and render callbacks are confined to the AppKit main thread.
     private struct ProcessPerformance {
@@ -658,6 +659,7 @@ public final class AsciineView: ScreenSaverView {
         activeSettings = Settings.values
         let values = activeSettings
         stopped = false
+        sceneInitializationFailure = nil
         frameLimit = values.frameLimit
         animationTimeInterval = frameLimit.timerInterval
         lastFrame = 0
@@ -700,6 +702,7 @@ public final class AsciineView: ScreenSaverView {
     private func discardScene() {
         renderer?.discardScene()
         scene = nil
+        sceneInitializationFailure = nil
         session = nil
         projectedLayout = nil
         projectedDisplay = nil
@@ -995,6 +998,7 @@ public final class AsciineView: ScreenSaverView {
     }
 
     private func drawFrame(timing: inout FrameTiming?) -> Bool {
+        guard sceneInitializationFailure == nil else { return false }
         let measurePerformance = timing != nil
         let profileStages = showPerformance && !isThumbnail
         let cpuProfile = profileStages ? CPUFrameProfile() : nil
@@ -1013,7 +1017,7 @@ public final class AsciineView: ScreenSaverView {
         // request is honored only when the screen exposes EDR headroom.
         let screenInfo = requestedHDR ? EDRScreenInfo.query(window?.screen) : nil
         let requested = HDRPresentation(
-            enabled: screenInfo?.supportsEDR == true, gain: hdrGain, headroom: screenInfo?.potential ?? 1)
+            enabled: screenInfo?.supportsEDR == true, gain: hdrGain)
         renderer.selectHDRPresentation(requested)
         let hdrPresentation = renderer.presentationHDR
         let effectiveHDR = hdrPresentation.enabled
@@ -1067,10 +1071,26 @@ public final class AsciineView: ScreenSaverView {
                 #else
                 let seed = UInt64.random(in: 1...UInt64.max >> 1)
                 #endif
-                scene = sceneChoice.make(
-                    cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
-                    seed: seed, options: sceneDiagnostics.options(activeSettings.sceneOptions(), for: sceneChoice))
-                sceneDiagnostics.apply(to: scene, choice: sceneChoice)
+                do {
+                    scene = try sceneChoice.make(
+                        cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
+                        seed: seed, options: sceneDiagnostics.options(activeSettings.sceneOptions(), for: sceneChoice))
+                    sceneDiagnostics.apply(to: scene, choice: sceneChoice)
+                } catch {
+                    discardScene()
+                    // Subsequent callbacks stay idle until animation or scene selection restarts.
+                    let message = error.localizedDescription
+                    sceneInitializationFailure = message
+                    log.error(
+                        "Could not initialize \(self.sceneChoice.rawValue, privacy: .public): \(message, privacy: .public)"
+                    )
+                    hudOverlay.update(
+                        HUDLayout(
+                            fields: "Scene initialization failed",
+                            performance: [HUDOverlay.fittingLine(message, in: bounds)][...]),
+                        backingScale: backingScale, bounds: canvas.bounds)
+                    return false
+                }
             }
         }
         guard let scene = scene else { return false }
