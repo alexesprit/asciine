@@ -37,7 +37,7 @@ world space. For deformation, the transform maps prior mesh-local vertices
 into prior world space. The shader projects the reconstructed surface with
 the prior camera and selects a history sample in `nearestHistory`. See the
 [host motion and bindings](../Sources/Asciine/Rendering/PathTracing/PathTracer.swift)
-and [temporal kernel](../Sources/Asciine/Rendering/Shaders/PathTraceTemporal.h).
+and [temporal kernel](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceTemporal.h).
 
 For deformation, the scene adapter supplies the mesh pose and keeps topology
 and vertex indexing fixed for the life of the trace scene. The tracer
@@ -54,7 +54,7 @@ prior triangle projection to set the glyph hysteresis margin. Radiance can reuse
 a neighboring prior cell, while a glyph stays at its original cell and requires
 the same prior instance, face tag, material, and primitive there. Other scenes
 use the instance translation and camera to estimate glyph motion.
-See the [glyph resolve kernel](../Sources/Asciine/Rendering/Shaders/PathTraceResolve.h).
+See the [glyph resolve kernel](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceResolve.h).
 
 History memory scales with the viewport's cell count and instance capacity.
 Deformation adds per-cell correspondence data and a snapshot that scales

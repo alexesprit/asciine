@@ -152,6 +152,46 @@ extension MetalTests {
         #expect(lenses.map { $0.emission?.instanceGain } == [.primary, nil])
     }
 
+    @Test func rasterSpotlightReadsLastRecordAcrossInlineUploadBoundary() throws {
+        // Synthetic lamp groups bypass the shipped traffic's 64-record ceiling.
+        // They are degenerate geometry, so only their analytic road beams affect the cells.
+        func cells(count: Int, active: Bool) throws -> [UInt8] {
+            var settings = OceanDriveGeometry.trafficSettings
+            settings.lanes = [TrafficLane(entry: 0, exit: 38, lateral: 0, arrivalTicks: nil)]
+            let car = StreetCar(
+                id: 1, lane: 0, appearance: 0, length: 4, desiredSpeed: 3, distance: OceanDriveGeometry.nose, speed: 3)
+            let traffic = try OceanDriveTraffic(seed: 7, settings: settings, initial: [car])
+            var mesh = OceanDriveIndexedMesh()
+            mesh.appendQuad(
+                V3(-1, 0, 4), V3(12, 0, 4), V3(12, 0, -4), V3(-1, 0, -4),
+                material: .init(finish: .paving, pigment: V3(repeating: 0.5)), owner: 1)
+            let lensVertex = UInt32(mesh.vertices.count)
+            mesh.vertices.append(.init(position: V3(0, 1.4, 0), normal: V3(1, 0, 0)))
+            let triangles = mesh.triangles.count
+            for index in 0..<count {
+                mesh.triangles.append(
+                    .init(
+                        indices: SIMD3(repeating: lensVertex),
+                        material: .init(finish: .neon, pigment: active && index == count - 1 ? V3(0, 1, 0) : .zero),
+                        owner: UInt32(index + 1), lamp: .frontPositiveZ))
+            }
+            let carMesh = OceanDriveGeometry.CarMesh(
+                vertices: Int(lensVertex)..<mesh.vertices.count, triangles: triangles..<mesh.triangles.count, radius: 2)
+            let lens = OceanDriveLens(eye: V3(4, 4, 6), direction: V3(0, -0.55, -1), focalHeight: 0.7)
+            let scene = try OceanDriveScene(
+                cols: 40, rows: 28, cellAspect: 1, seed: 7, lens: lens, traffic: traffic,
+                geometry: OceanDriveGeometry(mesh: mesh, carMeshes: [carMesh]), clock: .fixed(0))
+            try #require(scene.vehicleSpotLights().lights.count == count)
+            return try streetLayers(scene, includeCells: true)[3]
+        }
+
+        let darkness = try cells(count: 85, active: false)
+        let inline = try cells(count: 85, active: true)
+        let buffered = try cells(count: 86, active: true)
+        #expect(inline != darkness)
+        #expect(buffered == inline)
+    }
+
     private func indexedStreet(_ mesh: OceanDriveIndexedMesh, focalHeight: Float) throws -> OceanDriveScene {
         let lens = OceanDriveLens(eye: .zero, direction: V3(0, 0, -1), focalHeight: focalHeight)
         return try OceanDriveScene(
@@ -159,7 +199,7 @@ extension MetalTests {
             geometry: OceanDriveGeometry(mesh: mesh), clock: .fixed(0))
     }
 
-    private func streetLayers(_ scene: OceanDriveScene) throws -> [[UInt8]] {
+    private func streetLayers(_ scene: OceanDriveScene, includeCells: Bool = false) throws -> [[UInt8]] {
         let library = try ShaderLibrary.load(scene.program.libraryName, device: device)
         let adapter = try scene.makeGPU(device: device, library: library)
         let grid = try MetalRasterizer(device: device, width: scene.cols, height: scene.rows, library: library)
@@ -174,6 +214,8 @@ extension MetalTests {
                 cpuProfile: nil))
         command.commit()
         try complete(command)
-        return try readOffscreen([grid.tags, grid.depth, grid.attributes], queue: queue)
+        var textures = [grid.tags, grid.depth, grid.attributes]
+        if includeCells { textures.append(grid.cells) }
+        return try readOffscreen(textures, queue: queue)
     }
 }

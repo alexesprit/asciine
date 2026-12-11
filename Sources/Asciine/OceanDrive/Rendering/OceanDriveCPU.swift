@@ -5,16 +5,12 @@ final class OceanDriveCPU: CPURasterAdapter {
     let output: CPUGrid
     private let scene: OceanDriveScene
     private var posed: [OceanDriveIndexedMesh.Vertex]
-    private var staticFaces: [(primitive: Int, polygons: [Projection])] = []
+    private var staticFaces: [(primitive: Int, polygons: [OceanDriveRasterInterpolation.Corner])] = []
     private var movingPalms: [Int] = []
     private var lighting: OceanDriveEnvironment
     private var windows: OceanDriveWindows.Frame
     private var staticCount = 0
     private var projectedCamera: Camera?
-
-    private struct Projection {
-        let position, sourceWeights: V3
-    }
 
     private struct Triangle {
         var a, b, c: Vtx
@@ -23,8 +19,6 @@ final class OceanDriveCPU: CPURasterAdapter {
     }
 
     private var triangles: [Triangle] = []
-    private static let ramp = Array(".:-=+*#%@".utf8)
-    private static let preweightedAttributes: UInt8 = 128
 
     init(scene: OceanDriveScene) {
         self.scene = scene
@@ -65,38 +59,16 @@ final class OceanDriveCPU: CPURasterAdapter {
         staticCount = triangles.count
     }
 
-    private func project(_ source: OceanDriveIndexedMesh.Triangle) -> [Projection] {
-        let camera = scene.cam
+    private func project(_ source: OceanDriveIndexedMesh.Triangle) -> [OceanDriveRasterInterpolation.Corner] {
         let i = source.indices
-        // Clip in view space and carry weights relative to the original triangle's vertices.
-        let points = [
-            Projection(position: camera.viewPosition(posed[Int(i.x)].position), sourceWeights: V3(1, 0, 0)),
-            Projection(position: camera.viewPosition(posed[Int(i.y)].position), sourceWeights: V3(0, 1, 0)),
-            Projection(position: camera.viewPosition(posed[Int(i.z)].position), sourceWeights: V3(0, 0, 1)),
-        ]
-        let near = OceanDriveScene.rasterRange.near
-        let polygon: [Projection]
-        if points.allSatisfy({ $0.position.z >= near }) {
-            polygon = points
-        } else {
-            polygon = RasterPlane(z: near).clip(points, depth: { $0.position.z }) { a, b, t in
-                var view = lerp(a.position, b.position, t)
-                view.z = near
-                return Projection(position: view, sourceWeights: lerp(a.sourceWeights, b.sourceWeights, t))
-            }
-        }
-        // From here, x/y are grid coordinates and z is negative reciprocal forward depth.
-        return polygon.map {
-            var screen = camera.projectView($0.position, near: near)
-            screen.z = RasterDepth.reciprocal.encode(screen.z)
-            return Projection(position: screen, sourceWeights: $0.sourceWeights)
-        }
+        return OceanDriveRasterInterpolation.project(
+            posed[Int(i.x)].position, posed[Int(i.y)].position, posed[Int(i.z)].position, camera: scene.cam)
     }
 
     private func shading(
         _ source: OceanDriveIndexedMesh.Triangle, car: StreetCar?, environment: OceanDriveEnvironment,
         useSurfaceNormal: Bool, paint: V3
-    ) -> (tag: UInt32, colorA: V3, colorB: V3, colorC: V3, light: V3) {
+    ) -> OceanDriveRasterInterpolation.FaceShading {
         let ids = source.indices
         let a = posed[Int(ids.x)], b = posed[Int(ids.y)], c = posed[Int(ids.z)]
         let surface = source.surface.map { scene.geometry.mesh.surfaces[$0] }
@@ -125,7 +97,7 @@ final class OceanDriveCPU: CPURasterAdapter {
     }
 
     private func submit(
-        _ source: OceanDriveIndexedMesh.Triangle, polygon: [Projection], car: StreetCar?,
+        _ source: OceanDriveIndexedMesh.Triangle, polygon: [OceanDriveRasterInterpolation.Corner], car: StreetCar?,
         environment: OceanDriveEnvironment, useSurfaceNormal: Bool, paint: V3 = .zero
     ) {
         guard polygon.count >= 3 else { return }
@@ -137,23 +109,16 @@ final class OceanDriveCPU: CPURasterAdapter {
         let smooth =
             shade.light.x != shade.light.y || shade.light.x != shade.light.z
             || shade.colorA != shade.colorB || shade.colorA != shade.colorC
-        func corner(_ point: Projection) -> Vtx {
-            if smooth {
-                // CellBuffer interpolates attribute/z and -1/z affinely across the grid.
-                let w = point.sourceWeights
-                let inverseForwardDepth = -point.position.z
-                let light = simd_dot(shade.light, w) * inverseForwardDepth
-                let color = (shade.colorA * w.x + shade.colorB * w.y + shade.colorC * w.z) * inverseForwardDepth
-                return Vtx(s: point.position, lum: light, p: color)
-            }
-            return Vtx(s: point.position, lum: shade.light.x, p: shade.colorA)
+        func corner(_ point: OceanDriveRasterInterpolation.Corner) -> Vtx {
+            point.rasterVertex(shade: shade, smooth: smooth)
         }
         let a = corner(polygon[0])
         for i in 2..<polygon.count {
             triangles.append(
                 Triangle(
                     a: a, b: corner(polygon[i - 1]), c: corner(polygon[i]),
-                    material: material | (smooth ? Self.preweightedAttributes : 0), owner: UInt16(shade.tag >> 8)))
+                    material: material | (smooth ? OceanDriveRasterInterpolation.preweightedAttributes : 0),
+                    owner: UInt16(shade.tag >> 8)))
         }
     }
 
@@ -221,80 +186,7 @@ final class OceanDriveCPU: CPURasterAdapter {
         }
         let resolve = measure ? CACurrentMediaTime() : 0
         let resolveCPU = profile != nil ? threadCPUTime() : 0
-        let (lamps, headlightCount) = scene.vehicleSpotLights()
-        let road = RasterRoadLighting(scene: scene, lightCount: lamps.count)
-        let env = scene.environment
-        let sky = env.skyField(cloudShadowStrength: env.cloudShadowStrength)
-        let atmo = OceanDriveRasterAtmosphere(env)
-        let applyCloudShadow = sky.cloudShadowStrength > 0.001
-        let sunDir = V3(atmo.sunDirAndWeight.x, atmo.sunDirAndWeight.y, atmo.sunDirAndWeight.z)
-        let moonDir = V3(atmo.moonDirAndWeight.x, atmo.moonDirAndWeight.y, atmo.moonDirAndWeight.z)
-        let sunWeight = atmo.sunDirAndWeight.w
-        let moonWeight = atmo.moonDirAndWeight.w
-        let skyOrigin = road.origin
-        for i in 0..<buf.count {
-            if buf.mat[i] == 0 {
-                let x = i % scene.cols, y = i / scene.cols
-                if let cell = ASCIISky.resolve(sky: sky, origin: skyOrigin, direction: road.rayDirection(x: x, y: y)) {
-                    buf.glyph[i] = cell.glyph
-                    buf.color[i] = cell.color
-                }
-                continue
-            }
-            if buf.mat[i] & Self.preweightedAttributes != 0 {
-                // Recover the perspective-correct attribute by dividing by interpolated 1/z.
-                // StreetVaryings in OceanDrive.metal performs this interpolation on Metal.
-                let inverseForwardDepth = -buf.depth[i]
-                buf.lum[i] /= inverseForwardDepth
-                buf.par[i] /= inverseForwardDepth
-                buf.mat[i] &= ~Self.preweightedAttributes
-            }
-            let depth = buf.linearDepth(at: i)
-            let finish = OceanDriveGeometry.Finish(rawValue: buf.mat[i])
-            let emissive = finish == .window || finish == .neon
-            var light = buf.lum[i]
-            if applyCloudShadow && !emissive {
-                let (point, _) = road.worldPointAndDistance(x: i % scene.cols, y: i / scene.cols, depth: depth)
-                let sunT = sunWeight > 0.001 ? sky.cloudTransmittance(point: point, lightDirection: sunDir) : 1
-                let moonT = moonWeight > 0.001 ? sky.cloudTransmittance(point: point, lightDirection: moonDir) : 1
-                let shadow = 1 - (1 - sunT) * sunWeight - (1 - moonT) * moonWeight
-                light *= shadow
-            }
-            buf.color[i] = buf.par[i] * light
-            switch finish {
-            case .paving:
-                buf.glyph[i] = ch(".")
-                if !lamps.isEmpty {
-                    let reflected = road.reflectedLight(
-                        x: i % scene.cols, y: i / scene.cols, depth: depth, albedo: buf.par[i], lamps: lamps[...]
-                    )
-                    buf.color[i] += reflected
-                    buf.glyph[i] = Self.ramp[Int(clamp01(reflected.max() / 0.85) * 7)]
-                }
-            case .paint: buf.glyph[i] = ch("=")
-            case .glass: buf.glyph[i] = ch(":")
-            case .window: buf.glyph[i] = ch("#")
-            case .neon: buf.glyph[i] = ch("@")
-            default: buf.glyph[i] = Self.ramp[Int(clamp01(light) * 8)]
-            }
-        }
-        scene.shadeRoadSurface(buf, headlights: lamps.prefix(headlightCount))
-        let hazeDensity = atmo.hazeColorAndDensity.w
-        let hazeMax = atmo.hazeMaxAndEmissionKeep.x
-        if hazeDensity > 0 && hazeMax > 0 {
-            let hazeColor = V3(atmo.hazeColorAndDensity.x, atmo.hazeColorAndDensity.y, atmo.hazeColorAndDensity.z)
-            let emissionKeep = atmo.hazeMaxAndEmissionKeep.y
-            for i in 0..<buf.count where buf.mat[i] != 0 {
-                let (_, dist) = road.worldPointAndDistance(
-                    x: i % scene.cols, y: i / scene.cols, depth: buf.linearDepth(at: i))
-                let haze = hazeMax * (1 - exp(-hazeDensity * dist))
-                let finish = OceanDriveGeometry.Finish(rawValue: buf.mat[i])
-                let emissive = finish == .window || finish == .neon
-                let transmit = lerp(1 - haze, 1, emissive ? emissionKeep : 0)
-                buf.color[i] = buf.color[i] * transmit + hazeColor * haze
-            }
-        }
-        scene.drawRainDrops(buf)
+        resolveOceanDriveCPU(scene: scene, buffer: buf)
         if let profile {
             profile.softwareRaster += resolveCPU - cpuStart
             profile.resolve += threadCPUTime() - resolveCPU

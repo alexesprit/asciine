@@ -23,13 +23,6 @@ struct TemporalHistory {
 };
 static_assert(sizeof(TemporalHistory) == 80, "Match the host temporal history stride");
 
-/// Reconstructs the world hit at a cell center from forward depth along the camera axis.
-static float3 surfacePoint(uint2 p, float depth, constant CameraRay &camera) {
-    float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
-    return camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz
-        + displacement * (camera.firstCell.w != 0.0f ? 1.0f : depth);
-}
-
 /// Picks the nearest compatible history texel among the four around the reprojected
 /// center. Depth, normal and identity gates keep samples on the corresponding surface.
 static uint nearestHistory(const device TemporalHistory *history, float4 clip, float3 normal,
@@ -113,6 +106,8 @@ static float glyphMarginFromClip(uint2 p, uint2 size, float4 clip, float nearDis
     return 0.18f * (1.0f - saturate((movement - 0.25f) / 0.75f));
 }
 
+// PathTracer.encode binds TemporalMotion, previous/next history and optional deformation guides.
+// This stage consumes TemporalFrame from path_trace_v3 and writes unexposed resolve inputs.
 kernel void path_temporal_v2(
     const device TemporalFrame *frames [[buffer(0)]],
     const device TemporalHistory *previous [[buffer(1)]],
@@ -185,7 +180,7 @@ kernel void path_temporal_v2(
                 }
             } else reason = normalChanged;
         } else {
-            float3 point = surfacePoint(p, frame.surface.w, camera);
+            float3 point = cameraWorldPointAtForwardDepth(p, frame.surface.w, camera);
             float4 clip = priorView * (transform.priorPoint * float4(point, 1.0f));
             reason = nearestHistory(previous, clip, transform.priorNormal * frame.surface.xyz,
                                     identity, primitive, size, camera, prior);

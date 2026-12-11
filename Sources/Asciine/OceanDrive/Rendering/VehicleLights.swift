@@ -11,9 +11,9 @@ extension StreetCar.HeadlightTint {
 }
 
 extension OceanDriveScene {
-    func vehicleSpotLights() -> (lights: [TraceSpotLight], headlightCount: Int) {
-        var headlights: [TraceSpotLight] = []
-        var tailLights: [TraceSpotLight] = []
+    func vehicleSpotLights() -> (lights: [SpotLight], headlightCount: Int) {
+        var headlights: [SpotLight] = []
+        var tailLights: [SpotLight] = []
         let spotGain = environment.vehicleSpotGain
         for car in traffic.cars {
             let pose = car.pose(in: traffic.settings.lanes[car.lane])
@@ -25,7 +25,7 @@ extension OceanDriveScene {
                 let origin = pose.position(lamp.center + V3(0.12 * forward, 0, 0))
                 let pigment = rear ? lamp.pigment : car.headlightTint?.pigment ?? lamp.pigment
                 let intensity = pigment * (rear ? 10 * car.tailIntensity : 85 * car.lampGain) * spotGain
-                let light = TraceSpotLight(
+                let light = SpotLight(
                     positionAndRange: SIMD4(origin, rear ? 4 : 16),
                     directionAndOuterCos: SIMD4(direction, rear ? 0.65 : 0.95),
                     intensityAndInnerCos: SIMD4(intensity, rear ? 0.9 : 0.98))

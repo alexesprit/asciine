@@ -82,6 +82,38 @@ static float glossWeight(Hit hit, ray r, float3 toward) {
     return cosOut / max(0.000001f, max(cosIn, cosOut));
 }
 
+struct OpaqueBSDFSample {
+    float3 direction;
+    float3 weight;
+    bool specular;
+    bool valid;
+};
+
+// Shares the lobe probabilities and directional distributions evaluated by bsdfPDF.
+// An ideal mirror is a delta event. Thin diffuse transmission can pick either side.
+// Geometric-normal rejection terminates the path without resampling or renormalizing
+// the proposal PDFs. A valid sample returns a multiplier for path throughput.
+static OpaqueBSDFSample sampleOpaqueBSDF(Material material, Hit hit, ray r, constant Lighting &lighting,
+                                        thread uint &state) {
+    bool specular = random(state) < reflectionProbability(material, hit, r, lighting);
+    if (specular) {
+        float3 direction = mirrorDirection(hit, r.direction);
+        if (material.variableGloss) {
+            direction = glossyDirection(direction, glossExponent(lighting), state);
+            // A cosine-power BRDF divided by max(cosIn, cosOut) stays reciprocal
+            // and keeps the sampled geometric weight at most one.
+            if (dot(direction, hit.geometricNormal) <= 0.0f) return {};
+            return {direction, float3(glossWeight(hit, r, direction)), true, true};
+        }
+        return {direction, float3(1.0f), true, true};
+    }
+    float transmission = thinTransmission(material);
+    float side = transmission > 0.0f && random(state) < transmission ? -1.0f : 1.0f;
+    float3 direction = cosineDirection(side * hit.normal, state);
+    if (side * dot(direction, hit.geometricNormal) <= 0.0f) return {};
+    return {direction, diffusePigment(material, lighting), false, true};
+}
+
 static float dielectricReflectance(float from, float to, float cosine, float cosineT) {
     float s = (from * cosine - to * cosineT) / (from * cosine + to * cosineT);
     float p = (to * cosine - from * cosineT) / (to * cosine + from * cosineT);

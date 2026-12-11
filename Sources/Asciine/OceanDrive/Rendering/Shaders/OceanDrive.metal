@@ -35,7 +35,7 @@ struct VehiclePose { float3 origin; float3x3 rotation; };
 struct CarDraw { VehiclePose pose; uint owner; float tailIntensity, lampGain; float3 paint; float4 headlightColor; };
 struct StreetVaryings {
     float4 position [[position]];
-    // OceanDriveCPU pairs affine attribute/z interpolation with reciprocal-depth correction.
+    // OceanDriveRasterInterpolation.swift pairs affine attribute/z interpolation with reciprocal-depth correction.
     float4 attributes [[center_perspective]];
     uint tag [[flat]];
 };
@@ -111,6 +111,8 @@ struct OceanDriveRasterAtmosphere {
 };
 static_assert(sizeof(OceanDriveRasterAtmosphere) == 64, "Match the Swift raster atmosphere layout");
 
+// OceanDriveGPU.bindResolve binds the scene inputs. MetalRasterizer binds the grid
+// attachments. OceanDriveCPUResolve.swift follows the corresponding CPU resolve.
 kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0)]],
                              texture2d<float, access::write> glow [[texture(1)]],
                              texture2d<float, access::read> attrs [[texture(2)]],
@@ -118,7 +120,7 @@ kernel void oceanDrive_resolve(texture2d<float, access::write> cells [[texture(0
                              constant uint4 &weather [[buffer(0)]], constant WetFootprint *lights [[buffer(1)]],
                              constant float &wetness [[buffer(2)]], constant uint &count [[buffer(3)]],
                              constant float4 *births [[buffer(4)]], constant RasterRoadLighting &road [[buffer(5)]],
-                             const device RoadSpot *spots [[buffer(6)]],
+                             const device SpotLight *spots [[buffer(6)]],
                              constant uint &atlasFlag [[buffer(GRID_EXPLICIT_GLYPH_BUFFER)]],
                              constant uint2 &splash [[buffer(8)]],
                              constant SkyField &sky [[buffer(9)]],

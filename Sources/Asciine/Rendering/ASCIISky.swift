@@ -4,7 +4,8 @@ import simd
 /// Translates physical `SkyField` samples into per-cell ASCII glyphs and colors,
 /// leaving clear sky and flat overcast median cells empty for the backdrop gradient.
 enum ASCIISky {
-    // Never include '/', '\\', '|', or '\'' (reserved for rain/splash recognition).
+    // Ocean Drive supplies the production sky. Its rain and splash glyphs reserve
+    // slash, backslash, vertical bar and apostrophe.
     private static let celestialRamp = Array(".:-=+*#@".utf8)
     private static let cloudRamp = Array(".,-~:=+*".utf8)
 

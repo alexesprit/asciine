@@ -52,7 +52,8 @@ static inline Cell resolveSkyCell(float3 origin, float3 dir, constant SkyField &
     float diskBody = useSun ? sunBody : moonBody;
     float3 diskCol = useSun ? solar.color : lunar.color;
 
-    // Never include '/', '\\', '|', or '\'' (reserved for rain/splash recognition).
+    // Ocean Drive supplies the production sky. Its rain and splash glyphs reserve
+    // slash, backslash, vertical bar and apostrophe.
     constexpr char celestialRamp[] = ".:-=+*#@";
     constexpr char cloudRamp[] = ".,-~:=+*";
 

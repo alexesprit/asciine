@@ -29,7 +29,7 @@ Scene adapters resolve geometry, material appearance and glyphs. Shared grid
 packing (`Rendering/CPUGrid.swift`, `Rendering/Shaders/Grid.h`) owns storage
 representation, while `Rendering/Renderer.swift` coordinates backend resources
 and the ordering of resolve, glow and composition. Path-trace output mapping and
-glyph selection stay together in `Rendering/Shaders/PathTraceResolve.h`, after
+glyph selection stay together in `Rendering/PathTracing/Shaders/PathTraceResolve.h`, after
 transport and temporal filtering; they are not scene lighting calculations.
 
 `ASCII/ASCIIPresenter.swift` and `ASCII/ASCII.metal` own atlas coverage and final
@@ -50,7 +50,7 @@ Register a Blender asset scene in [scenes.py](../Tools/blender/scenes.py) with i
 
 Place scene raster shaders directly in `Rendering/Shaders/`. Register the scene directory name in `SHADER_SCENES` in `Tools/make/shaders.mk` and use the same name in its Swift `GridProgram(libraryName:)` singleton. Include `Grid.h` for shared cell writers and raster varyings. Keep scene-specific declarations in local headers. Reef's scene library also exports its trace deformation and backdrop kernels. Ocean Drive compiles its trace palm and overlay kernels separately from `Rendering/TraceShaders/`. See the [library rules](../Tools/make/shaders.mk).
 
-The shared `PathTrace.metal` translation unit contains the primary trace kernel and path continuation. Its private headers group BSDF evaluation and sampling, area lights and MIS, and homogeneous-medium transport. It includes `PathTraceTemporal.h` before `PathTraceResolve.h`, which uses the temporal stage's reprojection helpers. See the [trace shader](../Sources/Asciine/Rendering/Shaders/PathTrace.metal) and [trace data flow](scene-rendering.md#trace-data-flow).
+The private trace shaders live in `Rendering/PathTracing/Shaders/` beside the Swift tracer. The single `PathTrace.metal` translation unit contains the primary kernel and path continuation. Its private headers group BSDF evaluation and sampling, area lights and MIS, medium transport, and surface-wave focusing. Temporal precedes resolve because deforming glyph stabilization consumes the temporal motion margin. Shared camera, grid, sky and transfer declarations remain in `Rendering/Shaders/`. See the [trace shader](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTrace.metal) and [trace data flow](scene-rendering.md#trace-data-flow).
 
 Keep the Swift buffer stride, offset and numeric constant checks when editing a shader interface. `Camera.swift` groups projection and the cell-center ray basis, mirrored by `Camera.h` in Metal. The headless shader constant suite imports `CameraConstants.h` and the Ocean Drive constants header to compare numeric values directly with Swift. See the [Swift camera](../Sources/Asciine/Rendering/Camera.swift), [Metal camera](../Sources/Asciine/Rendering/Shaders/Camera.h), and [constant checks](../Tests/AsciineEngineTests/Rendering/ShaderConstantTests.swift).
 

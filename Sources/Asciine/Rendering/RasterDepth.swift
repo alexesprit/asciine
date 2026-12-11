@@ -29,6 +29,7 @@ struct RasterPlane {
     let z: Float
     var isNear = true
 
+    // Keep the far boundary while constructing clipped edges. RasterRange governs submission.
     @inline(__always) func contains(_ depth: Float) -> Bool { isNear ? depth >= z : depth <= z }
 
     @inline(__always) func fraction(from a: Float, to b: Float) -> Float { (z - a) / (b - a) }

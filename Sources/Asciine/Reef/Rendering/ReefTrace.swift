@@ -158,7 +158,7 @@ extension ReefScene: PathTracingScene {
                     skyLow: light.low, skyHigh: light.high, directional: light.key,
                     spotLights: [
                         // A low fill keeps the underside of the open shell legible.
-                        TraceSpotLight(
+                        SpotLight(
                             positionAndRange: SIMD4(shellFill, 4),
                             directionAndOuterCos: SIMD4(norm(V3(0.12, -0.04, -1)), 0.80),
                             intensityAndInnerCos: SIMD4(

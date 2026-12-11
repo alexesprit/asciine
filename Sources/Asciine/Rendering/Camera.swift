@@ -37,6 +37,12 @@ struct Camera: Equatable {
         return screen
     }
 
+    /// World-space increments per grid column and row on the unit-depth camera plane.
+    /// Consumers combine them with their own first cell-center and forward terms.
+    var cellRaySteps: (x: V3, y: V3) {
+        (right / (focal * aspect), -up / focal)
+    }
+
     /// Inverts `projectView` using the same near plane and the original, unclamped z.
     @inline(__always) func viewFromProjected(_ screen: V3, near: Float) -> V3 {
         let w = orthographic ? 1 : max(screen.z, near)
@@ -74,8 +80,7 @@ struct CameraRay: Equatable {
 
     init(_ camera: Camera) {
         let delta = SIMD2(0.5 - camera.cx, 0.5 - camera.cy)
-        let right = camera.right / (camera.focal * camera.aspect)
-        let down = -camera.up / camera.focal
+        let (right, down) = camera.cellRaySteps
         positionAndNear = SIMD4(camera.pos, Camera.nearDistance)
         forwardAndFar = SIMD4(camera.fwd, 64)
         firstCell = SIMD4(right * delta.x + down * delta.y, camera.orthographic ? 1 : 0)

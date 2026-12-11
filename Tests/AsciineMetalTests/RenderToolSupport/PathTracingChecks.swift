@@ -563,7 +563,7 @@ private func checkAtmosphereAndCloudShadows(device: MTLDevice) throws {
         secondaryDirection: V3(0, 1, 0), secondaryDirectional: V3(0, 0, 1),
         emissionScale: SIMD4(2, 0, 0, 0),
         spotLights: [
-            TraceSpotLight(
+            SpotLight(
                 positionAndRange: SIMD4(0, 1.5, 0, 8),
                 directionAndOuterCos: SIMD4(0, -1, 0, 0.9),
                 intensityAndInnerCos: SIMD4(0, 1, 0, 0.98))
@@ -724,7 +724,7 @@ private func checkWaterAbsorption(device: MTLDevice) throws {
 
     var spot = dark
     spot.spotLights = [
-        TraceSpotLight(
+        SpotLight(
             positionAndRange: SIMD4(0, 1, 0, 4), directionAndOuterCos: SIMD4(0, -1, 0, 0.5),
             intensityAndInnerCos: SIMD4(1, 1, 1, 0.9))
     ]
@@ -929,7 +929,7 @@ private func checkThinTransmission(device: MTLDevice) throws {
 
     var spot = dark
     spot.spotLights = [
-        TraceSpotLight(
+        SpotLight(
             positionAndRange: SIMD4(0, -1, 0, 4), directionAndOuterCos: SIMD4(0, 1, 0, 0.5),
             intensityAndInnerCos: SIMD4(1, 1, 1, 0.9))
     ]
@@ -1939,18 +1939,23 @@ private func checkAreaLight(device: MTLDevice) throws {
         throw offscreenFailure("Missing spotlight irradiance fixture resources.")
     }
     func centerUnderSpot(
-        height: Float, exportedCount: Int = 1, using activeTracer: PathTracer = tracer
+        height: Float, exportedCount: Int = 1, padding: Int = 0, using activeTracer: PathTracer = tracer
     ) throws -> (radiance: V3, irradiance: V3, event: UInt32?) {
         light.spotLights = [
-            TraceSpotLight(
+            SpotLight(
                 positionAndRange: SIMD4(-0.1, height, -0.1, 8),
                 directionAndOuterCos: SIMD4(0, -1, 0, 0.95),
                 intensityAndInnerCos: SIMD4(1, 0, 0, 0.98)),
-            TraceSpotLight(
+            SpotLight(
                 positionAndRange: SIMD4(-0.1, 1.5, -0.1, 8),
                 directionAndOuterCos: SIMD4(0, -1, 0, 0.95),
                 intensityAndInnerCos: SIMD4(0, 0, 1, 0.98)),
         ]
+        if padding > 0 {
+            // Leave the exported red headlight first and move the blue light past the inline boundary.
+            let inert = SpotLight(positionAndRange: .zero, directionAndOuterCos: .zero, intensityAndInnerCos: .zero)
+            light.spotLights.insert(contentsOf: Array(repeating: inert, count: padding), at: 1)
+        }
         light.exportedSpotlightCount = exportedCount
         try draw(activeTracer)
         let layers = try readTraceDiagnostics(activeTracer, device: device)
@@ -1980,6 +1985,12 @@ private func checkAreaLight(device: MTLDevice) throws {
             && clearAgain.irradiance == clear.irradiance && noExport.irradiance == .zero
             && noExport.radiance == clearAgain.radiance,
         "The primary irradiance export shares shadow visibility and only includes the selected spotlights")
+    let inline = try centerUnderSpot(height: 1.5, padding: 83)
+    let buffered = try centerUnderSpot(height: 1.5, padding: 84)
+    try traceCheck(
+        inline.radiance == clear.radiance && buffered.radiance == clear.radiance
+            && inline.irradiance == clear.irradiance && buffered.irradiance == clear.irradiance,
+        "Spotlight records preserve both the exported prefix and last light across the 4 KiB upload boundary")
     _ = try centerUnderSpot(height: 1.5, using: temporal)
     let temporalShadow = try centerUnderSpot(height: 3, using: temporal)
     try traceCheck(

@@ -5,6 +5,8 @@ METAL_XCRUN ?= xcrun
 METAL_DIR := $(SAVER_DIR)/metal
 SHADER_DIR := $(SAVER_DIR)/Shaders
 GRID_DIR := $(ASCIINE_SRC)/Rendering/Shaders
+TRACE_SHADER_DIR := $(ASCIINE_SRC)/Rendering/PathTracing/Shaders
+TRACE_OBJECT := $(METAL_DIR)/Rendering/PathTracing/Shaders/PathTrace.air
 SHADER_SCENES := Reef Spheres OceanDrive
 SCENE_LIBS := $(addprefix $(SHADER_DIR)/,$(addsuffix .metallib,$(SHADER_SCENES)))
 SHADER_LIBS := \
@@ -64,12 +66,12 @@ endef
 $(foreach scene,$(SHADER_SCENES),$(eval $(call scene_library,$(scene))))
 $(foreach scene,$(SHADER_SCENES),$(eval $(call scene_library,$(scene),-legacy,legacy/)))
 
-$(SHADER_DIR)/PathTrace.metallib: $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air
+$(SHADER_DIR)/PathTrace.metallib: $(TRACE_OBJECT) $(METAL_DIR)/TraceGrid.air
 
-$(METAL_DIR)/PathTrace.air: $(GRID_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h $(GRID_DIR)/DisplayTransfer.h
+$(TRACE_OBJECT): $(TRACE_SHADER_DIR)/PathTrace.metal $(GRID_DIR)/Grid.h $(GRID_DIR)/DisplayTransfer.h
 $(METAL_DIR)/TraceGrid.air: TRACE_GRID_FLAGS := -DASCIINE_TRACE_GRID
 $(METAL_DIR)/TraceGrid.air: $(GRID_DIR)/Grid.metal $(GRID_DIR)/Grid.h
-$(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
+$(TRACE_OBJECT) $(METAL_DIR)/TraceGrid.air: $(SHADER_MAKEFILES)
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
 		-fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(GRID_DIR) -fmetal-math-mode=safe $(TRACE_GRID_FLAGS) \
@@ -90,7 +92,7 @@ $(SHADER_LIBS):
 	$(METAL_XCRUN) -sdk macosx metallib $(filter %.air,$^) -o $@
 	$(call metal_build_receipt,metallib)
 
--include $(addsuffix .d,$(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT) $(METAL_DIR)/PathTrace.air $(METAL_DIR)/TraceGrid.air $(METAL_DIR)/OceanDriveTrace.air)
+-include $(addsuffix .d,$(GRID_OBJECTS) $(LEGACY_OBJECTS) $(ASCII_OBJECT) $(TRACE_OBJECT) $(METAL_DIR)/TraceGrid.air $(METAL_DIR)/OceanDriveTrace.air)
 
 # Standalone developer tools expect Shaders/ beside their binaries in $(TOOLS_DIR).
 ifeq ($(SAVER_DIR),$(TOOLS_DIR))

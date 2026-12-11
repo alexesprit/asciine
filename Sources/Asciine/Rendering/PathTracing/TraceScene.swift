@@ -74,13 +74,6 @@ struct TraceGloss: Equatable {
     var darkening: Float = 0
 }
 
-/// World-space spotlight. Cone angles are stored as cosines for the Metal shader.
-struct TraceSpotLight: Equatable {
-    let positionAndRange: SIMD4<Float>
-    let directionAndOuterCos: SIMD4<Float>
-    let intensityAndInnerCos: SIMD4<Float>
-}
-
 /// Analytical distance-dependent atmospheric attenuation and in-scattering for path tracing.
 struct TraceAtmosphere: Equatable {
     static let none = Self()
@@ -101,7 +94,7 @@ struct TraceLighting: Equatable {
     var diagnosticAmbient: Float = 0.18
     var emissionTransport = false
     var gloss = TraceGloss()
-    var spotLights: [TraceSpotLight] = []
+    var spotLights: [SpotLight] = []
     var toneCompression: Float = 0
     // Export shadow-tested irradiance from this prefix of spotLights at the primary hit.
     var exportedSpotlightCount: Int = 0

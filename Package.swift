@@ -13,7 +13,7 @@ let engineTarget: Target = .target(
     name: "AsciineEngine",
     path: "Sources/Asciine",
     exclude: [
-        "ASCII/ASCII.metal", "Rendering/Shaders",
+        "ASCII/ASCII.metal", "Rendering/Shaders", "Rendering/PathTracing/Shaders",
         "Reef/Rendering/Shaders/Reef.h", "Reef/Rendering/Shaders/ReefGeometry.metal",
         "Reef/Rendering/Shaders/ReefRaster.metal", "Reef/Rendering/Shaders/ReefResolve.metal",
         "Spheres/Rendering/Shaders/Spheres.metal",

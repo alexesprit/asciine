@@ -20,7 +20,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
     private var cars: [(Range<Int>, CarDraw)] = []
     private var wind = SIMD4<Float>.zero
     private var footprints: [WetFootprint] = []
-    private var spots: [TraceSpotLight] = []
+    private var spots: [SpotLight] = []
     private var headlightCount = 0
     private var spotBuffer: MTLBuffer?
     private var windowBuffer: MTLBuffer?
@@ -95,7 +95,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             MemoryLayout<CarDraw>.stride == 112, MemoryLayout<CarDraw>.offset(of: \.owner) == 64,
             MemoryLayout<CarDraw>.offset(of: \.tailIntensity) == 68, MemoryLayout<CarDraw>.offset(of: \.lampGain) == 72,
             MemoryLayout<CarDraw>.offset(of: \.paint) == 80, MemoryLayout<CarDraw>.offset(of: \.headlightColor) == 96,
-            MemoryLayout<WetFootprint>.stride == 32, MemoryLayout<TraceSpotLight>.stride == 48,
+            MemoryLayout<WetFootprint>.stride == 32, MemoryLayout<SpotLight>.stride == 48,
             MemoryLayout<RasterRoadLighting>.stride == 80,
             MemoryLayout<RasterRoadLighting>.offset(of: \.lightCount) == 64,
             MemoryLayout<RasterRoadLighting>.offset(of: \.headlightCount) == 76,
@@ -136,7 +136,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
         if scene.weather.wetness > 0 { footprints = scene.lamps.project(scene) }
         (spots, headlightCount) = scene.vehicleSpotLights()
         spotBuffer = nil
-        if spots.count * MemoryLayout<TraceSpotLight>.stride > 4096 {
+        if spots.count * MemoryLayout<SpotLight>.stride > 4096 {
             spotBuffer = spots.withUnsafeBytes { command.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
             guard spotBuffer != nil else { return nil }
         }
@@ -192,7 +192,7 @@ final class OceanDriveGPU: MetalRasterAdapter, RasterGridFrame {
             // Metal needs a binding even when the light loop is empty.
             encoder.setBytes(&road, length: MemoryLayout<RasterRoadLighting>.stride, index: 6)
         } else {
-            encoder.setBytes(spots, length: spots.count * MemoryLayout<TraceSpotLight>.stride, index: 6)
+            encoder.setBytes(spots, length: spots.count * MemoryLayout<SpotLight>.stride, index: 6)
         }
         var rain = OceanDriveMetalRain(scene)
         var weather = SIMD4(

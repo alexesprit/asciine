@@ -3,7 +3,8 @@ import simd
 /// CPU raster road lighting and the uniforms mirrored in OceanDriveRoadLighting.h.
 struct RasterRoadLighting {
     let eyeAndExposure: SIMD4<Float>
-    // Rays remain unnormalized so multiplying by forward depth reconstructs a world point.
+    // Perspective only. The first ray already includes unit forward, unlike CameraRay's
+    // plane offset. Multiply this forward-scaled vector by decoded forward depth.
     let firstRay, stepX, stepY: V3
     let lightCount: UInt32
     let crest: Float = OceanDriveGeometry.crest
@@ -12,8 +13,9 @@ struct RasterRoadLighting {
 
     init(scene: OceanDriveScene, lightCount: Int, headlightCount: Int = 0) {
         let camera = scene.cam
-        stepX = camera.right / (camera.focal * camera.aspect)
-        stepY = -camera.up / camera.focal
+        let steps = camera.cellRaySteps
+        stepX = steps.x
+        stepY = steps.y
         firstRay = camera.fwd + (0.5 - camera.cx) * stepX + (0.5 - camera.cy) * stepY
         eyeAndExposure = SIMD4(camera.pos, scene.environment.roadLightExposure)
         self.lightCount = UInt32(lightCount)
@@ -26,12 +28,13 @@ struct RasterRoadLighting {
         simd_normalize(firstRay + Float(x) * stepX + Float(y) * stepY)
     }
 
+    /// Depth is the decoded raster z in scene units. Distance is along the eye-to-point ray.
     func worldPointAndDistance(x: Int, y: Int, depth: Float) -> (point: V3, distance: Float) {
         let ray = firstRay + Float(x) * stepX + Float(y) * stepY
         return (origin + ray * depth, depth * simd_length(ray))
     }
 
-    func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: ArraySlice<TraceSpotLight>) -> V3 {
+    func reflectedLight(x: Int, y: Int, depth: Float, albedo: V3, lamps: ArraySlice<SpotLight>) -> V3 {
         let ray = firstRay + Float(x) * stepX + Float(y) * stepY
         let point = V3(eyeAndExposure.x, eyeAndExposure.y, eyeAndExposure.z) + ray * depth
         let normal = point.x > crest ? norm(V3(grade, 1, 0)) : V3(0, 1, 0)

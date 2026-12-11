@@ -3,7 +3,7 @@ import simd
 // CPU resolve counterparts to the rain and wet-road branches in oceanDrive_resolve.
 // The trace overlay uses the same rain inputs and shadow-tested headlight irradiance.
 extension OceanDriveScene {
-    func shadeRoadSurface(_ buf: CellBuffer, headlights: ArraySlice<TraceSpotLight>) {
+    func shadeRoadSurface(_ buf: CellBuffer, headlights: ArraySlice<SpotLight>) {
         let splashes = weather.intensity > 0 && !headlights.isEmpty
         if weather.wetness > 0 || splashes { shadeRoad(buf, headlights: splashes ? headlights : []) }
     }
@@ -18,7 +18,7 @@ extension OceanDriveScene {
         }
     }
 
-    private func shadeRoad(_ buf: CellBuffer, headlights: ArraySlice<TraceSpotLight>) {
+    private func shadeRoad(_ buf: CellBuffer, headlights: ArraySlice<SpotLight>) {
         let lights = weather.wetness > 0 ? lamps.project(self) : []
         let road = RasterRoadLighting(scene: self, lightCount: headlights.count)
         let splashChance = 0.42 * sqrt(weather.intensity) * 256

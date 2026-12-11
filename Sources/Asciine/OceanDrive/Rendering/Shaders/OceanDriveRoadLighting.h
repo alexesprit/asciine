@@ -1,6 +1,7 @@
 #pragma once
 
-struct RoadSpot { float4 positionAndRange, directionAndOuterCos, intensityAndInnerCos; };
+#include "SpotLight.h"
+
 // Mirrors OceanDriveRoadLighting.swift. OceanDriveGPU.bindResolve supplies buffer 5.
 struct RasterRoadLighting {
     float4 eyeAndExposure;
@@ -9,18 +10,18 @@ struct RasterRoadLighting {
     float crest, grade;
     uint headlightCount;
 };
-static_assert(sizeof(RasterRoadLighting) == 80 && sizeof(RoadSpot) == 48, "Match the Swift light buffers");
+static_assert(sizeof(RasterRoadLighting) == 80, "Match the Swift light buffers");
 static_assert(__builtin_offsetof(RasterRoadLighting, headlightCount) == 76, "Match the Swift headlight count");
 
 // CPU counterpart: RasterRoadLighting.reflectedLight.
 static float3 vehicleLightOnRoad(uint2 cell, float depth, float3 albedo,
-                                 constant RasterRoadLighting &road, const device RoadSpot *spots, uint lightCount) {
+                                 constant RasterRoadLighting &road, const device SpotLight *spots, uint lightCount) {
     float3 ray = road.firstRay + float(cell.x) * road.stepX + float(cell.y) * road.stepY;
     float3 point = road.eyeAndExposure.xyz + depth * ray;
     float3 normal = point.x > road.crest ? normalize(float3(road.grade, 1, 0)) : float3(0, 1, 0);
     float3 incoming = 0.0f;
     for (uint i = 0; i < lightCount; ++i) {
-        RoadSpot spot = spots[i];
+        SpotLight spot = spots[i];
         float3 offset = spot.positionAndRange.xyz - point;
         float distanceSquared = dot(offset, offset);
         float rangeSquared = spot.positionAndRange.w * spot.positionAndRange.w;

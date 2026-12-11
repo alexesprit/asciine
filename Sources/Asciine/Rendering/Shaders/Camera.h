@@ -20,3 +20,12 @@ static inline void cameraCellRay(uint2 p, constant CameraRay &cam, thread float3
     origin = cam.positionAndNear.xyz + (ortho ? displacement : float3(0.0f));
     dir = ortho ? cam.forwardAndFar.xyz : normalize(cam.forwardAndFar.xyz + displacement);
 }
+
+/// Reconstructs a world point at an integer cell index sampled at its center.
+/// Forward depth is measured along the camera axis in scene units. Perspective
+/// scales the cell-plane displacement by depth. Orthographic shifts the origin.
+static float3 cameraWorldPointAtForwardDepth(uint2 p, float depth, constant CameraRay &camera) {
+    float3 displacement = camera.firstCell.xyz + float(p.x) * camera.stepX.xyz + float(p.y) * camera.stepY.xyz;
+    return camera.positionAndNear.xyz + depth * camera.forwardAndFar.xyz
+        + displacement * (camera.firstCell.w != 0.0f ? 1.0f : depth);
+}

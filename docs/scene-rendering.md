@@ -22,13 +22,23 @@ For procedural skies, `SkyField` evaluates environmental radiance and cloud tran
 
 ### Trace data flow
 
-1. `path_trace_v3` casts a primary ray through each cell center. `intersectSurface` reconstructs the surface from the Metal hit, mesh attributes, and instance records. The kernel evaluates directional and spot lighting and emission at the primary hit. `samplePathRadiance` adds explicit area-light samples and contributions reached through path continuation. See the [Metal camera basis](../Sources/Asciine/Rendering/Shaders/Camera.h), [trace shader](../Sources/Asciine/Rendering/Shaders/PathTrace.metal), and [area-light sampler](../Sources/Asciine/Rendering/Shaders/PathTraceAreaLights.h).
-2. With bounded history, the trace kernel writes a `TemporalFrame` and the temporal kernel reprojects and blends sampled radiance. Without bounded history, the trace kernel writes the resolve attributes directly. Their RGB times W reconstructs linear radiance. The packed material texture carries the material in its low 16 bits and the instance slot in its high 16 bits. See [temporal shader](../Sources/Asciine/Rendering/Shaders/PathTraceTemporal.h) and [history contract](temporal-accumulation.md#rendering-contract).
-3. `path_resolve_v3` optionally filters sampled radiance, maps exposed color, and selects a glyph. Optional glyph hysteresis uses the previous choice at the same cell. The resolved cells and glow seeds then feed presentation. See [trace resolve](../Sources/Asciine/Rendering/Shaders/PathTraceResolve.h) and [Swift upload layouts](../Sources/Asciine/Rendering/PathTracing/TraceUniforms.swift).
+1. `path_trace_v3` casts a primary ray through each cell center. `intersectSurface` reconstructs the surface from the Metal hit, mesh attributes, and instance records. The kernel evaluates directional and spot lighting and emission at the primary hit. `samplePathRadiance` adds explicit area-light samples and contributions reached through path continuation. See the [Metal camera basis](../Sources/Asciine/Rendering/Shaders/Camera.h), [trace shader](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTrace.metal), and [area-light sampler](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceAreaLights.h).
+2. With bounded history, the trace kernel writes a `TemporalFrame` and the temporal kernel reprojects and blends sampled radiance. Without bounded history, the trace kernel writes the resolve attributes directly. Their RGB times W reconstructs linear radiance. The packed material texture carries the material in its low 16 bits and the instance slot in its high 16 bits. See [temporal shader](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceTemporal.h) and [history contract](temporal-accumulation.md#rendering-contract).
+3. `path_resolve_v3` optionally filters sampled radiance, maps exposed color, and selects a glyph. Optional glyph hysteresis uses the previous choice at the same cell. The resolved cells and glow seeds then feed presentation. See [trace resolve](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceResolve.h) and [Swift upload layouts](../Sources/Asciine/Rendering/PathTracing/TraceUniforms.swift).
+
+### Graphics source index
+
+| Algorithm | Source and consumer |
+| --- | --- |
+| Projection, cell rays and depth | [Swift camera and homogeneous projection](../Sources/Asciine/Rendering/Camera.swift), [Metal rays and forward-depth reconstruction](../Sources/Asciine/Rendering/Shaders/Camera.h), and [Metal depth encoding](../Sources/Asciine/Rendering/Shaders/RasterDepth.h). |
+| Raster clipping and lighting | [CPU view clipping](../Sources/Asciine/Rendering/CameraRaster.swift) feeds [cell coverage, barycentrics and depth](../Sources/Asciine/Rendering/CellBuffer.swift). See Ocean Drive's [perspective interpolation](../Sources/Asciine/OceanDrive/Rendering/OceanDriveRasterInterpolation.swift), [CPU resolve](../Sources/Asciine/OceanDrive/Rendering/OceanDriveCPUResolve.swift), [Metal bindings](../Sources/Asciine/OceanDrive/Rendering/OceanDriveGPU.swift) and [raster shaders](../Sources/Asciine/OceanDrive/Rendering/Shaders/OceanDrive.metal). |
+| BSDF, area lights and path continuation | [BSDF sampling and PDFs](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceBSDF.h) serve the [integrator](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTrace.metal) and [MIS estimators](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceAreaLights.h). [TraceAreaLights](../Sources/Asciine/Rendering/PathTracing/TraceAreaLights.swift) builds the emitter distribution. |
+| Temporal and spatial reuse | [Reprojection and validation](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceTemporal.h) feed [spatial filtering and glyph hysteresis](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceResolve.h). [PathTracer](../Sources/Asciine/Rendering/PathTracing/PathTracer.swift) specializes and binds both stages. |
+| Exposure, HDR and ASCII composition | [Trace resolve](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceResolve.h) maps exposed radiance to glyphs and packed colors. [TraceUniforms](../Sources/Asciine/Rendering/PathTracing/TraceUniforms.swift) defines the resolve packet. [ASCIIPresenter](../Sources/Asciine/ASCII/ASCIIPresenter.swift) binds the grid and atlas to the [final compositor](../Sources/Asciine/ASCII/ASCII.metal). |
 
 ## GPU grid contract
 
-Each draw writes four floating-point attributes and an unsigned tag under depth testing. Tag zero marks uncovered background. Each scene interprets its own attribute values. The resolve pass writes cell and glow-seed textures at slots 0 and 1 and reads attributes, tags and depth at slots 2 through 4.
+Each draw writes four floating-point attributes and an unsigned tag under depth testing. Tag zero marks uncovered background. Each scene interprets its own attribute values. The resolve pass writes cell and glow-seed textures at slots 0 and 1 and reads attributes, tags and depth at slots 2 through 4. `MetalRasterizer.encode` owns those common bindings and calls the scene's `bindResolve` for its additional inputs.
 
 ## Experimental HDR/EDR presentation
 
@@ -55,7 +65,7 @@ transforms; HDR adds no material classification or scene-specific calibration.
 | --- | --- | --- |
 | CPU/Metal raster resolve | Scene-authored RGB and glyphs; RGB is display-referred unless the scene opts into linear-light composition | Same resolve and glyph policy; retain extended RGB |
 | Trace transport, history, filtering | Unexposed linear radiance | Identical transport domain; no display headroom in transport |
-| Trace resolve | Apply exposure and the scene's SDR output transform; derive glyph appearance | Use the same SDR mapping for glyphs; store `clamp(D, 0, 1) + gain * max(D - 0.75, 0)` as the payload |
+| Trace resolve | Apply exposure and the scene's SDR output transform; derive glyph appearance | Use the same SDR mapping for the default intensity ramp; store `clamp(D, 0, 1) + gain * max(D - 0.75, 0)` as the payload |
 | Grid upload/storage | RGBA8Unorm cells and blurred glow | RGBA16Float cells and blurred glow; CPU upload uses four Float16 components, eight bytes per cell |
 | ASCII composition | Blend atlas coverage, backing, backdrop and glow in the scene's authored domain; clamp at SDR output | Preserve the same composition domain; permit extended values on the float surface |
 
@@ -67,6 +77,8 @@ storage. Positive raster gains have no effect on values at or below one. Trace
 payloads are already scaled at resolve and are not scaled again by composition.
 The two backends therefore share an intensity control but retain different
 experimental highlight sources; this is not radiometric calibration.
+
+The highlight glyph mode uses the mapped cell color, so HDR extension can affect its thresholds.
 
 Glow is seeded before final storage clamping and blurred at cell resolution.
 Trace HDR retains the raw SDR-mapped glow seed, including on uncovered scattering
@@ -118,9 +130,9 @@ The standalone host owns capture and input. `DevelopmentSceneDiagnostics` owns t
 
 ## Raster geometry
 
-Scenes supply an effective camera and raster range. Aquarium and Spheres use forward depth `[0.05, 64)`. Ocean Drive uses a near plane at 0.05 with an open far range. Shared rendering owns camera-space projection, plane intersections and depth encoding. Ocean Drive retains its indexed geometry preparation, cached static projection and independent relighting.
+Scenes supply an effective camera and raster range. Aquarium and Spheres use forward depth `[0.05, 64)`. Ocean Drive uses a near plane at 0.05 with an open far range. Shared rendering owns camera-space projection, plane intersections and depth encoding. Ocean Drive retains its indexed geometry preparation, cached static projection and independent relighting. CPU polygon clipping includes the generated far boundary while the submitted depth range is half-open. The Metal detail segment clip uses an exclusive far test.
 
-The CPU interpolates negative reciprocal depth for perspective views and linear forward depth for orthographic views. Smaller encoded values win depth tests. Metal triangle surfaces use homogeneous clipping and reversed floating-point depth. Aquarium and Spheres let the rasterizer write surface depth. Ocean Drive writes the interpolated attachment value from its fragment shader because that improved its measured total throughput. The near plane maps to the larger depth value, and zero is the clear value. An infinite perspective far plane uses `near / z`. Capture, parity and resolve decode the stored value to forward depth using the projection from that frame. Distance along a normalized world-space ray is forward depth divided by the ray's forward cosine. See [CPU depth encoding](../Sources/Asciine/Rendering/RasterDepth.swift) and [Metal depth mapping](../Sources/Asciine/Rendering/Shaders/RasterDepth.h).
+The CPU interpolates negative reciprocal depth for perspective views and linear forward depth for orthographic views. Smaller encoded values win depth tests. Metal triangle surfaces use homogeneous clipping and reversed floating-point depth. Aquarium and Spheres let the rasterizer write surface depth. Ocean Drive writes the interpolated attachment value from its fragment shader because that improved its measured total throughput. The near plane maps to the larger depth value, and zero is the clear value. An infinite perspective far plane uses `near / z`. Capture, parity and resolve decode the stored value to forward depth using the projection from that frame. Distance along a normalized world-space ray is forward depth divided by the ray's forward cosine. Cell rays sample half-integer grid centers. Perspective ray positions scale the camera-plane displacement by forward depth. Orthographic rays shift the origin by the displacement and follow the forward axis. See [CPU depth encoding](../Sources/Asciine/Rendering/RasterDepth.swift) and [Metal depth mapping](../Sources/Asciine/Rendering/Shaders/RasterDepth.h).
 
 Depth interpolation is independent of material interpolation. Aquarium and Spheres preserve screen-affine surface attributes, including at generated clip vertices. Ocean Drive uses perspective-correct smooth attributes. Detail segment endpoints carry world-edge attributes through clipping. Aquarium's details select their own ASCII-cell samples and emit explicit depth in the surface attachment's units. Their bias applies to view depth after geometric clipping. Aquarium reserves part of the attachment range for biased samples closer than the geometric near plane. Edge detection still compares nearby depths in view units.
 
@@ -378,8 +390,9 @@ spatial filtering retain unexposed floating-point HDR radiance.
 `TraceScene.outputTransform` optionally selects the shared path tracing output mapping;
 absent selection preserves legacy behavior:
 
-- **Legacy** uses the existing tone-compression parameter. Its curve is
-  unbounded, so bright RGB channels can clip independently at glyph storage.
+- **Legacy** divides exposed RGB by `1 + compression × (1 + peak)`. At zero
+  compression it is unbounded. At positive compression its peak approaches
+  `1 / compression`, which can exceed one and clip channels independently at glyph storage.
 - **Bounded peak** divides exposed linear RGB by `1 + max(R, G, B)`. This
   smooth shoulder preserves chromaticity and bounds finite nonnegative colors
   to `[0, 1]` before packing. Exposure remains active; legacy tone compression

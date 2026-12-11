@@ -5,7 +5,7 @@ constant bool suppressIsolated [[function_constant(13)]];
 
 static float glyphMargin(uint2 p, uint2 size, float depth, float3 priorOffset,
                          constant CameraRay &camera, constant float4x4 &priorView) {
-    float3 hit = surfacePoint(p, depth, camera);
+    float3 hit = cameraWorldPointAtForwardDepth(p, depth, camera);
     float4 clip = priorView * float4(hit + priorOffset, 1.0f);
     return glyphMarginFromClip(p, size, clip, camera.positionAndNear.w);
 }
@@ -59,6 +59,57 @@ static float3 presentationColor(float3 color, float compression,
     return mapOutput(color, compression, p.outputTransform);
 }
 
+// Filters unexposed scene-linear stochastic RGB. The normal, forward depth, blocker
+// and packed instance/material IDs are guides on the same cell grid.
+static float3 filterStochasticRadiance(
+    uint2 p, uint2 size, uint tag, uint guide, float4 surface, uint blocker, Material material, float3 center,
+    texture2d<float, access::read> scatter, texture2d<float, access::read> geometry,
+    texture2d<float, access::read> effects, texture2d<uint, access::read> tags,
+    texture2d<uint, access::read> materialSlots) {
+    float3 sum = 2.0f * center;
+    float weightSum = 2.0f;
+    constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float3 neighborhood = float3(0.0f);
+    float neighborhoodWeight = 0.0f, brightestNeighbor = 0.0f;
+    uint neighbors = 0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            if (x == 0 && y == 0) continue;
+            int2 q = int2(p) + int2(x, y);
+            if (any(q < 0) || any(q >= int2(size))) continue;
+            uint2 tap = uint2(q);
+            if (tags.read(tap).x != tag || materialSlots.read(tap).x != guide || uint(effects.read(tap).x) != blocker) continue;
+            float4 neighbor = geometry.read(tap);
+            if (abs(neighbor.w - surface.w) > 0.18f || dot(surface.xyz, neighbor.xyz) < 0.94f) continue;
+            float3 indirect = scatter.read(tap).rgb;
+            float3 delta = indirect - center;
+            float spatial = x != 0 && y != 0 ? 0.65f : 1.0f;
+            float weight = spatial / (1.0f + 4.0f * dot(delta, delta));
+            if (suppressIsolated && !material.emissionChannel) {
+                brightestNeighbor = max(brightestNeighbor, dot(indirect, luma));
+                neighborhood += spatial * indirect;
+                neighborhoodWeight += spatial;
+                neighbors++;
+            }
+            sum += indirect * weight;
+            weightSum += weight;
+        }
+    }
+
+    if (suppressIsolated && neighbors >= 4) {
+        float centerLuma = dot(center, luma);
+        float limit = brightestNeighbor + max(0.08f, 1.5f * brightestNeighbor);
+        if (centerLuma > limit) {
+            // Compatible neighbors bound the center without its radiance controlling their weights.
+            sum = 2.0f * (limit / centerLuma) * center + neighborhood;
+            weightSum = 2.0f + neighborhoodWeight;
+        }
+    }
+    return sum / weightSum;
+}
+
+// PathTracer.encode binds TraceResolveUniforms at buffer 9 and supplies the unexposed
+// radiance planes from trace or temporal. Grid.h defines the final packed cell.
 kernel void path_resolve_v3(
     texture2d<float, access::write> cells [[texture(0)]],
     texture2d<float, access::write> glow [[texture(1)]],
@@ -129,50 +180,14 @@ kernel void path_resolve_v3(
         float4 center = scatter.read(p);
         surface = geometry.read(p);
         blocker = uint(effects.read(p).x);
-        float3 sum = 2.0f * center.rgb;
-        float weightSum = 2.0f;
-        constexpr float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-        float3 neighborhood = float3(0.0f);
-        float neighborhoodWeight = 0.0f, brightestNeighbor = 0.0f;
-        uint neighbors = 0;
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                if (x == 0 && y == 0) continue;
-                int2 q = int2(p) + int2(x, y);
-                if (any(q < 0) || any(q >= int2(size))) continue;
-                uint2 tap = uint2(q);
-                if (tags.read(tap).x != tag || materialSlots.read(tap).x != guide || uint(effects.read(tap).x) != blocker) continue;
-                float4 neighbor = geometry.read(tap);
-                if (abs(neighbor.w - surface.w) > 0.18f || dot(surface.xyz, neighbor.xyz) < 0.94f) continue;
-                float3 indirect = scatter.read(tap).rgb;
-                float3 delta = indirect - center.rgb;
-                float spatial = x != 0 && y != 0 ? 0.65f : 1.0f;
-                float weight = spatial / (1.0f + 4.0f * dot(delta, delta));
-                if (suppressIsolated && !material.emissionChannel) {
-                    brightestNeighbor = max(brightestNeighbor, dot(indirect, luma));
-                    neighborhood += spatial * indirect;
-                    neighborhoodWeight += spatial;
-                    neighbors++;
-                }
-                sum += indirect * weight;
-                weightSum += weight;
-            }
-        }
-
-        if (suppressIsolated && neighbors >= 4) {
-            float centerLuma = dot(center.rgb, luma);
-            float limit = brightestNeighbor + max(0.08f, 1.5f * brightestNeighbor);
-            if (centerLuma > limit) {
-                // Compatible neighbors bound the center without its radiance controlling their weights.
-                sum = 2.0f * (limit / centerLuma) * center.rgb + neighborhood;
-                weightSum = 2.0f + neighborhoodWeight;
-            }
-        }
-
+        float3 filtered = filterStochasticRadiance(
+            p, size, tag, guide, surface, blocker, material, center.rgb, scatter, geometry, effects, tags, materialSlots);
         float3 pigment = material.pigment;
         float4 source = raw.read(p);
+        // Recover deterministic illumination from the unfiltered total before adding
+        // the spatially filtered stochastic term. Exposure follows this recombination.
         float3 direct = source.rgb * source.w - center.rgb;
-        cell.color = max(float3(0.0f), direct + sum / weightSum);
+        cell.color = max(float3(0.0f), direct + filtered);
         result = resolveInput(cell.color, pigment);
         attributes.write(result, p);
     } else {
@@ -187,7 +202,7 @@ kernel void path_resolve_v3(
         if (presentation.outputTransform == 2u) {
             // HDR/EDR: payload = exact SDR tone-mapped display value (clamped as
             // SDR storage would) plus a display-domain extension above the knee.
-            // Glyph thresholds use the SDR-mapped value so density stays readable.
+            // The default ramp uses the SDR-mapped value. The highlight ramp reads cell.color.
             hdrGlowSeed = mapOutput(surfaceColor, lighting.toneCompression, presentation.sdrTransform);
             cell.color = presentationColor(surfaceColor, lighting.toneCompression, presentation);
             result = resolveInput(
