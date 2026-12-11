@@ -23,7 +23,7 @@ struct GGXTests {
     }
 
     private struct ProbeOutput {
-        let direction, weight, evaluation, distribution: SIMD4<Float>
+        let direction, weight, evaluation, distribution, sampleEvaluation: SIMD4<Float>
     }
 
     private struct Probe {
@@ -230,5 +230,97 @@ struct GGXTests {
             }
             #expect(abs(sum / Double(count) - 1) < 2e-5)
         }
+    }
+
+    @Test func broadLobeEvaluatesNearlyOppositeRepresentedDirections() throws {
+        let probe = try Probe()
+        // Both rays are above the plane. The reconstructed half-vector's dot
+        // with the rounded view is negative even though the unit-direction
+        // half-chord is positive. At alpha=1 the PDF tends to 1/(2*pi).
+        let pair = ProbeInput(
+            view: SIMD4(0.02, 0.99979997, 1e-9, 0),
+            toward: SIMD4(-0.020000003, -0.99979997, 1.6673638e-9, 0))
+        let result = try #require(probe.run([pair]).first)
+        #expect(abs(result.evaluation.w - 1 / (2 * Float.pi)) < 1e-6)
+        #expect(result.evaluation.x > 0 && result.evaluation.x.isFinite)
+    }
+
+    @Test func narrowGrazingDistributionAndEvaluatedDensityAgree() throws {
+        let probe = try Probe()
+        let n = simd_normalize(SIMD3<Double>(1, 2, 3))
+        let t = simd_normalize(simd_cross(SIMD3<Double>(0, 1, 1), n))
+        let alpha = 0.0001
+        for (viewCosine, tilt): (Double, Double) in [(0.00001, 0), (0.001, 0), (0.0382, 0), (0.0384, 0.0384)] {
+            let g = simd_normalize(n + tilt * t)
+            let view = sqrt(1 - viewCosine * viewCosine) * t + viewCosine * n
+            let coarse = Self.grazingBins(alpha: alpha, normal: n, geometry: g, tangent: t, view: view, steps: 1024)
+            let expected = Self.grazingBins(alpha: alpha, normal: n, geometry: g, tangent: t, view: view, steps: 2048)
+            #expect(zip(coarse, expected).allSatisfy { abs($0 - $1) < 0.0015 }, "\(viewCosine): \(coarse), \(expected)")
+            let input = ProbeInput(
+                lobe: SIMD4(0.08, 0.3, 0.9, Float(alpha)), normal: SIMD4(V3(n), 0),
+                geometry: SIMD4(V3(g), 0), view: SIMD4(V3(view), 0))
+            for seed: UInt64 in [287, 9041] {
+                let draws = try samples(input, seed: seed, using: probe)
+                var bins = [Int](repeating: 0, count: 5)
+                var worstPDF: Float = 1
+                var worstScatter: Float = 1
+                for draw in draws {
+                    guard draw.weight.w == 1 else {
+                        bins[4] += 1
+                        continue
+                    }
+                    let i = SIMD3<Double>(Double(draw.direction.x), Double(draw.direction.y), Double(draw.direction.z))
+                    bins[Self.grazingBin(simd_dot(n, i) - viewCosine, alpha: alpha)] += 1
+                    let evaluated = draw.sampleEvaluation.w
+                    let sampled = draw.direction.w
+                    worstPDF = max(worstPDF, sampled / evaluated, evaluated / sampled)
+                    let projected = sampled * draw.weight.x
+                    let reconstructed = draw.sampleEvaluation.x
+                    worstScatter = max(worstScatter, projected / reconstructed, reconstructed / projected)
+                }
+                // A fixed 0.008 absolute bin budget is over four standard
+                // errors for 65,536 independent draws even at mass 0.5.
+                #expect(zip(bins, expected).allSatisfy { abs(Double($0) / Double(draws.count) - $1) < 0.008 })
+                #expect(worstPDF < 1.06 && worstScatter < 1.06)
+            }
+        }
+    }
+
+    private static func grazingBin(_ delta: Double, alpha: Double) -> Int {
+        [(-0.5 * alpha), 0, (0.5 * alpha)].firstIndex { delta < $0 } ?? 3
+    }
+
+    /// Integrate the visible-normal law in facet slope space. In the
+    /// projected NDF, slope radius alpha*tan(theta) has CDF sin²(theta).
+    /// Weight that measure by the facet's visible projection before reflecting.
+    private static func grazingBins(
+        alpha: Double, normal: SIMD3<Double>, geometry: SIMD3<Double>, tangent: SIMD3<Double>,
+        view: SIMD3<Double>, steps: Int
+    ) -> [Double] {
+        let bitangent = simd_cross(normal, tangent)
+        let co = simd_dot(normal, view)
+        let q = sqrt(co * co + alpha * alpha * (1 - co * co))
+        var result = [Double](repeating: 0, count: 5)
+        for radial in 0..<steps {
+            let theta = (Double(radial) + 0.5) * (.pi / 2) / Double(steps)
+            let r = alpha * tan(theta)
+            let radialWeight = sin(2 * theta) * (.pi / 2) / Double(steps)
+            for angular in 0..<steps {
+                let phi = (Double(angular) + 0.5) * (2 * .pi) / Double(steps)
+                let h = simd_normalize(normal + r * (cos(phi) * tangent + sin(phi) * bitangent))
+                let visible = simd_dot(view, h)
+                if visible <= 0 { continue }
+                let mass = radialWeight * (2 * visible / ((co + q) * simd_dot(normal, h))) / Double(steps)
+                let toward = 2 * visible * h - view
+                let ci = simd_dot(normal, toward)
+                let precisionThreshold = 64 * Double(Float.ulpOfOne) * (1 - alpha * alpha)
+                let resolves = alpha * 2 * visible >= precisionThreshold
+                let bin =
+                    ci > 0 && simd_dot(geometry, toward) > 0 && resolves
+                    ? grazingBin(ci - co, alpha: alpha) : 4
+                result[bin] += mass
+            }
+        }
+        return result
     }
 }

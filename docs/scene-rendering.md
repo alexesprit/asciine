@@ -490,16 +490,26 @@ The finite lobe uses isotropic GGX, height-correlated Smith masking and
 shadowing, componentwise Schlick Fresnel, and Heitz visible-normal sampling.
 Both world-space directions must lie above the oriented shading and geometric
 normals. A clipped direction contributes zero to its original sample attempt.
+The Float32 finite-pair support also requires
+`alpha * length(view + toward) >= 64 * Float.ulpOfOne * (1 - alpha^2)`.
+Near opposition, reconstructing the half-vector magnifies the rounding of the
+world ray direction. The bound excludes unresolved narrow-lobe connections
+symmetrically in sampling and evaluation. Rejected draws keep their original
+sample denominator. The bound is zero at maximum roughness and does not
+apply to delta reflection.
 Transport models one microfacet reflection per surface interaction, so even
 unit F0 can lose energy at positive roughness. Shading-normal clipping can
 reduce reflectance further. Pigment still supplies the glyph illumination
 reference independently of F0.
 
 Triangle emitters use the prepared CDF's quantized selection mass and balance
-MIS where light and BSDF proposals overlap. GGX visibility starts at the
-continuation origin and verifies the first intersection against the sampled
-emitter and endpoint. The terminal estimator uses the full light-only
-weight. Ordinary directional and spot sources use projected GGX scatter
+MIS where light and BSDF proposals overlap. GGX forms a receiver-relative
+offset to the sampled planar point. The first intersection must identify the
+selected triangle and reconstruct a point consistent with the ray from its
+barycentric coordinates. Both proposals use Metal's reported intersection
+distance for the PDF and near cutoff. The continuation-shaped query decides
+whether the BSDF strategy can reach the endpoint within range. The terminal
+estimator uses the full light-only weight. Ordinary directional and spot sources use projected GGX scatter
 with a factor of π to match the existing Lambertian calibration. Spotlight
 irradiance export retains its material-independent projected response.
 Delta GGX receives its reflected light through a traced emitter hit or

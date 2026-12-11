@@ -42,29 +42,120 @@ static float areaLightSolidAnglePDF(AreaLight light, uint mass, float distanceSq
     return (float(mass) / float(bins)) * (distanceSquared / (light.area * lightCos));
 }
 
-// From the BSDF launch origin, the nominated primitive must be the closest hit
-// at the sampled distance. The allowance covers float rounding of world-space
-// points, ray direction and intersection distance, including transformed emitters.
-static bool visibleGGXEmitter(float3 origin, float3 direction, float span, uint emitterIndex,
-                              instance_acceleration_structure scene, Meshes meshes, thread uint &shadowCount) {
-    float3 extent = max(abs(origin), abs(origin + span * direction));
-    float scale = max(span, max(extent.x, max(extent.y, extent.z)));
-    float tolerance = (8.0f * FLT_EPSILON) * scale;
-    ray shadow;
-    shadow.origin = origin;
-    shadow.direction = direction;
-    shadow.min_distance = 0.0f;
-    shadow.max_distance = span + tolerance;
+static float3 ggxTriangleOffset(AreaLight light, float3 origin, float2 barycentric) {
+    return fma(barycentric.y, light.c - light.a,
+               fma(barycentric.x, light.b - light.a, light.a - origin));
+}
+
+struct GGXEmitterEndpoint {
+    float distance;
+    bool reachableByContinuation;
+    float3 normal;
+};
+
+static float ggxEndpointExtent(AreaLight light, float3 origin) {
+    float3 extent = max(max(abs(light.a), abs(light.b)), max(abs(light.c), abs(origin)));
+    return max(extent.x, max(extent.y, extent.z));
+}
+
+// Allow Float32 rounding in the world-space triangle and ray reconstruction.
+constant float ggxEndpointRelativeError = 16.0f * FLT_EPSILON;
+
+static bool ggxEndpointMatchesRay(AreaLight light, ray connection, float distance, float2 uv) {
+    if (!isfinite(distance) || distance <= 0.0f
+        || !all(isfinite(uv)) || any(uv < 0.0f) || uv.x + uv.y > 1.0f + 4.0f * FLT_EPSILON) return false;
+    float3 residual = fma(-connection.direction, distance, ggxTriangleOffset(light, connection.origin, uv));
+    float tolerance = ggxEndpointRelativeError * (distance + ggxEndpointExtent(light, connection.origin));
+    return all(abs(residual) <= tolerance);
+}
+
+static float ggxEmitterQueryLimit(AreaLight light, ray connection) {
+    float3 origin = connection.origin;
+    float radius = max(distance(light.a, origin), max(distance(light.b, origin), distance(light.c, origin)));
+    // A barycentric point is bounded by the farthest vertex. Allow for the
+    // simplex-edge slack and rounding. The accepted three-axis residual has
+    // length <= 2 * tolerance. Solve t*|direction| <= radius + 2*tolerance(t)
+    // for t so this query reaches every endpoint admitted by validation.
+    float error = 2.0f * ggxEndpointRelativeError;
+    float limit = (radius * (1.0f + 16.0f * FLT_EPSILON) + error * ggxEndpointExtent(light, origin))
+        / (length(connection.direction) - error);
+    return limit * (1.0f + 4.0f * FLT_EPSILON);
+}
+
+/// The sampled receiver-relative ray targets one point on a planar triangle.
+/// A noncoplanar ray can meet that primitive at only one point. Validate the
+/// first hit's triangle coordinates against the ray, then use the reported
+/// hit distance for both proposal densities. Comparing to the sampled span
+/// is ill-conditioned at grazing incidence.
+static GGXEmitterEndpoint ggxEmitterEndpoint(ray shadow, AreaLight light, Material emitter, uint emitterIndex, bool continues,
+                                              instance_acceleration_structure scene, Meshes meshes,
+                                              thread uint &shadowCount) {
+    shadow.max_distance = continues ? secondaryRange : ggxEmitterQueryLimit(light, shadow);
     intersector<triangle_data, instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     shadowCount++;
     auto endpoint = query.intersect(shadow, scene, 0xff);
-    if (endpoint.type == intersection_type::none || abs(endpoint.distance - span) > tolerance) return false;
-    uint face = meshes.instances[endpoint.instance_id].offsets.z + endpoint.primitive_id;
-    return meshes.faces[face].areaLightIndex == emitterIndex;
+    bool reachable = continues && endpoint.type != intersection_type::none;
+    if (continues && !reachable) {
+        // Ask the same capped query as continuation to decide range overlap,
+        // including Metal's behavior at exactly the range boundary.
+        shadow.max_distance = ggxEmitterQueryLimit(light, shadow);
+        if (shadow.max_distance > secondaryRange) {
+            shadowCount++;
+            endpoint = query.intersect(shadow, scene, 0xff);
+        }
+    }
+    if (endpoint.type == intersection_type::none) return {};
+    Geometry instance = meshes.instances[endpoint.instance_id];
+    uint face = instance.offsets.z + endpoint.primitive_id;
+    if (meshes.faces[face].areaLightIndex != emitterIndex
+        || !ggxEndpointMatchesRay(light, shadow, endpoint.distance, endpoint.triangle_barycentric_coord)) return {};
+    // Use the same instance-space winding and normal transformation as the
+    // continuation hit. The prepared world vertices can round differently.
+    const device Vertex *vertices = meshes.vertices + instance.offsets.x;
+    const device uint *indices = meshes.indices + instance.offsets.y + 3 * endpoint.primitive_id;
+    float3 normal = surfaceGeometricNormal(vertices[indices[0]].position, vertices[indices[1]].position,
+                                           vertices[indices[2]].position, instance.normal);
+    if (emitter.twoSided && dot(normal, shadow.direction) > 0.0f) normal = -normal;
+    return {endpoint.distance, reachable, normal};
 }
 
 constant float minimumAreaDistanceSquared = 0.000004f;
+
+static float ggxLightPDF(AreaLight light, uint mass, uint bins, float3 normal, float3 direction, float distance) {
+    float d2 = distance * distance;
+    float cosine = dot(normal, -direction);
+    if (!mass || !bins || d2 < minimumAreaDistanceSquared || !(cosine > 0.0f)) return 0.0f;
+    return areaLightSolidAnglePDF(light, mass, d2, cosine, bins);
+}
+
+static float3 sampleGGXAreaLight(Material material, Hit hit, ray r, AreaLight light, uint index, float2 uv,
+                                bool continues, instance_acceleration_structure scene, Meshes meshes,
+                                constant Lighting &lighting, thread uint &shadowCount) {
+    float3 point = r.origin + r.direction * hit.distance;
+    float3 origin = point + secondaryBias * hit.geometricNormal;
+    float3 offset = ggxTriangleOffset(light, origin, uv);
+    float d2 = dot(offset, offset);
+    if (!(d2 > 0.0f) || !isfinite(d2)) return 0.0f;
+    float3 direction = offset * rsqrt(d2);
+    Material emitter = meshes.materials[light.material];
+    GGXEvaluation scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, direction);
+    if (!(scatter.pdf > 0.0f)) return 0.0f;
+    ray connection = secondaryRay(point, hit.geometricNormal, direction);
+    GGXEmitterEndpoint endpoint = ggxEmitterEndpoint(
+        connection, light, emitter, index + 1, continues, scene, meshes, shadowCount);
+    float pLight = ggxLightPDF(light, lightMass(meshes.lights, index), lighting.lightBins,
+                              endpoint.normal, direction, endpoint.distance);
+    if (!(pLight > 0.0f)) return 0.0f;
+    float3 emitted = emission(emitter, lighting, float2(light.gain), endpoint.normal, light.emissionTangent, -direction);
+    if (usesMedium) {
+        float3 target = origin + direction * endpoint.distance;
+        emitted *= waterTransmittance(point, target, distance(point, target), *meshes.medium);
+    }
+    // S/(pL+pB) is the light proposal's S/pL times its balance weight.
+    // A terminal vertex has no competing proposal.
+    return emitted * (scatter.projectedScatter() / (pLight + (endpoint.reachableByContinuation ? scatter.pdf : 0.0f)));
+}
 
 /// Estimates next-event radiance from one emissive triangle. Eligible calls advance
 /// the RNG three times, including the light-selection draw when primaryPick overrides it.
@@ -87,6 +178,8 @@ static float3 sampleAreaLight(Hit hit, ray r, instance_acceleration_structure sc
     AreaLight light = meshes.lights[lo];
     // The square root makes the sampled point uniform over the triangle's area.
     float u = sqrt(random(state)), v = random(state);
+    if (ggx) return sampleGGXAreaLight(material, hit, r, light, lo, float2(u * (1.0f - v), u * v),
+                                       continues, scene, meshes, lighting, shadowCount);
     float3 target = mix(light.a, mix(light.b, light.c, v), u);
     float3 point = r.origin + r.direction * hit.distance;
     float transmission = thinTransmission(material);
@@ -101,28 +194,13 @@ static float3 sampleAreaLight(Hit hit, ray r, instance_acceleration_structure sc
     float surfaceCos = abs(signedCosine) * diffuseSideWeight(signedCosine, transmission);
     Material emitter = meshes.materials[light.material];
     float lightCos = emitterCosine(light, emitter, direction);
-    if (lightCos <= 0.0f) return float3(0.0f);
-    GGXEvaluation ggxScatter = {};
-    if (ggx) {
-        ggxScatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, direction);
-        if (!(ggxScatter.pdf > 0.0f)
-            || !visibleGGXEmitter(origin, direction, sqrt(distanceSquared), lo + 1, scene, meshes, shadowCount))
-            return float3(0.0f);
-    } else {
-        if (surfaceCos <= 0.0f
-            || !visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount))
-            return float3(0.0f);
-    }
+    if (lightCos <= 0.0f || surfaceCos <= 0.0f
+        || !visibleSource(point, hit.geometricNormal, direction, target, scene, shadowCount))
+        return float3(0.0f);
     uint mass = lightMass(meshes.lights, lo);
     float3 emitted = emission(emitter, lighting, float2(light.gain),
                               normalize(cross(light.b - light.a, light.c - light.a)), light.emissionTangent, -direction);
     if (usesMedium && !inClearVolume) emitted *= waterTransmittance(point, target, distance(point, target), *meshes.medium);
-    if (ggx) {
-        float lightPDF = areaLightSolidAnglePDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
-        bool overlaps = continues && distanceSquared <= secondaryRange * secondaryRange;
-        // A terminal vertex and light connections beyond the bounce range have only p_L.
-        return emitted * (ggxScatter.projectedScatter() / (lightPDF + (overlaps ? ggxScatter.pdf : 0.0f)));
-    }
     float3 pigment = diffusePigment(material, lighting);
     if (multipleImportance) {
         // The balance weight uses the light PDF and both finite BSDF lobe densities.
@@ -152,11 +230,15 @@ static float emitterHitMISWeight(Hit hit, Hit previous, ray incoming, ray bounce
     bool ggx = usesGGX && receiver.mode == ggxMaterial;
     if (ggx ? sampledPDF == 0.0f : legacySpecular && receiver.mode != variableGlossMaterial) return 1.0f;
     AreaLight light = meshes.lights[index];
+    if (ggx) {
+        if (!ggxEndpointMatchesRay(light, bounce, hit.distance, hit.emitterBarycentric)) return 1.0f;
+        float pLight = ggxLightPDF(light, mass, lighting.lightBins, hit.geometricNormal, bounce.direction, hit.distance);
+        return sampledPDF / (pLight + sampledPDF);
+    }
     float lightCos = emitterCosine(light, meshes.materials[light.material], bounce.direction);
     float distanceSquared = hit.distance * hit.distance;
     if (lightCos <= 0.0f || distanceSquared < minimumAreaDistanceSquared) return 1.0f;
     float lightDensity = areaLightSolidAnglePDF(light, mass, distanceSquared, lightCos, lighting.lightBins);
-    if (ggx) return sampledPDF / (lightDensity + sampledPDF);
     float2 bsdf = bsdfPDF(receiver, previous, incoming, bounce.direction, lighting);
     return (bsdf.x + bsdf.y) / (lightDensity + bsdf.x + bsdf.y);
 }

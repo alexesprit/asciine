@@ -50,10 +50,10 @@ static float ggxSmithQ(float alpha, float3 normal, float3 direction, float cosin
     return sqrt(cosine * cosine + dot(transverse, transverse));
 }
 
-static GGXEvaluation ggxEvaluateFacet(float4 lobe, float3 normal, float3 view, float3 toward, float3 facet) {
+static GGXEvaluation ggxEvaluateFacet(float4 lobe, float3 normal, float3 view, float3 toward, float3 facet,
+                                     float facetCosine) {
     float ch = saturate(dot(normal, facet));
-    float a = dot(view, facet);
-    if (!(ch > 0.0f && a > 0.0f)) return {};
+    if (!(ch > 0.0f)) return {};
     float co = saturate(dot(normal, view));
     float ci = saturate(dot(normal, toward));
     float qo = ggxSmithQ(lobe.w, normal, view, co);
@@ -68,14 +68,26 @@ static GGXEvaluation ggxEvaluateFacet(float4 lobe, float3 normal, float3 view, f
     float o = co / scale, i = ci / scale;
     float ratio = (i * viewSum) / (i * qo + o * qi);
     if (!(pdf > 0.0f) || !isfinite(pdf) || !isfinite(ratio)) return {};
-    float3 weight = ggxFresnel(lobe.xyz, a) * min(ratio, 1.0f);
+    float3 weight = ggxFresnel(lobe.xyz, facetCosine) * min(ratio, 1.0f);
     return {weight, pdf};
+}
+
+// Transverse direction rounding is amplified by 1/|view + toward| when
+// reconstructing the facet. The peak angular log-D slope is proportional to
+// (1 - alpha²)/alpha. Use the same symmetric Float32 support for both proposals.
+static bool ggxResolvedPair(float alpha, float halfChord) {
+    return alpha * halfChord >= (32.0f * FLT_EPSILON) * (1.0f - alpha * alpha);
 }
 
 static GGXEvaluation evaluateGGX(float4 lobe, float3 normal, float3 geometry, float3 view, float3 toward) {
     if (!(lobe.w > 0.0f) || !all(isfinite(lobe)) || !ggxAboveSurface(view, normal, geometry)
         || !ggxAboveSurface(toward, normal, geometry)) return {};
-    return ggxEvaluateFacet(lobe, normal, view, toward, ggxNormalize(view + toward));
+    float3 sum = view + toward;
+    // For unit directions the half-chord is o·h. Near opposition it avoids
+    // testing the sign of a cancellation-dominated dot with the rounded facet.
+    float halfChord = 0.5f * length(sum);
+    if (!ggxResolvedPair(lobe.w, halfChord)) return {};
+    return ggxEvaluateFacet(lobe, normal, view, toward, ggxNormalize(sum), halfChord);
 }
 
 // Heitz's 2018 projected-disk construction in the stretched view frame.
@@ -108,10 +120,12 @@ static GGXSample sampleGGX(float4 lobe, float3 normal, float3 geometry, float3 v
     float3 localView(dot(tangent, view), dot(bitangent, view), dot(normal, view));
     float3 localFacet = sampleGGXVisibleNormal(lobe.w, localView, uniform);
     float3 facet = ggxNormalize(localFacet.x * tangent + localFacet.y * bitangent + localFacet.z * normal);
-    float3 toward = ggxNormalize(reflect(-view, facet));
+    float facetCosine = dot(view, facet);
+    if (!(facetCosine > 0.0f)) return {};
+    float3 toward = normalize(fma(float3(2.0f * facetCosine), facet, -view));
     // A clipped reflection is a null event in the original sample denominator.
-    if (!ggxAboveSurface(toward, normal, geometry)) return {};
-    GGXEvaluation evaluation = ggxEvaluateFacet(lobe, normal, view, toward, facet);
+    if (!ggxAboveSurface(toward, normal, geometry) || !ggxResolvedPair(lobe.w, 0.5f * length(view + toward))) return {};
+    GGXEvaluation evaluation = ggxEvaluateFacet(lobe, normal, view, toward, facet, facetCosine);
     return {toward, evaluation.weight, evaluation.pdf, evaluation.pdf > 0.0f};
 }
 

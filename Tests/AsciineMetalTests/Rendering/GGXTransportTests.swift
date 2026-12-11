@@ -296,17 +296,23 @@ struct GGXTransportTests {
         #expect(expected.min() > 0.015)
         for seed: UInt32 in [37, 861] {
             let settings = PathTracingSettings(
-                denoise: .off, sampling: RaytraceSampling(samples: 32, bounces: 1, seed: seed),
+                areaSampling: .power, denoise: .off, sampling: RaytraceSampling(samples: 32, bounces: 1, seed: seed),
                 accumulate: true, diagnostics: true)
             for registered in [true, false] {
                 // Two equal triangles in each panel. Decimal input powers per
                 // triangle are 0.71736 and 0.11844, quantized over 2^24 bins.
                 let cdf: [UInt32]? = registered ? [7_199_870, 14_399_740, 15_588_478, 16_777_216] : nil
+                // Integrating each proposal's first and second moments gives
+                // RGB RMS error bounds of 0.00091 (8192 MIS attempts) and
+                // 0.00248 (32768 BSDF-only attempts). Sum the MIS strategies'
+                // standard deviations per channel to allow for covariance.
+                let frames = registered ? 256 : 1024
+                let budget: Float = registered ? 0.005 : 0.012
                 let result = try fixture.render(
                     fixture.scene(receiver: material, lighting: lighting, registered: registered),
-                    settings: settings, frames: 256, expectedCDF: cdf)
+                    settings: settings, frames: frames, expectedCDF: cdf)
                 #expect(result.tag == 0x102)
-                #expect(simd_distance(Self.rgb(result.attributes), expected) < 0.012)
+                #expect(simd_distance(Self.rgb(result.attributes), expected) < budget)
             }
         }
         let settings = PathTracingSettings(

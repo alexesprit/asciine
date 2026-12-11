@@ -44,6 +44,7 @@ struct Hit {
     float diffuse;
     uint areaLightIndex;
     bool frontFacing;
+    float2 emitterBarycentric;
 };
 
 struct DeformingHit { uint primitive; float u, v; };
@@ -125,6 +126,10 @@ struct Meshes {
     constant Medium *medium;
 };
 
+static float3 surfaceGeometricNormal(float3 a, float3 b, float3 c, float3x3 transform) {
+    return normalize(transform * cross(b - a, c - a));
+}
+
 static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes meshes, float3 light,
                             thread DeformingHit *correspondence = nullptr) {
     intersector<triangle_data, instancing> query;
@@ -140,7 +145,7 @@ static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes
     if (hasDeformationHistory && correspondence) *correspondence = {hit.primitive_id, uv.x, uv.y};
     float3 weights = float3(1.0f - uv.x - uv.y, uv);
     float3 normal = normalize(instance.normal * (a.normal * weights.x + b.normal * weights.y + c.normal * weights.z));
-    float3 geometric = normalize(instance.normal * cross(b.position - a.position, c.position - a.position));
+    float3 geometric = surfaceGeometricNormal(a.position, b.position, c.position, instance.normal);
     // The raster shader clamps the vertex light before the rasterizer interpolates it.
     float3 vertexLight = saturate(float3(dot(instance.normal * a.normal, light),
                                          dot(instance.normal * b.normal, light),
@@ -155,7 +160,8 @@ static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes
         }
         diffuse = abs(dot(normal, light));
     }
-    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric, diffuse, face.areaLightIndex, !back};
+    return {face.tag | instance.identity.x, material, hit.instance_id, hit.distance, normal, geometric,
+            diffuse, face.areaLightIndex, !back, usesGGX ? uv : float2(0.0f)};
 }
 
 /// Offsets the world-space origin along the geometric normal toward the outgoing side

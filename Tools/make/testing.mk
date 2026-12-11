@@ -42,10 +42,13 @@ test-all: shaders
 
 GGX_PROBE := $(TOOLS_DIR)/test-shaders/GGXProbe.metallib
 
-$(METAL_DIR)/GGXProbe.air: Tests/AsciineMetalTests/Rendering/GGXProbe.metal $(TRACE_SHADER_DIR)/PathTraceGGX.h
+$(METAL_DIR)/GGXProbe.air: Tests/AsciineMetalTests/Rendering/GGXProbe.metal $(SHADER_MAKEFILES) Tools/make/testing.mk
 	@mkdir -p $(@D)
 	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
-		-fmetal-math-mode=safe -fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(TRACE_SHADER_DIR) -c $< -o $@
+		-fmetal-math-mode=safe -fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(TRACE_SHADER_DIR) -I$(GRID_DIR) \
+		-MMD -MP -MF $@.d -c $< -o $@
+
+-include $(METAL_DIR)/GGXProbe.air.d
 
 $(GGX_PROBE): $(METAL_DIR)/GGXProbe.air
 	@mkdir -p $(@D)
