@@ -1,6 +1,6 @@
 # Offscreen engine performance
 
-Use `Tools/performance/benchmark.py` on a Metal-capable Mac with full Xcode and Python 3.11 or later. It builds and preserves standalone `asciine-render` artifacts, runs trials serially, and writes individual JSON results and a comparison or scan report under `build/performance/`. The renderer uses the same simulation, renderer, shaders, and compositor as the existing offscreen tools.
+Use `Tools/performance/benchmark.py` on a Metal-capable Mac with full Xcode and Python 3.11 or later. It builds and preserves standalone `asciine-render` artifacts, runs trials serially, and writes individual JSON results and a comparison or scan report under `build/performance/`. The renderer uses the same simulation, renderer, shaders, and compositor as the existing offscreen tools. This guide owns command, artifact, workload and measurement contracts. Comparison and revision-screening methodology lives in [compare-builds](../.agents/skills/compare-builds/SKILL.md), invoked only explicitly as `$compare-builds`.
 
 ## Compare preserved builds
 
@@ -26,7 +26,7 @@ The defaults use seed 7, initial simulation time 7.25 s, classic glyphs, SDR and
 | `ocean-raster` | Fixed midnight, rain on, required bundled assets, advances at 60 simulated steps/s | 120 | 360 |
 | `spheres-trace` | Frozen, frame-indexed rotation, four samples, two bounces, adaptive resolve, bounded history | 120 | 360 |
 
-Quick runs one ABBA block. A standard comparison adds a BAAB block. Each letter starts an independent process. The report gives independent trial means, sample SD, block deltas, and reference block means. Positive time deltas mean higher cost. A quick result is preliminary. Interpret a standard result against the signed block deltas and reference variability. The tool leaves ambiguous results open. Keep work focused on the expected cost and use local A/A results to inform how small a signal can be resolved.
+Quick runs one ABBA block. A standard comparison adds a BAAB block. Each letter starts an independent process. The report gives independent trial means, sample SD, block deltas, and reference block means. Positive time deltas mean higher cost. The tool leaves ambiguous results open; use the comparison skill for interpretation and control selection.
 
 All profiles default to 250 ms of device prewarm on a disposable scene and 30 warmup frames on a fresh measurement scene. The first measured frame is index 30 regardless of measurement length. Within a comparison, preserve the full interval. Extending the interval of an advancing scene or moving camera also changes the sampled workload. Use `--profile thorough --blocks N --frames N` for explicitly requested more repetitions or longer windows. `--warmup` and `--prewarm-ms` can be overridden when investigating setup effects.
 
@@ -38,7 +38,7 @@ Tools/performance/benchmark.py compare "$before" "$after" --profile standard --f
   --size 1080x680 --cell-scale 0.5 --seed 7 --time 7.25
 ```
 
-Routine profiles use an unprofiled loop. To investigate a confirmed effect, repeat separately with `--stages`. The opt-in stage samples contain only available counters. The trace counter can be missing, and sampled stage intervals can overlap. Profiling changes encoder and sampling work. Stage values should be interpreted individually with sample coverage.
+Routine profiles use an unprofiled loop; `--stages` opts into profiling and changes encoder and sampling work. Stage samples follow the [diagnostic timing contract](#interpret-diagnostic-stage-timings).
 
 ## Scan a revision range
 
@@ -47,9 +47,9 @@ Tools/performance/benchmark.py scan BASE..TIP --workload ocean-raster
 Tools/performance/benchmark.py scan --artifacts "$before" "$after" --workload ocean-raster --confirm 1 2
 ```
 
-`BASE..TIP` includes both endpoints on the first-parent chain. An explicit list keeps its given order. The runner prepares every artifact before its first trial. It measures each revision once and repeats the first as a control at the beginning, after every three revisions by default, and at the end. Use `--control-every` to adjust that cadence. Inspect neighboring completion cost deltas and sustained changes relative to the bracketing controls. Control drift comparable to the suspected effect calls for another block or a rerun in quieter conditions. A reversed scan can help distinguish drift from a revision effect.
+`BASE..TIP` includes both endpoints on the first-parent chain. An explicit list keeps its given order. The runner prepares every artifact before its first trial. It measures each revision once and repeats the first as a control at the beginning, after every three revisions by default, and at the end. Use `--control-every` to adjust that cadence. The report exposes neighboring completion-cost deltas and bracketing controls for the screening workflow in the comparison skill.
 
-Confirm only selected transitions using a standard `compare` on the reported artifact paths. If the one-based screening indices are already known, an explicit `--confirm BEFORE AFTER` adds that confirmation to a scan. Reports record build, initial screening, confirmation and overall duration separately. The control range describes observed drift and supplies no universal threshold.
+`--confirm BEFORE AFTER` adds a standard comparison to a scan using one-based screening indices. The reported artifact paths also support a separate `compare` invocation. Reports record build, initial screening, confirmation and overall duration separately. The control range describes observed drift and supplies no universal threshold.
 
 Routine historical support starts with this tooling. For an older investigation, apply equivalent measurement-only changes in an isolated worktree and run `preserve --repo PATH` from the current harness. Save the exact patch beside the report and verify that it leaves the historical rendering, simulation, shaders and assets intact. Use `scan --artifacts` or `compare` with the preserved paths. If the CLI or measurements cannot be made equivalent within that scope, the artifacts are incompatible.
 
@@ -119,6 +119,13 @@ omission of unavailable stages.
 
 Nearest-rank p95 selects one-based rank `ceil(0.95 * N)` from sorted samples:
 1 through 20 yields 19. Empty diagnostic sample sets are unavailable.
+
+The on-screen **Show performance stats** breakdown uses calling-thread CPU time.
+For CPU rasterization, geometry generation excludes primitive submission;
+software rasterization includes grid clearing, and buffer preparation includes
+cell/glow packing and upload. Metal stage timestamps cover mesh generation and
+deformation, lighting, rasterization, resolve, post-processing and composition
+where available. In CPU rasterization only final composition runs on the GPU.
 
 Aquarium GPU raster CPU scene preparation measures calling-thread CPU time for
 geometry preparation and the existing uniform, surface-lighting and stroke

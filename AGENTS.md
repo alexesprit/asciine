@@ -24,39 +24,24 @@ Keep research reports, benchmark results, audit findings, migration histories, a
 
 Write commit subjects in the imperative mood. Start with a capitalized verb, such as `Add`, `Fix`, or `Remove`.
 
+# Testing and verification
+
+Use the repository [testing skill](.agents/skills/testing/SKILL.md) when implementing or refactoring rendering, adding defect tests, reviewing assertion quality, changing rendering verification tools, or diagnosing correctness-test failures. It is automatically applicable to those tasks and may also be invoked as `$testing`. It owns verification-method and fixture design; the [testing guide](docs/testing.md) owns commands and suite requirements.
+
+Choose focused checks for the affected contract during development, then run the appropriate required integration checks and `make ci` before completion. Required suites must actually execute without skips; missing prerequisites or unsupported configurations are coverage gaps to report, not successful verification. Report executed checks, failures, unavailable coverage and useful artifact paths explicitly. Do not present unexecuted commands as passed. Documentation-only work needs documentation checks and CI, not unrelated captures or measurements.
+
+Routine checks and their subprocesses must remain non-interactive. Obtain explicit desktop-owner authorization before foreground workflows, installed-screensaver activation, pointer capture, general-pasteboard manipulation, physical-display checks or intrusive energy measurements. Coordinate GPU-heavy checks and measurements with other active agents/worktrees; keep builds and competing CPU/GPU work outside measurement windows. Preserve useful failure artifacts under `build/`.
+
+The testing skill complements scene-development and the rendering contracts; it does not authorize shared-behavior changes or invoke unrelated skills. `compare-builds` remains available only on explicit `$compare-builds` invocation. The explicit invocation policies for reference-driven-rendering and tooling-retrospective remain unchanged; graphics-learning remains educational guidance.
+
 # Development commands
 
-| Command | What it does |
-| --- | --- |
-| `make help` | Lists supported development, verification, benchmark, and distribution commands. |
-| `make doctor` | Checks required and optional development prerequisites. |
-| `make bootstrap` | Installs Homebrew dev dependencies (`Brewfile`), Python dev environment (`uv`), and Git hooks. |
-| `make run` | Opens the local working-tree saver in the interactive standalone development app with isolated development settings. |
-| `make run-screensaver` | Installs, selects, and starts the production system screensaver. |
-| `make ci` | Runs non-interactive static analysis, test suites, and same-build parity checks. |
-| `make lint` | Runs SwiftLint on Swift sources/tools/tests, Ruff on Blender Python scripts, and rumdl on repository Markdown. |
-| `make lint:fix` | Applies supported SwiftLint, Ruff, and rumdl fixes and checks for remaining violations. |
-| `make format` | Checks `swift-format`, Ruff, and rumdl formatting without modifying files. |
-| `make format:fix` | Formats Swift, Python, and Markdown files in place. |
-| `make typecheck` | Runs Pyright static type checking on Blender Python scripts via `uv` without requiring Blender. |
-| `make unused` | Runs Periphery across engine, SwiftPM tools, and host targets and fails on unused-code findings. |
-| `make test` | Runs optimized headless Swift tests. |
-| `make test-metal` | Runs offscreen Metal GPU integration tests. |
-| `make test-host` | Runs non-interactive AppKit and packaged saver tests in a graphical login session. |
-| `make test-all` | Runs all non-interactive suites (`test`, `test-metal`, and `test-host`). |
-| `make test-foreground` | Runs foreground AppKit smoke tests. Explicit desktop-owner authorization is required. |
-| `make check` | Runs the screensaver smoke tests. |
-| `make check-weather` | Runs the headless Ocean Drive weather and rain trajectory checks. |
-| `make check-traffic` | Runs the headless Ocean Drive traffic checks. |
-| `make check-benchmark` | Runs the offline benchmark checks. |
-| `make fps-snapshot` | Preserves an instrumented saver build for an FPS comparison. |
-| `make check-fps FPS_REFERENCE=path/to/Asciine.saver` | Compares Unlimited CPU and GPU throughput against the preserved build. |
-| `make check-visual` | Compares `VISUAL_SCENE` against `Tests/visual/reference/<scene>/` or an explicit `VISUAL_REFERENCE`. |
-| `make dmg` | Builds the distributable `build/Asciine.dmg`. |
+Use `make help` for the supported command list, the [testing guide](docs/testing.md) for suite commands and execution contracts, and the [development guide](docs/development.md) for builds and interactive development.
+
+- `ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground`: run only with explicit desktop-owner authorization.
+- `make run-screensaver`: installs and activates the system saver; explicit desktop-owner authorization is required.
 
 Periphery exceptions live next to the declarations they cover, including buffers read by Metal shaders. Check macOS and Metal runtime usage before removing a flagged declaration.
-
-Run `ASCIINE_FOREGROUND_AUTHORIZED=1 make test-foreground` only when the desktop owner explicitly authorizes foreground execution. Get explicit authorization before verifying with the physical displays or the installed system screensaver. Keep routine test and CI targets non-interactive, including their subprocesses.
 
 # Visual regression checks
 
@@ -66,12 +51,12 @@ For simulation or rendering changes in any supported scene, use the existing sna
 2. After editing, run `make check-visual VISUAL_SCENE=<scene> VISUAL_REFERENCE=build/visual.XXXXXX/candidate` using the actual pre-change path. Use that same snapshot for every retry and link the run's `report/report.md`. Keep the pre-change directory through verification, since `make clean` removes it.
 3. For the next core change, repeat the approved-reference check and record a fresh pre-change snapshot.
 
-Approved references for all scenes are Git-ignored, read-only during development, and survive `make clean`. Only the project owner explicitly approves and replaces them after the core work merges. Never regenerate or promote a reference to resolve a failing check, and never relax thresholds for stale captures. Keep candidate captures, intermediate stage dumps, reports and diagnostics under `build/`. Commit deterministic fixture inputs and test logic, not rendering baselines. Intentional runtime assets, documentation media and synthetic test fixtures retain their own version-control roles.
+Approved references remain read-only during development. Only the project owner explicitly approves and replaces them after the core work merges. Never regenerate or promote a reference to resolve a failing check, and never relax thresholds for stale captures. Intentional appearance changes require an explicit owner decision about expected visual differences and reference promotion.
 
-Same-build CPU/GPU parity and unit/integration tests are independent of historical references; `make ci` requires no approved captures. New scenes reuse the existing snapshot capture/comparison implementation and per-scene reference convention. See [the visual regression guide](docs/visual-regression.md) for reference creation, review, storage, replacement, fixture settings and tolerances.
+Use the [visual regression guide](docs/visual-regression.md) for reference paths, storage, creation, compatibility, comparison and replacement procedures. New scenes must reuse the existing snapshot implementation and per-scene reference convention. `make ci` requires no approved captures.
 
 # Performance investigations
 
-Use the [offscreen engine performance workflow](docs/engine-performance.md) by default for simulation, rendering, and engine regression investigations. Preserve comparable artifacts, start with a focused workload, and use counterbalanced trials to verify suspected regressions.
+Use the [offscreen engine performance workflow](docs/engine-performance.md) by default for simulation, rendering, and engine regression investigations. Comparison methodology belongs to the explicitly invoked [compare-builds skill](.agents/skills/compare-builds/SKILL.md).
 
-Use the [native host throughput workflow](docs/testing.md#visual-and-throughput-verification) for frame scheduling and layer-update throughput. Layer updates and offscreen completions are distinct from display presentation. Use the [energy benchmark](docs/energy-benchmark.md) for system power and energy.
+Use the [testing skill](.agents/skills/testing/SKILL.md#route-measurement-questions) to select other measurement boundaries; operational contracts live in the linked specialized guides.

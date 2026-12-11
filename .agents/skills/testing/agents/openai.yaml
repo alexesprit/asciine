@@ -1,0 +1,6 @@
+interface:
+  display_name: "Testing"
+  short_description: "Choose independent Asciine verification and fixtures"
+  default_prompt: "Use $testing to choose verification boundaries and independent expectations for this Asciine change."
+policy:
+  allow_implicit_invocation: true

@@ -28,13 +28,17 @@ Markdown uses pinned `rumdl` through the same `uv` development environment as Ru
 
 Use `swift test --filter 'OceanDrive.*Tests|TrafficTests|WeatherTests|PalmPoseTests|RainResolveTests'` for Ocean Drive, `swift test --filter 'SpheresWorldTests|SpheresGeometryTests|SpanningTests'` for Spheres, or `swift test --filter ReefWorldTests` for Reef. The Make aliases `check-traffic`, `check-weather`, `check-benchmark`, `check-selection`, and `check-temporal-tools` use the release configuration.
 
+## Choose verification
+
+Use the repository [testing skill](../.agents/skills/testing/SKILL.md) for the consistency, plausibility, correctness and sensitivity model, boundary selection, and independent fixture expectations. This guide owns execution commands, suite organization and runtime requirements. Mandatory agent policies and completion requirements remain in [AGENTS.md](../AGENTS.md).
+
 ## Test ownership
 
 `AsciineEngine` recursively discovers Swift files under `Sources/Asciine`. SwiftPM builds `AsciineEngine`, shared CLI/diagnostic/host-UI libraries (`AsciineCLI`, `AsciineDiagnostics`, `AsciineRenderToolSupport`, `AsciineHostUI`), and the Swift developer executables (`asciine-render`, `asciine-config`, `asciine-lifecycle-check`, `dmg-background`, and `asciine-benchmark`). Make owns shader compilation, `.saver` linking and packaging, and `build/asciine-host` (kept separate from `AsciineEngine` so dynamic `.saver` loading does not register duplicate `@objc(AsciineView)` classes). `make -j8` parallelizes native shader, saver, and tool builds. `make ci` runs verification stages sequentially within each worktree to avoid collisions in SwiftPM scratch and shader staging.
 
-Engine tests use `@testable import AsciineEngine` and put files under the corresponding scene and component directories, such as `Spheres/World`, `OceanDrive/Geometry`, or `Host/SettingsTests.swift`. Keep shared projection, layout, raster, and packing tests under `Rendering`. `AsciineBenchmarkTests` covers offline benchmark logic and its shared command/settings code. `AsciineCLITests` covers subprocess CLI contracts for saver selection, settings environment isolation, snapshot inspection, Ocean Drive capture/asset validation, raytrace capture, and temporal diagnostics (`make test` prebuilds `build/asciine-config` and passes `ASCIINE_CONFIG_BIN` to avoid recursive Make inside tests). `make test-host` verifies `DevelopmentWindowController` and `AsciineView` under real AppKit alongside packaged `.saver` host isolation checks. Normal non-Blender development and CI never execute project Python scripts; Blender asset compatibility fixtures live under `Tests/cli/` and run via `make check-ocean-blender` or `make check-ocean-assets`.
+Engine tests use `@testable import AsciineEngine` and put files under the corresponding scene and component directories, such as `Spheres/World`, `OceanDrive/Geometry`, or `Host/SettingsTests.swift`. Keep shared projection, layout, raster, and packing tests under `Rendering`. `AsciineBenchmarkTests` covers offline benchmark logic and its shared command/settings code. `AsciineCLITests` covers subprocess CLI contracts for saver selection, settings environment isolation, snapshot inspection, Ocean Drive capture/asset validation, raytrace capture, and temporal diagnostics (`make test` prebuilds `build/asciine-config` and passes `ASCIINE_CONFIG_BIN` to avoid recursive Make inside tests). `make test-host` verifies `DevelopmentWindowController` and `AsciineView` under real AppKit alongside packaged `.saver` host isolation checks. Normal non-Blender development and CI do not execute Blender Python scripts; offline performance-runner tests do execute Python. Blender asset compatibility fixtures live under `Tests/cli/` and run via `make check-ocean-blender` or `make check-ocean-assets`.
 
-For a new scene, start with a small literal geometry or time fixture and a stable seed. Name the suite after its scene or production type and the test after the expected behavior. Use a fixed simulation tick, explicit viewport, backing scale, density, and clock sample where applicable. Use tolerances derived from the expected units, or exact comparisons for identity, replay and packed bytes. Add production factory, layout, and lifecycle coverage wherever the scene has distinct policies. Prefer read-only production values and observable outputs for fixtures. Keep test patterns scene-local until another test needs the same support.
+Name suites after their scene or production type and tests after the expected behavior. Keep test support scene-local until another test needs the same support.
 
 ## Metal and host coverage
 
@@ -42,11 +46,13 @@ For a new scene, start with a small literal geometry or time fixture and a stabl
 
 `make test` uses SwiftPM discovery for all suites and clears `ASCIINE_RUN_METAL`, `ASCIINE_RUN_HOST`, and `ASCIINE_RENDER_BIN` so integration tests stay disabled even when these variables are set in the invoking shell. Gate new integration suites with the matching opt-in and run them through their dedicated target. Those wrappers discover suite identifiers, explicitly enable the required suite and check that every selected test starts, runs without skips, and succeeds. A missing library, device, graphical session, or suite is a failure in required mode. Choose `METAL_TEST_SHADERS=/absolute/path` with `make test-metal` when using a separately prepared directory of canonical libraries.
 
-Use Metal tests for fields that cross the shader ABI, hardware clipping and depth, resolves and compositing, and offscreen resource lifetime. Give each fixture independent frame resources, wait for command completion and check errors before readback. The suite serializes actual draws because Spheres shares its immutable GPU mesh cache. The raytrace `--check-preview` diagnostic renders the asset preview into a Metal texture and exercises its reload and camera logic without launching the preview window.
+The suite serializes actual draws because Spheres shares its immutable GPU mesh cache. The raytrace `--check-preview` diagnostic renders the asset preview into a Metal texture and exercises its reload and camera logic without launching the preview window.
 
-Use native host tests for AppKit and run-loop behavior. `check-host` exercises CPU and Metal rasterization. `check-raytrace-host` exercises path tracing. Both run as part of `test-host`. The packaged subprocesses load the real signed bundle, attach saver views to unordered windows, run the animation callbacks, require completed-frame counters to advance in preview, full-size and virtual display modes, and construct the configure sheet. The native test processes check AppKit state and observe process-local activation and key/main window notifications between samples. Settings and shared-world registries are isolated by subprocess, with custom plists or ephemeral settings. A focused native test observes the actual canvas model-layer IOSurface identity against the completed frame's render target, including the two-buffer A→B→A sequence in an unordered window. This verifies IOSurface-to-layer handoff. Packaged smoke frame counters alone do not establish publication. Neither check establishes Core Animation compositor presentation or physical scanout; physical presentation and display headroom depend on the real display.
+`check-host` exercises CPU and Metal rasterization. `check-raytrace-host` exercises path tracing. Both run as part of `test-host`. The packaged subprocesses load the real signed bundle, attach saver views to unordered windows, run the animation callbacks, require completed-frame counters to advance in preview, full-size and virtual display modes, and construct the configure sheet. The native test processes check AppKit state and observe process-local activation and key/main window notifications between samples. Settings and shared-world registries are isolated by subprocess, with custom plists or ephemeral settings. Native integration verifies that the completed render target's IOSurface reaches the canvas model layer. Packaged smoke frame counters alone do not establish publication. Neither check establishes Core Animation compositor presentation or physical scanout; physical presentation and display headroom depend on the real display.
 
 Shared validation readback returns tightly packed mip-0, slice-0 native bytes after a completed Metal blit. It preserves BGRA order and Float16/Float32 bits, strips padded blit rows, and explicitly supports RGBA32Float, RGBA16Float, RGBA8Unorm, BGRA8Unorm, R32Uint, Depth32Float, R8Uint and R8Unorm. Unsupported formats throw before encoding. Raster parity rejects nonfinite covered depth and shaded lighting independently of owner differences; uncovered attributes remain undefined.
+
+The required HDR transition checks verify effective configuration and the presence of a real path tracer on tracing frames; unsupported required configurations fail rather than accepting fallback.
 
 Native checks also cover full-size and thumbnail stop/restart, shared-world and viewport lifetime, small-image boundaries, native HUD layout (including a 2× fixture), Ocean Drive reframing, diagnostic controls, sidebar sizing, renderer switches, and settings restored in a fresh unordered window. The foreground smoke covers diagnostic visibility driven by the development controller's timer, which starts when the controller shows its window.
 
@@ -54,9 +60,11 @@ Native checks also cover full-size and thumbnail stop/restart, shared-world and 
 
 Use `make check-reef`, `make check-spheres`, and `make check-ocean-drive` for full parity reports, spanning where supported, and the Ocean Drive capture CLI. Use `make check-snapshot-inspect` for the snapshot inspection CLI. Keep those reports and captures outside ordinary unit tests.
 
-Use `make check-visual VISUAL_SCENE=<scene>` for separate reference-dependent regression checks. Approved references for every scene live under Git-ignored `Tests/visual/reference/<scene>/` and survive `make clean`; `VISUAL_REFERENCE=/path/to/capture` selects an explicit reference. Only the project owner approves or replaces them. Follow the creation, review, comparison and storage workflow in the [visual regression guide](visual-regression.md).
+Aquarium parity compares coverage, complete owners, depth, lighting, glyphs, cell colors, glow and final pixels with deterministic seeds and simulation steps. It exercises normal and dense grids, thumbnails and HUD overlays, submitting three independent renderer pairs before waiting. Its scene-specific acceptance rules allow sparse edge and material-threshold differences; see [Parity.swift](../Tools/render/Parity.swift) for the current limits. These are same-build checks, separate from historical snapshot tolerances.
 
-When evaluating native layer-update throughput, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Keep settings and machine conditions identical across comparisons, and run both on the same machine with stable displays and a quiet desktop. Keep frame timing and energy measurements separate from correctness. Test native activation, hotplug, and physical monitor arrangements manually when relevant.
+Use `make check-visual VISUAL_SCENE=<scene>` for separate reference-dependent regression checks. `VISUAL_REFERENCE=/path/to/capture` selects an explicit reference. The [visual regression guide](visual-regression.md) owns default reference paths, storage, compatibility, comparison and approval procedures.
+
+When evaluating native layer-update throughput, build the `before` version as an instrumented `.saver` bundle and keep its path through retries. `make fps-snapshot` preserves the current checkout; to preserve a different commit, run `make saver SAVER_BUILD_MODE=energy` in that checkout. Then run `make check-fps FPS_REFERENCE=/path/to/before.saver` to build and compare the current checkout as `after`, or add `FPS_CANDIDATE=/path/to/after.saver` to compare two already-built bundles. By default each build and backend gets four trials of 5 s warm-up and 12 s measurement at fixed 12:00. For a faster screening pass, set `FPS_WARMUP=5 FPS_DURATION=8 FPS_REPETITIONS=1`; repeat suspicious changes with the defaults for confirmation. Run comparisons on the same machine with matching settings, stable displays and a quiet desktop. Physical-display or installed-saver verification requires desktop-owner authorization.
 
 The current FPS host supplies measured wall-clock bounds for the telemetry query
 and uses monotonic elapsed time for throughput. The runner verifies the settings
@@ -85,31 +93,6 @@ An exclusive, nonblocking kernel lock at `/private/tmp/asciine-foreground-<uid>.
 Verify physical monitor arrangement, hotplug, system screen saver activation and dismissal, System Settings hosting, and physical HDR/EDR output manually with the owner's permission. `make run-screensaver` installs and selects the built saver and starts the system screen saver. Interactive development, Options, preview and raytrace window commands also use the desktop.
 
 `make check-fps` orders its benchmark window outside the desktop bounds. The system saver energy benchmark can replace the installed saver and settings temporarily, activate the screen saver, close System Settings, and post a dismissal key. These are separate from correctness verification.
-
-## Independent rendering expectations
-
-The required Metal suite keeps transfer and transition checks separate from small
-independent rendering oracles in `HDRStabilizationTests.swift`. A literal 2×2
-cell grid exercises the production ASCII presenter with nonzero origin, clipped
-cells, distinct atlas texels and half-float extended-range RGB. Expected pixels
-use display-space coverage blending over black; existing linear-light tests
-check the separate sRGB transfer contract. A sparse CPU HDR source checks the
-15-cell compact glow footprint and energy, normalized atlas bytes and quantized
-HUD tint independently of the upload arrays. Upload checks still verify transfer.
-The HDR transition matrix requires the requested effective configuration and a
-real path tracer for every tracing frame; unsupported required integration
-configurations fail explicitly rather than accepting fallback.
-
-The split-grid path-tracing fixture requires the orange sphere's identity at
-interior cells on both sides of the display seam before comparing covered depths.
-The snapshot inspector CLI fixture decodes its PNG and checks the complete small
-owner mask against literal rows, including clipping, orientation, high owner
-bytes and background exclusion.
-
-These fixtures establish specific spatial and numerical contracts. Repeated
-outputs and CPU/GPU parity remain consistency checks. Offscreen float output does
-not establish physical-display EDR behavior, and these tests do not replace
-approved visual references or validate every scene's artistic appearance.
 
 ## Engine performance
 
