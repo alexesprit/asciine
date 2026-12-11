@@ -1,5 +1,8 @@
 # CPU and GPU rendering energy benchmark
 
+Obtain explicit desktop-owner authorization before live execution, including
+`--preflight` and `--verify-only`; these paths can sample power or activate the saver.
+Offline result comparison and unit tests do not need desktop authorization.
 Run from the repository root in the logged-in user's local macOS Terminal. Use
 the same Mac and three physical displays for each backend comparison. The
 current CPU backend generates scene geometry, resolves ASCII cells, blurs glow
@@ -274,32 +277,8 @@ remain accepted and are identified in the report.
 
 `make check-benchmark` runs offline checks using synthetic inputs.
 
-## Check rendering parity and GPU stages
+## Rendering verification and diagnostics
 
-```sh
-make build/asciine-render
-build/asciine-render --compare
-```
+Use the [testing guide](testing.md#visual-and-throughput-verification) for offscreen parity commands and suite coverage. The [diagnostic timing contract](engine-performance.md#interpret-diagnostic-stage-timings) defines the on-screen performance breakdown, CPU clock boundaries, GPU stage intervals and sample coverage.
 
-The offscreen check compares coverage, material and object IDs, depth, lighting,
-glyphs, cell colors, glow, and composited pixels using fixed seeds and simulation
-steps for the original aquarium. It allows sparse differences at triangle edges and
-material thresholds due to Metal's coverage and interpolation rules. It submits
-three independent renderers before waiting and checks normal and dense grids,
-thumbnails, and HUD overlays.
-
-Enable **Show performance stats** for the on-screen breakdown. CPU stages use
-callback-thread CPU time. Geometry generation excludes the time spent submitting
-primitives in the CPU backend, which measures software rasterization and grid
-clearing separately. Buffer preparation there includes packing and uploading
-cells and glow. For the GPU backend, the CPU breakdown covers the camera update,
-scene-state uploads, and HUD text preparation.
-
-Metal timestamps cover fish mesh generation and deformation, reef deformation,
-normal calculation and lighting, grid rasterization, ASCII resolve and glow
-seeding, HUD and glow post-processing, and final compositing. Only compositing runs on the GPU in the CPU backend.
-The command-buffer total is measured independently. The GPU intervals and the
-wall time spent waiting for Metal can overlap, so the profiler reports them
-separately.
-
-The energy suite keeps this HUD off and retains its existing wall-time fields.
+The energy suite keeps the performance HUD off and retains its existing wall-time fields.
