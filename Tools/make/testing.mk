@@ -40,8 +40,19 @@ test-all: shaders
 	$(MAKE) -j1 test-metal
 	$(MAKE) -j1 test-host
 
-test-metal: shaders
-	sh Tools/testing/run-integration.sh AsciineMetalTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
+GGX_PROBE := $(TOOLS_DIR)/test-shaders/GGXProbe.metallib
+
+$(METAL_DIR)/GGXProbe.air: Tests/AsciineMetalTests/Rendering/GGXProbe.metal $(TRACE_SHADER_DIR)/PathTraceGGX.h
+	@mkdir -p $(@D)
+	$(METAL_XCRUN) -sdk macosx metal -target air64-apple-macos14.0 -std=metal3.1 \
+		-fmetal-math-mode=safe -fmodules-cache-path=$(METAL_DIR)/module-cache-trace -I$(TRACE_SHADER_DIR) -c $< -o $@
+
+$(GGX_PROBE): $(METAL_DIR)/GGXProbe.air
+	@mkdir -p $(@D)
+	$(METAL_XCRUN) -sdk macosx metallib $< -o $@
+
+test-metal: shaders $(GGX_PROBE)
+	ASCIINE_GGX_PROBE="$(abspath $(GGX_PROBE))" sh Tools/testing/run-integration.sh AsciineMetalTests "$(SWIFT_TEST_PATH)" "$(SWIFT_TEST_CONFIGURATION)" "$(METAL_TEST_SHADERS)"
 
 check-benchmark:
 	$(SWIFT_TEST) --filter BenchmarkTests

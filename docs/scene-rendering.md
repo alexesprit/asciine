@@ -477,6 +477,49 @@ The tracer replaces the material buffer and clears transport and glyph history,
 since secondary illumination can change globally. Existing consumers without
 a pigment source retain their fixed material buffers and history behavior.
 
+### Static isotropic GGX
+
+A trace adapter can author `TraceReflection.ggx(roughness:f0:)` for a static,
+non-emissive surface. Perceptual roughness and linear RGB F0 are finite in
+`[0, 1]`. Positive roughness maps to `alpha = max(roughness, 0.01)^2`.
+The floor regularizes the narrowest finite response. Zero roughness reflects
+about the shading normal with a deterministic RGB Schlick weight. The delta
+has no finite directional density.
+
+The finite lobe uses isotropic GGX, height-correlated Smith masking and
+shadowing, componentwise Schlick Fresnel, and Heitz visible-normal sampling.
+Both world-space directions must lie above the oriented shading and geometric
+normals. A clipped direction contributes zero to its original sample attempt.
+Transport models one microfacet reflection per surface interaction, so even
+unit F0 can lose energy at positive roughness. Shading-normal clipping can
+reduce reflectance further. Pigment still supplies the glyph illumination
+reference independently of F0.
+
+Triangle emitters use the prepared CDF's quantized selection mass and balance
+MIS where light and BSDF proposals overlap. GGX visibility starts at the
+continuation origin and verifies the first intersection against the sampled
+emitter and endpoint. The terminal estimator uses the full light-only
+weight. Ordinary directional and spot sources use projected GGX scatter
+with a factor of π to match the existing Lambertian calibration. Spotlight
+irradiance export retains its material-independent projected response.
+Delta GGX receives its reflected light through a traced emitter hit or
+environment escape. Environment disks and analytic sources remain additive
+as authored by the scene.
+
+GGX transport requires MIS and a positive bounce budget. It is incompatible
+with focused surface-wave lighting or closed dielectric materials in the same
+tracer. A GGX slot cannot emit, use thin transmission, or change through the
+live diffuse pigment source. Visibility and shadow passes use diagnostic
+pigment shading for a GGX slot, and mirror mode gives it zero legacy mirror
+probability. No production adapter assigns GGX by default.
+
+The shared 80-byte table keeps the legacy field offsets and appends F0 and
+alpha at byte 64. The trace pipeline specializes once per tracer for the
+presence of GGX. Temporal and resolve use the same stride and their normal
+material bindings. The four-sample preset and existing history and filtering
+are shared with other materials. Reflected detail can move independently of the
+receiver tracked by history, and spatial filtering can soften small highlights.
+
 ## Scene references
 
 - [Aquarium](scenes/aquarium.md) covers Reef geometry, underwater lighting, and the standalone diagnostics workflow.

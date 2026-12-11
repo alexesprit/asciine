@@ -15,7 +15,7 @@ static float3 mirrorDirection(Hit hit, float3 incoming) {
 }
 
 static float reflectionProbability(Material m, Hit hit, ray r, constant Lighting &lighting) {
-    if (!m.variableGloss) return m.reflectivity;
+    if (m.mode != variableGlossMaterial) return m.reflectivity;
     float grazing = 1.0f - saturate(dot(hit.normal, -r.direction));
     // Schlick-style approximation with an authored normal-incidence reflectance.
     float fresnel = 0.035f + 0.965f * grazing * grazing * grazing * grazing * grazing;
@@ -23,7 +23,8 @@ static float reflectionProbability(Material m, Hit hit, ray r, constant Lighting
 }
 
 static float3 diffusePigment(Material m, constant Lighting &lighting) {
-    return m.variableGloss ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
+    return m.mode == variableGlossMaterial
+        ? m.pigment * (1.0f - lighting.glossDarkening * lighting.glossCoverage) : m.pigment;
 }
 
 static float thinTransmission(Material material) {
@@ -66,7 +67,7 @@ static float2 bsdfPDF(Material material, Hit hit, ray r, float3 toward, constant
     }
     float diffuse = (1.0f - reflection) * diffuseCosine / M_PI_F;
     float glossy = 0.0f;
-    if (material.variableGloss && reflection > 0.0f && cosine > 0.0f) {
+    if (material.mode == variableGlossMaterial && reflection > 0.0f && cosine > 0.0f) {
         float alignment = dot(mirrorDirection(hit, r.direction), toward);
         if (alignment > 0.0f) {
             float exponent = glossExponent(lighting);
@@ -98,7 +99,7 @@ static OpaqueBSDFSample sampleOpaqueBSDF(Material material, Hit hit, ray r, cons
     bool specular = random(state) < reflectionProbability(material, hit, r, lighting);
     if (specular) {
         float3 direction = mirrorDirection(hit, r.direction);
-        if (material.variableGloss) {
+        if (material.mode == variableGlossMaterial) {
             direction = glossyDirection(direction, glossExponent(lighting), state);
             // A cosine-power BRDF divided by max(cosIn, cosOut) stays reciprocal
             // and keeps the sampled geometric weight at most one.

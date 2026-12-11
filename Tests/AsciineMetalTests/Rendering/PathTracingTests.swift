@@ -431,7 +431,10 @@ struct PathTracingTests {
     }
 
     @Test func shaderUploadLayoutsMatch() {
-        #expect(MemoryLayout<TraceMaterialUniforms>.stride == 64)
+        #expect(MemoryLayout<TraceMaterialUniforms>.stride == 80)
+        #expect(MemoryLayout<TraceMaterialUniforms>.alignment == 16)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.mode) == 24)
+        #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.ggx) == 64)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.thinTransmission) == 26)
         #expect(MemoryLayout<TraceMaterialUniforms>.offset(of: \.indexOfRefraction) == 28)
         #expect(MemoryLayout<TraceMedium>.offset(of: \.refractiveIndex) == 24)

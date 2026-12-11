@@ -2,6 +2,8 @@ import simd
 
 /// Mirrors `Material` in `PathTrace.metal`. `TraceAcceleration` uploads the material table.
 struct TraceMaterialUniforms {
+    private enum Mode: UInt8 { case legacy, variableGloss, ggx }
+
     // periphery:ignore - Read by the Metal path tracing kernels.
     let pigment: V3
     // periphery:ignore - Read by the Metal path tracing kernels.
@@ -14,21 +16,18 @@ struct TraceMaterialUniforms {
     let instanceEmission: UInt8
     // periphery:ignore - Read by the Metal path tracing kernels.
     let twoSided: UInt8
-    // periphery:ignore - Read by the Metal path tracing kernels.
-    let variableGloss: UInt8
+    let mode: UInt8
     // periphery:ignore - Read by the Metal path tracing kernels.
     let highlightGlyph: UInt8
     /// Diffuse transmission probability packed as UNorm16.
-    // periphery:ignore - Read by the Metal path tracing kernels.
     let thinTransmission: UInt16
-    // periphery:ignore - Read by the Metal path tracing kernels.
     let indexOfRefraction: Float
 
     // xyz: mesh-local tangent; w: power normalization (zero selects Lambertian).
-    // periphery:ignore - Read by the Metal emission helper.
     let emissionTangent: SIMD4<Float>
-    // periphery:ignore - Read by the Metal emission helper.
     let emissionLobe: SIMD4<Float>
+    /// Linear RGB F0 and effective alpha. Zero alpha in GGX mode selects delta reflection.
+    let ggx: SIMD4<Float>
 
     init(_ material: TraceMaterial) {
         let angular = material.emission?.angular
@@ -38,16 +37,25 @@ struct TraceMaterialUniforms {
         switch material.reflection {
         case .mirror(let probability):
             reflectivity = probability
-            variableGloss = 0
+            mode = Mode.legacy.rawValue
             indexOfRefraction = 0
+            ggx = .zero
         case .variableGloss:
             reflectivity = 0
-            variableGloss = 1
+            mode = Mode.variableGloss.rawValue
             indexOfRefraction = 0
+            ggx = .zero
         case .dielectric(let index):
             reflectivity = 0
-            variableGloss = 0
+            mode = Mode.legacy.rawValue
             indexOfRefraction = index
+            ggx = .zero
+        case .ggx(let roughness, let f0):
+            reflectivity = 0
+            mode = Mode.ggx.rawValue
+            indexOfRefraction = 0
+            let width = roughness == 0 ? 0 : max(roughness, 0.01)
+            ggx = SIMD4(f0, width * width)
         }
         switch material.glyph {
         case .ramp:

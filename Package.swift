@@ -96,7 +96,7 @@ let testTargets: [Target] = [
         name: "AsciineMetalTests",
         dependencies: ["AsciineEngine", "AsciineRenderToolSupport"],
         path: "Tests/AsciineMetalTests",
-        exclude: ["RenderToolSupport"],
+        exclude: ["RenderToolSupport", "Rendering/GGXProbe.metal"],
         sources: ["Rendering"]),
     .testTarget(name: "AsciineHostTests", dependencies: ["AsciineEngine"]),
 ]

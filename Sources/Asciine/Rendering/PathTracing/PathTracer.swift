@@ -218,6 +218,16 @@ final class PathTracer {
         var usesDielectrics = settings.pass == .transport && !indices.isEmpty
         var scattersLight = settings.pass == .transport && (input.medium?.scattering ?? 0) > 0
         var focusesLight = settings.pass == .transport && input.surfaceWaves != nil
+        var usesGGX =
+            settings.pass == .transport
+            && input.materials.contains {
+                if case .ggx = $0.reflection { return true }
+                return false
+            }
+        if usesGGX, !settings.multipleImportance || sampling.bounces == 0 || focusesLight || usesDielectrics {
+            throw PathTracingError(
+                "GGX transport requires MIS, positive bounces, and no focused waves or closed dielectrics.")
+        }
         if focusesLight, input.medium == nil { throw PathTracingError("Surface waves require a trace medium.") }
         attenuatesLight =
             scattersLight
@@ -284,6 +294,7 @@ final class PathTracer {
         constants.setConstantValue(&usesThinTransmission, type: .bool, index: 17)
         constants.setConstantValue(&scattersLight, type: .bool, index: 18)
         constants.setConstantValue(&focusesLight, type: .bool, index: 19)
+        constants.setConstantValue(&usesGGX, type: .bool, index: 21)
         var tracksGlyphMotion =
             deformingVertexBase != .max && adaptiveGlyphs && input.deformation?.tracksGlyphMotion == true
         constants.setConstantValue(&tracksGlyphMotion, type: .bool, index: 14)

@@ -20,6 +20,7 @@ constant bool usesDielectrics [[function_constant(16)]];
 constant bool usesThinTransmission [[function_constant(17)]];
 constant bool usesScattering [[function_constant(18)]];
 constant bool usesSurfaceWaves [[function_constant(19)]];
+constant bool usesGGX [[function_constant(21)]];
 constant bool readsMedium = usesMedium || usesDielectrics || usesSurfaceWaves;
 constant float secondaryRange = 64.0f;
 
@@ -52,11 +53,13 @@ static_assert(sizeof(DeformingHit) == 12, "Match the host deforming input stride
 struct Material {
     float3 pigment;
     float reflectivity;
-    uchar glyph, emissionChannel, instanceEmission, twoSided, variableGloss, highlightGlyph;
+    uchar glyph, emissionChannel, instanceEmission, twoSided, mode, highlightGlyph;
     ushort thinTransmission;
     float indexOfRefraction;
     float4 emissionTangent, emissionLobe;
+    float4 ggx;
 };
+enum MaterialMode : uchar { legacyMaterial, variableGlossMaterial, ggxMaterial };
 
 struct Lighting {
     float3 direction, skyLow, skyHigh, directional;
@@ -71,7 +74,10 @@ struct Lighting {
     float3 secondaryDirection, secondaryDirectional;
 };
 
-static_assert(sizeof(Material) == 64 && sizeof(Lighting) == 160, "Match the Swift trace uniforms");
+static_assert(sizeof(Material) == 80 && alignof(Material) == 16 && sizeof(Lighting) == 160,
+              "Match the Swift trace uniforms");
+static_assert(__builtin_offsetof(Material, mode) == 24 && __builtin_offsetof(Material, ggx) == 64,
+              "Match Swift material mode and GGX");
 static_assert(__builtin_offsetof(Material, thinTransmission) == 26, "Match Swift thin transmission");
 static_assert(__builtin_offsetof(Material, indexOfRefraction) == 28, "Match Swift material IOR");
 static_assert(__builtin_offsetof(Lighting, lightBins) == 124, "Match the Swift light CDF size");
@@ -94,6 +100,7 @@ struct Face { uint tag, material, areaLightIndex; };
 // TraceAcceleration writes vertex/index/face/material offsets and the tag and persistent instance ID.
 struct Geometry { uint4 offsets; float3x3 normal; uint4 identity; float2 emissionGains; float3x3 linear; };
 static_assert(__builtin_offsetof(Material, emissionTangent) == 32, "Match directional emission uniforms");
+static_assert(__builtin_offsetof(Material, emissionLobe) == 48, "Match Swift emission lobe");
 static_assert(__builtin_offsetof(Geometry, linear) == 96, "Match directional emission instance transform");
 static_assert(sizeof(Geometry) == 144, "Match the Swift trace geometry");
 struct Medium {
@@ -153,7 +160,8 @@ static Hit intersectSurface(ray r, instance_acceleration_structure scene, Meshes
 
 /// Offsets the world-space origin along the geometric normal toward the outgoing side
 /// to reduce self-intersections. Bias is in scene units.
-static ray secondaryRay(float3 point, float3 normal, float3 direction, float bias = 0.002f) {
+constant float secondaryBias = 0.002f;
+static ray secondaryRay(float3 point, float3 normal, float3 direction, float bias = secondaryBias) {
     ray r;
     r.origin = point + (dot(direction, normal) < 0.0f ? -normal : normal) * bias;
     r.direction = direction;
@@ -217,6 +225,7 @@ static float random(thread uint &state) {
 }
 
 #include "PathTraceBSDF.h"
+#include "PathTraceGGX.h"
 
 /// Re-aims from the offset origin and stops short of the target to exclude the emitter itself.
 static ray finiteShadowRay(float3 point, float3 normal, float3 direction, float3 target) {
@@ -241,17 +250,29 @@ static bool visibleSource(float3 point, float3 normal, float3 direction, float3 
 
 #include "PathTraceSurfaceWaves.h"
 
-static float3 directionalIrradiance(Hit hit, float3 point, float3 light, float3 radiance,
+static float3 directionalSurfaceContribution(Hit hit, float3 point, float3 light, float3 radiance,
                                     float transmission, constant SkyField &sky, instance_acceleration_structure scene,
-                                    Meshes meshes, bool inClearVolume, thread uint &occluder, thread uint &shadowCount) {
+                                    Meshes meshes, bool inClearVolume, thread uint &occluder, thread uint &shadowCount,
+                                    Material material, float3 view) {
     if (!any(radiance > 0.0f)) return 0.0f;
-    float cosine = signedDiffuseCosine(hit, light);
-    float weight = diffuseSideWeight(cosine, transmission);
-    if (cosine == 0.0f || weight <= 0.0f) return 0.0f;
+    bool ggx = usesGGX && material.mode == ggxMaterial;
+    float3 scatter = 0.0f;
+    float diffuseProjection = 0.0f;
+    if (ggx) {
+        scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, view, light).projectedScatter();
+        if (!any(scatter > 0.0f)) return 0.0f;
+    } else {
+        float cosine = signedDiffuseCosine(hit, light);
+        float weight = diffuseSideWeight(cosine, transmission);
+        if (cosine == 0.0f || weight <= 0.0f) return 0.0f;
+        diffuseProjection = abs(cosine) * weight;
+    }
     shadowCount++;
     occluder = blocker(point, hit.geometricNormal, light, scene, meshes);
     if (occluder) return 0.0f;
-    float3 contribution = radiance * ((abs(cosine) * weight) * skyCloudTransmittance(point, light, sky));
+    float cloud = skyCloudTransmittance(point, light, sky);
+    // Analytic gain is calibrated for a unit Lambertian receiver (BRDF 1/pi).
+    float3 contribution = ggx ? radiance * (M_PI_F * cloud) * scatter : radiance * (diffuseProjection * cloud);
     if (usesMedium && !inClearVolume) contribution *= distantTransmittance(point, light, *meshes.medium);
     return contribution;
 }
@@ -266,18 +287,18 @@ static float3 evaluateDirectionalAndSpotLighting(
     if (usesDielectrics && material.indexOfRefraction > 0.0f) return 0.0f;
     float transmission = thinTransmission(material);
     float3 point = r.origin + r.direction * hit.distance;
-    float3 irradiance = focused.irradiance * focused.weight;
+    float3 direct = focused.irradiance * focused.weight;
     if (focused.weight < 1.0f) {
         uint broadOccluder = 0;
-        float3 broad = directionalIrradiance(
+        float3 broad = directionalSurfaceContribution(
             hit, point, lighting.direction, lighting.directional, transmission, sky, scene, meshes,
-            inClearVolume, broadOccluder, shadowCount);
+            inClearVolume, broadOccluder, shadowCount, material, -r.direction);
         if (focused.weight <= 0.5f) occluder1 = broadOccluder;
-        irradiance += broad * (1.0f - focused.weight);
+        direct += broad * (1.0f - focused.weight);
     }
-    irradiance += directionalIrradiance(
+    direct += directionalSurfaceContribution(
         hit, point, lighting.secondaryDirection, lighting.secondaryDirectional, transmission, sky, scene, meshes,
-        inClearVolume, occluder2, shadowCount);
+        inClearVolume, occluder2, shadowCount, material, -r.direction);
     for (uint i = 0; i < lighting.spotCount; ++i) {
         SpotLight spot = meshes.spots[i];
         float3 offset = spot.positionAndRange.xyz - point;
@@ -293,12 +314,26 @@ static float3 evaluateDirectionalAndSpotLighting(
         if (!visibleSource(point, hit.geometricNormal, toward, spot.positionAndRange.xyz, scene, shadowCount)) continue;
         float cone = smoothstep(spot.directionAndOuterCos.w, spot.intensityAndInnerCos.w, angle);
         float fade = 1.0f - d2 / (range * range);
-        float3 contribution = spot.intensityAndInnerCos.rgb * (abs(cosine) * cone * fade * fade / max(d2, 0.01f));
-        if (usesMedium && !inClearVolume) contribution *= waterTransmittance(point, spot.positionAndRange.xyz, sqrt(d2), *meshes.medium);
-        irradiance += contribution * weight;
-        if (exports) spotlightIrradiance += contribution;
+        float distanceTerm = max(d2, 0.01f);
+        float3 projected = spot.intensityAndInnerCos.rgb * (abs(cosine) * cone * fade * fade / distanceTerm);
+        float3 transmittance = 1.0f;
+        if (usesMedium && !inClearVolume) {
+            transmittance = waterTransmittance(point, spot.positionAndRange.xyz, sqrt(d2), *meshes.medium);
+            projected *= transmittance;
+        }
+        if (exports) spotlightIrradiance += projected;
+        if (usesGGX && material.mode == ggxMaterial) {
+            float3 scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, toward)
+                .projectedScatter();
+            float3 gain = spot.intensityAndInnerCos.rgb * (cone * fade * fade / distanceTerm);
+            direct += (gain * transmittance) * (M_PI_F * scatter);
+        } else {
+            direct += projected * weight;
+        }
     }
-    return diffusePigment(material, lighting) * (irradiance * (1.0f - reflectionProbability(material, hit, r, lighting)));
+    if (usesGGX && material.mode == ggxMaterial) return direct;
+    // The legacy sum is incident irradiance and applies the diffuse share here.
+    return diffusePigment(material, lighting) * (direct * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
 
 #include "PathTraceAreaLights.h"
@@ -321,9 +356,11 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
         float3 origin = r.origin + r.direction * hit.distance;
         Material material = meshes.materials[hit.material];
         bool dielectric = usesDielectrics && material.indexOfRefraction > 0.0f;
-        bool specular;
+        bool legacySpecular = false;
+        bool ggx = usesGGX && material.mode == ggxMaterial;
+        float sampledPDF = 0.0f;
         if (dielectric) {
-            specular = true;
+            legacySpecular = true;
             uint nextDepth = hit.frontFacing ? clearDepth + 1 : (clearDepth ? clearDepth - 1 : 0);
             float exterior = origin.y < meshes.medium->boundaryY ? meshes.medium->refractiveIndex : 1.0f;
             float from = clearDepth != 0 ? material.indexOfRefraction : exterior;
@@ -341,24 +378,36 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
                     clearDepth = nextDepth;
                 }
             }
+        } else if (ggx) {
+            ++bounce;
+            float2 uniform = 0.0f;
+            if (material.ggx.w > 0.0f) {
+                uniform.x = random(state);
+                uniform.y = random(state);
+            }
+            GGXSample sample = sampleGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, uniform);
+            if (!sample.valid) break;
+            direction = sample.direction;
+            throughput *= sample.weight;
+            sampledPDF = sample.pdf;
         } else {
             ++bounce;
             OpaqueBSDFSample sample = sampleOpaqueBSDF(material, hit, r, lighting, state);
             if (!sample.valid) break;
             direction = sample.direction;
-            specular = sample.specular;
+            legacySpecular = sample.specular;
             // An ideal mirror leaves throughput untouched. Variable gloss has a sampled weight.
-            if (!specular || material.variableGloss) throughput *= sample.weight;
+            if (!sample.specular || material.mode == variableGlossMaterial) throughput *= sample.weight;
         }
 
         // Follow the sampled ray and accumulate radiance from the next event.
         ray incoming = r;
         Hit previous = hit;
-        r = secondaryRay(origin, hit.geometricNormal, direction, dielectric ? 0.00005f : 0.002f);
+        r = secondaryRay(origin, hit.geometricNormal, direction, dielectric ? 0.00005f : secondaryBias);
         pathCount++;
         hit = intersectSurface(r, scene, meshes, lighting.direction);
         if (!hit.tag) {
-            float3 radiance = environmentRadiance(r.origin, direction, lighting, sky, specular);
+            float3 radiance = environmentRadiance(r.origin, direction, lighting, sky, legacySpecular || ggx);
             if (usesMedium && clearDepth == 0) radiance *= distantTransmittance(origin, direction, *meshes.medium);
             total += throughput * radiance;
             break;
@@ -370,7 +419,8 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
         }
         material = meshes.materials[hit.material];
         if (lighting.emissionTransport && material.emissionChannel) {
-            float weight = emitterHitMISWeight(hit, previous, incoming, r, specular, lighting, meshes);
+            float weight = emitterHitMISWeight(
+                hit, previous, incoming, r, legacySpecular, sampledPDF, lighting, meshes);
             total += weight * throughput
                 * hitEmission(hit, r, lighting, meshes);
         }

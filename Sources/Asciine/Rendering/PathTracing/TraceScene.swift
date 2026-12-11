@@ -27,6 +27,8 @@ enum TraceReflection {
     case mirror(Float)
     case variableGloss
     case dielectric(Float)
+    /// Static isotropic reflection. Roughness is perceptual and F0 is linear RGB.
+    case ggx(roughness: Float, f0: V3)
 }
 
 struct TraceEmission {

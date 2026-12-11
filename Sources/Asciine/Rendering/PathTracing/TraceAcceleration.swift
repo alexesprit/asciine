@@ -90,7 +90,16 @@ final class TraceAcceleration {
     ) throws {
         let start = CACurrentMediaTime()
         precondition(MemoryLayout<TraceVertex>.stride == 32 && MemoryLayout<TraceFace>.stride == 12)
-        precondition(MemoryLayout<TraceMaterialUniforms>.stride == 64 && MemoryLayout<Geometry>.stride == 144)
+        precondition(
+            MemoryLayout<TraceMaterialUniforms>.stride == 80
+                && MemoryLayout<TraceMaterialUniforms>.alignment == 16
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.mode) == 24
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.thinTransmission) == 26
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.indexOfRefraction) == 28
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionTangent) == 32
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.emissionLobe) == 48
+                && MemoryLayout<TraceMaterialUniforms>.offset(of: \.ggx) == 64)
+        precondition(MemoryLayout<Geometry>.stride == 144)
         precondition(MemoryLayout<Geometry>.offset(of: \.emissionGains) == 80)
         precondition(MemoryLayout<TraceAreaLight>.stride == 80)
         precondition(MemoryLayout<Geometry>.offset(of: \.linear) == 96)
@@ -106,6 +115,16 @@ final class TraceAcceleration {
                 initial, capacity: capacity, materialCount: materialCount,
                 limits: meshMaterialLimits, needsTag: needsInstanceTag)
         else { throw PathTracingError("Invalid path tracing geometry, instances or materials.") }
+        for material in scene.materials {
+            guard case .ggx(let roughness, let f0) = material.reflection else { continue }
+            guard (0...1).contains(roughness), Self.finite(f0),
+                min(f0.x, f0.y, f0.z) >= 0, max(f0.x, f0.y, f0.z) <= 1,
+                (0...1).contains(material.pigment.x), (0...1).contains(material.pigment.y),
+                (0...1).contains(material.pigment.z)
+            else { throw PathTracingError("GGX roughness, F0 and presentation pigment must be finite and in [0, 1].") }
+            guard material.emission == nil, material.thinTransmission == 0
+            else { throw PathTracingError("GGX materials cannot emit or use thin transmission.") }
+        }
         self.capacity = capacity
         self.materialCount = materialCount
         self.meshMaterialLimits = meshMaterialLimits
