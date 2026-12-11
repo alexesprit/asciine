@@ -233,7 +233,6 @@ def parse_result(raw, protocol, plan, arguments):
             "areaSampling",
             "multipleImportance",
             "fireflyFilter",
-            "reflectionHistory",
             "outputTransform",
         ),
         "workload trace",
@@ -242,9 +241,10 @@ def parse_result(raw, protocol, plan, arguments):
         any(type(trace[key]) is not int or trace[key] < 0 for key in ("samples", "bounces", "seed"))
         or trace["samples"] == 0
         or any(
-            type(trace[key]) is not bool
-            for key in ("freshOnly", "progressive", "multipleImportance", "fireflyFilter", "reflectionHistory")
+            type(trace[key]) is not bool for key in ("freshOnly", "progressive", "multipleImportance", "fireflyFilter")
         )
+        # Historical results may still report the retired reflection guide.
+        or ("reflectionHistory" in trace and type(trace["reflectionHistory"]) is not bool)
         or any(
             not isinstance(trace[key], str) or not trace[key]
             for key in ("temporal", "denoise", "areaSampling", "outputTransform")

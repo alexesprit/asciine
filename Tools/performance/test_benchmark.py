@@ -102,7 +102,6 @@ def trace_workload():
             "areaSampling": "power",
             "multipleImportance": True,
             "fireflyFilter": True,
-            "reflectionHistory": False,
             "outputTransform": "authored",
         },
     }
@@ -352,12 +351,17 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_retired_disabled_reflection_guide_is_compatible(self):
         before, after = trial(), trial()
-        after["workload"]["trace"] = {"denoise": "adaptive"}
-        before["workload"]["trace"] = {"denoise": "adaptive", "reflectionHistory": False}
-        require_compatible({"result": before}, {"result": after})
+        for result in (before, after):
+            result["workload"].update(trace_workload())
+            result["workload"]["aquarium"]["trace"] = aquarium_trace()
+        before["workload"]["trace"]["reflectionHistory"] = False
+        require_compatible({"result": self.parse(before)}, {"result": self.parse(after)})
         before["workload"]["trace"]["reflectionHistory"] = True
         with self.assertRaisesRegex(ValueError, "effective workload"):
-            require_compatible({"result": before}, {"result": after})
+            require_compatible({"result": self.parse(before)}, {"result": self.parse(after)})
+        before["workload"]["trace"]["reflectionHistory"] = "false"
+        with self.assertRaisesRegex(ValueError, "Invalid workload trace configuration"):
+            self.parse(before)
 
     def test_firefly_filter_compares_by_effective_state_when_denoising_is_off(self):
         before, after = trial(), trial()
