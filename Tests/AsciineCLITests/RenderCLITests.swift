@@ -568,7 +568,8 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
-    @Test func recordsAcceptedSpheresMaterialsAndKeepsVersionOneReadable() throws {
+    @Test(arguments: ["ggx", "diffuse-ggx"])
+    func recordsAcceptedSpheresMaterialsAndKeepsVersionOneReadable(goldMode: String) throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-materials-\(UUID().uuidString)")
         try files.createDirectory(at: root, withIntermediateDirectories: true)
@@ -577,7 +578,7 @@ struct RaytraceCaptureCLITests {
             [
                 {"surface":"ground","mode":"diffuse","pigment":[0.8,0.18,0.33]},
                 {"surface":"blue","mode":"ggx","pigment":[0.3,0.6,0.9],"roughness":0,"f0":[0.2,0.4,0.6]},
-                {"surface":"gold","mode":"ggx","pigment":[0.8,0.7,0.3],"roughness":0.003,"f0":[0.9,0.2,0.4]}
+                {"surface":"gold","mode":"\(goldMode)","pigment":[0.8,0.7,0.3],"roughness":0.003,"f0":[0.9,0.2,0.4]}
             ]
             """
         let common = [
@@ -608,7 +609,7 @@ struct RaytraceCaptureCLITests {
         #expect(surfaces.compactMap { $0["slot"] as? Int } == [0, 1, 2, 3])
         #expect(surfaces.compactMap { $0["surface"] as? String } == ["ground", "coral", "blue", "gold"])
         #expect(surfaces.compactMap { $0["overridden"] as? Bool } == [true, false, true, true])
-        #expect(surfaces.compactMap { $0["mode"] as? String } == ["diffuse", "diffuse", "ggx", "ggx"])
+        #expect(surfaces.compactMap { $0["mode"] as? String } == ["diffuse", "diffuse", "ggx", goldMode])
         #expect((surfaces[0]["pigment"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.18, 0.33])
         #expect(
             (surfaces[1]["pigment"] as? [NSNumber])?.map(\.floatValue) == [
@@ -616,6 +617,7 @@ struct RaytraceCaptureCLITests {
             ])
         #expect((surfaces[2]["effectiveAlpha"] as? NSNumber)?.floatValue == 0)
         #expect((surfaces[3]["roughness"] as? NSNumber)?.floatValue == 0.003)
+        #expect((surfaces[3]["pigment"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.7, 0.3])
         #expect((surfaces[3]["f0"] as? [NSNumber])?.map(\.floatValue) == [0.9, 0.2, 0.4])
         let alpha = try #require(surfaces[3]["effectiveAlpha"] as? NSNumber).floatValue
         #expect(abs(alpha - 0.0001) < 1e-9)
@@ -632,6 +634,27 @@ struct RaytraceCaptureCLITests {
                 let rgb = cell * 4..<(cell * 4 + 3)
                 return editedCells[rgb] != authoredCells[rgb]
             })
+        if goldMode == "diffuse-ggx" {
+            let pure = root.appendingPathComponent("pure-gold")
+            let pureOverrides = overrides.replacingOccurrences(of: "\"diffuse-ggx\"", with: "\"ggx\"")
+            let result = try RenderCLIHelper.run(
+                common + [
+                    "--diagnostics", pure.path, "--out", pure.appendingPathExtension("png").path,
+                    "--spheres-materials", pureOverrides,
+                ])
+            try #require(result.status == 0, "\(result.stderr)")
+            let pureCapture = try TemporalCapture(folder: pure)
+            #expect(tags == (try pureCapture.u32Plane("tags.u32")))
+            let gold = tags.indices.filter { tags[$0] == 0x402 }
+            try #require(!gold.isEmpty)
+            let mixedRadiance = try editedCapture.rawPlane("raw-attributes.f32")
+            let pureRadiance = try pureCapture.rawPlane("raw-attributes.f32")
+            #expect(
+                gold.contains { cell in
+                    let sample = cell * 16..<(cell + 1) * 16
+                    return mixedRadiance[sample] != pureRadiance[sample]
+                })
+        }
     }
 
     @Test func rejectsInvalidSpheresMaterialCapturesBeforePublishing() throws {
@@ -658,6 +681,14 @@ struct RaytraceCaptureCLITests {
                 "roughness"
             ),
             (#"[{"surface":"ground","mode":"ggx","pigment":[0,0,0],"roughness":0.1,"f0":[1,1]}]"#, [], "f0"),
+            (
+                #"[{"surface":"ground","mode":"diffuse-ggx","pigment":[0.8,0,0],"roughness":0,"f0":[0,0,0],"probability":0}]"#,
+                [], "Unexpected field"
+            ),
+            (
+                #"[{"surface":"ground","mode":"diffuse-ggx","pigment":[0.8,0,0],"roughness":0,"f0":[0,true,0]}]"#,
+                [], "f0"
+            ),
             (#"[{"surface":"ground","mode":"diffuse","pigment":[0,0,0],"probability":0}]"#, [], "Unexpected field"),
             ("[\(valid.dropFirst().dropLast()),\(valid.dropFirst().dropLast())]", [], "repeats surface"),
             (valid, ["--spheres-materials", valid], "Repeated option"),

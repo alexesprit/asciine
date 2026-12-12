@@ -1,6 +1,6 @@
 #include "PathTrace.metal"
 
-struct Input { float4 lobe, normal, geometry, view, toward, uniform; };
+struct Input { float4 lobe, normal, geometry, view, toward, uniform, pigment; };
 struct Output { float4 direction, weight, evaluation, distribution, sampleEvaluation; };
 
 kernel void probeGGX(const device Input *input [[buffer(0)]], device Output *output [[buffer(1)]],
@@ -15,6 +15,28 @@ kernel void probeGGX(const device Input *input [[buffer(0)]], device Output *out
     output[id] = {float4(sample.direction, sample.pdf), float4(sample.weight, float(sample.valid)),
                   float4(evaluation.projectedScatter(), evaluation.pdf), float4(distribution),
                   float4(sampled.projectedScatter(), sampled.pdf)};
+}
+
+kernel void probeDiffuseGGX(const device Input *input [[buffer(0)]], device Output *output [[buffer(1)]],
+                            uint id [[thread_position_in_grid]]) {
+    Input x = input[id];
+    Material material = {};
+    material.mode = diffuseGGXMaterial;
+    material.ggx = x.lobe;
+    material.pigment = x.pigment.xyz;
+    Hit hit = {};
+    hit.normal = x.normal.xyz;
+    hit.geometricNormal = x.geometry.xyz;
+    uint state = as_type<uint>(x.uniform.w);
+    GGXSample sample = sampleGGXMaterial(material, hit, x.view.xyz, state);
+    GGXMaterialEvaluation evaluation = evaluateGGXMaterial(material, hit, x.view.xyz, x.toward.xyz);
+    GGXMaterialEvaluation sampled = evaluateGGXMaterial(material, hit, x.view.xyz, sample.direction);
+    DiffuseGGXProbabilities p = diffuseGGXProbabilities(
+        diffuseGGXPigment(material), material.ggx.xyz, diffuseGGXAttenuation(saturate(dot(hit.normal, x.view.xyz))));
+    float qSpecular = evaluateGGX(x.lobe, hit.normal, hit.geometricNormal, x.view.xyz, x.toward.xyz).pdf;
+    output[id] = {float4(sample.direction, sample.pdf), float4(sample.weight, float(sample.valid)),
+                  float4(evaluation.projectedScatter, evaluation.pdf), float4(p.diffuse, p.specular, qSpecular, 0),
+                  float4(sampled.projectedScatter, sampled.pdf)};
 }
 
 kernel void probeGGXEndpoint(instance_acceleration_structure scene [[buffer(0)]],
@@ -65,7 +87,7 @@ kernel void probeGGXBalance(instance_acceleration_structure scene [[buffer(0)]],
     Hit hit = intersectSurface(bounce, scene, meshes, normal);
     uint mass = lightMass(lights, 1);
     float pLight = ggxLightPDF(lights[1], mass, lighting.lightBins, hit.geometricNormal, bounce.direction, hit.distance);
-    float pBSDF = evaluateGGX(materials[0].ggx, normal, normal, normal, bounce.direction).pdf;
+    float pBSDF = evaluateGGXMaterial(materials[0], receiver, normal, bounce.direction).pdf;
     float hitSide = emitterHitMISWeight(hit, receiver, incoming, bounce, false, pBSDF, lighting, meshes);
     output[0] = float4(float(mass) / float(lighting.lightBins), pLight, pBSDF, float(hit.areaLightIndex));
     output[1] = float4(lightSide.x / terminal.x, hitSide, terminal.x, lightSide.x);
@@ -77,5 +99,7 @@ kernel void probeGGXBalance(instance_acceleration_structure scene [[buffer(0)]],
     hit.areaLightIndex = 2;
     hit.emitterBarycentric = float2(0.01f, 0.01f); // on the triangle but off the connection ray
     float inconsistent = emitterHitMISWeight(hit, receiver, incoming, bounce, false, pBSDF, lighting, meshes);
-    output[3] = float4(inconsistent, 0, 0, 0);
+    hit = intersectSurface(bounce, scene, meshes, normal);
+    float delta = emitterHitMISWeight(hit, receiver, incoming, bounce, false, 0.0f, lighting, meshes);
+    output[3] = float4(inconsistent, delta, 0, 0);
 }

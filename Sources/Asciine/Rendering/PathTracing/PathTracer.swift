@@ -223,10 +223,7 @@ final class PathTracer {
         var usesGGX =
             settings.pass == .transport
             && (input.materialEdits != nil
-                || input.materials.contains {
-                    if case .ggx = $0.reflection { return true }
-                    return false
-                })
+                || input.materials.contains { $0.reflection.ggxParameters != nil })
         if input.materialEdits != nil && !usesGGX {
             throw PathTracingError("Live reflection editing requires the transport pass.")
         }

@@ -173,7 +173,8 @@ struct NativeHostTests {
         #expect((diagnostics["summary"] as? String)?.contains("no headroom") == true)
     }
 
-    @Test func diagnosticSamplesReportResolutionAndRecreateOnlyTraceHistory() throws {
+    @Test(arguments: ["ggx", "diffuse-ggx"])
+    func diagnosticSamplesReportResolutionAndRecreateOnlyTraceHistory(mode: String) throws {
         let original = Settings.environment
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -203,13 +204,14 @@ struct NativeHostTests {
         let scene = try #require(Mirror(reflecting: view).children.first { $0.label == "scene" }?.value as? RenderScene)
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] as? NSNumber == 0)
         view.applyDevelopmentMaterials([
-            "surface": "coral", "mode": "ggx", "pigment": [0.8, 0.2, 0.3], "roughness": 0.4, "f0": [0.8, 0.3, 0.1],
+            "surface": "coral", "mode": mode, "pigment": [0.8, 0.2, 0.3], "roughness": 0.4, "f0": [0.8, 0.3, 0.1],
         ])
         let pending = view.developmentMaterialDiagnostics()
         #expect(pending["requestedRevision"] as? NSNumber == 1)
         #expect(pending["renderedRevision"] as? NSNumber == 0)
         let surfaces = try #require(pending["surfaces"] as? [[String: Any]])
         let coral = try #require(surfaces.first { $0["id"] as? String == "coral" })
+        #expect(coral["mode"] as? String == mode)
         #expect((coral["roughness"] as? NSNumber)?.floatValue == 0.4)
         #expect((coral["f0"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.3, 0.1])
         #expect((coral["pigment"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.2, 0.3])

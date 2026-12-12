@@ -70,4 +70,38 @@ struct SpheresMaterialEditsTests {
         #expect(edits.revision == 1)
         #expect(edits.snapshot().overrides[0]?.reflection == .mirror(0))
     }
+
+    @Test func switchesMixedAndExistingModesAtTheSameSlot() throws {
+        let edits = SpheresMaterialEdits()
+        let pigment = [0.1, 0.8, 0.4], f0 = [0.08, 0.37, 0.66]
+        let forms: [([String: Any], TraceReflection)] = [
+            (["mode": "diffuse"], .mirror(0)),
+            (["mode": "mirror", "probability": 0.4], .mirror(0.4)),
+            (["mode": "ggx", "roughness": 0.12, "f0": f0], .ggx(roughness: 0.12, f0: V3(0.08, 0.37, 0.66))),
+            (["mode": "diffuse-ggx", "roughness": 0.0, "f0": f0], .diffuseGGX(roughness: 0, f0: V3(0.08, 0.37, 0.66))),
+        ]
+        for (index, (fields, reflection)) in forms.enumerated() {
+            let form = fields.merging(["surface": "blue", "pigment": pigment]) { _, new in new }
+            #expect(try edits.applyOverride(form, strict: true) == .blue)
+            #expect(edits.revision == UInt64(index + 1))
+            #expect(
+                edits.snapshot().overrides == [
+                    2: TraceMaterialOverride(pigment: V3(0.1, 0.8, 0.4), reflection: reflection)
+                ])
+            #expect(edits.controls()[2]["mode"] as? String == fields["mode"] as? String)
+        }
+        let valid = edits.snapshot()
+        let mixed: [String: Any] = [
+            "surface": "blue", "mode": "diffuse-ggx", "pigment": pigment, "roughness": 0.2, "f0": f0,
+        ]
+        for invalid: [String: Any] in [
+            ["roughness": true], ["roughness": 1e-50], ["f0": [0, 1.1, 0]], ["pigment": [0, 0]], ["probability": 0],
+        ] {
+            let form = mixed.merging(invalid) { _, new in new }
+            #expect(throws: (any Error).self) { try edits.applyOverride(form, strict: true) }
+            #expect(edits.snapshot().revision == valid.revision && edits.snapshot().overrides == valid.overrides)
+        }
+        edits.update(["surface": "blue", "mode": "authored"])
+        #expect(edits.snapshot().overrides.isEmpty && edits.revision == 5)
+    }
 }

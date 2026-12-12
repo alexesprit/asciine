@@ -118,6 +118,20 @@ struct RuntimeMaterialTests {
         let sameRevision = try draw()
         #expect(groundCells.contains { age(sameRevision, $0) > 2 })
 
+        func mixed(_ pigment: [Double], _ roughness: Double, _ f0: [Double]) -> [String: Any] {
+            ["surface": "ground", "mode": "diffuse-ggx", "pigment": pigment, "roughness": roughness, "f0": f0]
+        }
+        let darker = [0.21, 0.06, 0.11]
+        try compare(mixed(pigment, 0.65, [0.02, 0.06, 0.12]))
+        try compare(mixed(darker, 0.65, [0.02, 0.06, 0.12]))
+        try compare(mixed(darker, 0.65, colored))
+        try compare(mixed(darker, 0.05, colored))
+        edits.update(mixed(darker, 0.003, neutral))
+        _ = try draw()
+        edits.update(mixed(darker, 0.009, neutral))
+        let sameMixedPacked = try draw()
+        #expect(groundCells.contains { age(sameMixedPacked, $0) > 1 })
+
         edits.update(["action": "resetAll"])
         reference.resetHistory()
         let restored = try draw()
@@ -217,5 +231,30 @@ struct RuntimeMaterialTests {
         snapshot = restored
         let reset = try complete(encode(tracer), using: tracer)
         #expect(radiance(reset) == radiance(first))
+
+        let pigment = V3(0.72, 0.42, 0.29), f0 = V3(0.09, 0.32, 0.7)
+        let mixed = TraceMaterialOverride(pigment: pigment, reflection: .diffuseGGX(roughness: 0, f0: f0))
+        snapshot = TraceMaterialSnapshot(revision: 4, overrides: [1: mixed])
+        let mixedFrame = try complete(encode(tracer), using: tracer)
+        let scale = Float(28 / 23.0 * DiffuseGGXReference.attenuation(1) * DiffuseGGXReference.attenuation(0.6))
+        #expect(simd_distance(radiance(mixedFrame), pigment * (1 - f0) * scale) < 1e-5)
+        if !progressive { #expect(age(mixedFrame) == 1) }
+        let invalid = TraceMaterialOverride(
+            pigment: pigment, reflection: .diffuseGGX(roughness: 0, f0: V3(0.09, .nan, 0.7)))
+        snapshot = TraceMaterialSnapshot(revision: 5, overrides: [1: invalid])
+        let stillMixed = try complete(encode(tracer), using: tracer)
+        #expect(tracer.materialRevision == 4 && tracer.materialRejection?.revision == 5)
+        #expect(radiance(stillMixed) == radiance(mixedFrame))
+        if !progressive { #expect(age(stillMixed) == 2) }
+
+        snapshot = TraceMaterialSnapshot(revision: 4, overrides: [1: mixed])
+        let retained = try PathTracer(device: device, queue: queue, input: input, metrics: grid, settings: settings)
+        let pending = try encode(retained)
+        #expect(try retained.acceleration.updateMaterials(restored, device: device))
+        let retainedFrame = try complete(pending, using: retained)
+        #expect(radiance(retainedFrame) == radiance(mixedFrame) && retainedFrame[2] == mixedFrame[2])
+        snapshot = TraceMaterialSnapshot(revision: 6, overrides: [:])
+        let restoredFrame = try complete(encode(tracer), using: tracer)
+        #expect(radiance(restoredFrame) == radiance(first) && tracer.materialRevision == 6)
     }
 }

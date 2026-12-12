@@ -18,7 +18,8 @@ struct GGXConnectionTests {
 
     private func run(
         _ function: String, triangles: [[V3]], translations: [V3], registered: [Bool],
-        inputs: [SIMD4<Float>] = [], count: Int
+        inputs: [SIMD4<Float>] = [], count: Int,
+        receiver: TraceMaterial = TraceMaterial(pigment: .zero, reflection: .ggx(roughness: 1, f0: V3(repeating: 1)))
     ) throws -> [SIMD4<Float>] {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
@@ -52,7 +53,7 @@ struct GGXConnectionTests {
         let scene = TraceScene(
             meshes: meshes,
             materials: [
-                TraceMaterial(pigment: .zero, reflection: .ggx(roughness: 1, f0: V3(repeating: 1))),
+                receiver,
                 TraceMaterial(pigment: V3(repeating: 1), emission: TraceEmission(channel: 1)),
             ],
             instances: { instances }, lighting: { lighting })
@@ -79,6 +80,35 @@ struct GGXConnectionTests {
         try waitForRaytrace(command)
         return Array(
             UnsafeBufferPointer(start: result.contents().assumingMemoryBound(to: SIMD4<Float>.self), count: count))
+    }
+
+    @Test(arguments: [Float(0), 1])
+    func mixedConnectionUsesFiniteMixtureAndFullDeltaWeight(roughness: Float) throws {
+        let z: Float = 3.002
+        let other = [V3(4, 0, z), V3(4, 3, z), V3(8, 0, z)]
+        let selected = [V3(0, 0, z), V3(0, 2, z), V3(2, 0, z)]
+        let pigment = V3(0.73, 0.42, 0.91), f0 = V3(0.08, 0.37, 0.66)
+        let receiver = TraceMaterial(pigment: pigment, reflection: .diffuseGGX(roughness: roughness, f0: f0))
+        let output = try run(
+            "probeGGXBalance", triangles: [other, selected], translations: [.zero, .zero],
+            registered: [true, true], count: 4, receiver: receiver)
+        let u = sqrt(8_135_819.0 / 16_777_216)
+        let v = 3_688_068.0 / 16_777_216
+        let offset = SIMD3(2 * u * v, 2 * u * (1 - v), 3.0)
+        let direction = simd_normalize(offset)
+        let pLight = 0.25 * simd_length_squared(offset) / (2 * direction.z)
+        let scatter = DiffuseGGXReference.evaluate(
+            pigment: SIMD3<Double>(pigment), f0: SIMD3<Double>(f0), alpha: Double(roughness),
+            view: SIMD3(0, 0, 1), toward: direction)
+        let pBSDF = scatter.pdf
+        let projected = scatter.brdf.x * direction.z
+        #expect(output[0].x == 0.25 && output[0].w == 2)
+        #expect(abs(Double(output[0].y) - pLight) < 2e-6)
+        #expect(abs(Double(output[0].z) - pBSDF) < 2e-7)
+        #expect(abs(Double(output[1].y) - pBSDF / (pLight + pBSDF)) < 2e-6)
+        #expect(abs(Double(output[1].z) - projected / pLight) < 2e-6)
+        #expect(abs(Double(output[1].w) - projected / (pLight + pBSDF)) < 2e-6)
+        #expect(output[3].y == 1)
     }
 
     @Test func selectedConnectionUsesEachBalanceWeight() throws {
