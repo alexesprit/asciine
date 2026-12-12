@@ -272,10 +272,15 @@ do {
     exit(2)
 }
 
-guard let device = MTLCreateSystemDefaultDevice(),
-    let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
-else {
-    FileHandle.standardError.write("no Metal device\n".data(using: .utf8)!)
+let device: MTLDevice
+do {
+    device = try requireOffscreenMetalDevice()
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(1)
+}
+guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm) else {
+    FileHandle.standardError.write(Data("\(offscreenRendererUnavailable)\n".utf8))
     exit(1)
 }
 

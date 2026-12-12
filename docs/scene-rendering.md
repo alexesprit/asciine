@@ -389,6 +389,19 @@ The `raytrace` subcommand uses `--mode` to select a raster backend, a diagnostic
 
 The firefly filter runs within spatial denoising. With `--denoise off`, the CLI reports the requested filter and marks it inactive. Update older commands to use the descriptive mode names above. Capture manifests retain the exact invocation, so older captures and benchmark results can still be read. Temporal comparisons select each renderer's advertised path-tracing spelling, including the spelling required by an older baseline executable. See the [temporal provenance workflow](temporal-accumulation.md#capture-and-compare).
 
+### Capture Spheres material overrides
+
+```sh
+build/asciine-render raytrace --scene spheres --mode path-tracing --freeze \
+  --samples 4 --bounces 2 --trace-seed 7 --denoise off \
+  --spheres-materials '[{"surface":"ground","mode":"ggx","pigment":[0.4,0.45,0.5],"roughness":0.2,"f0":[0.7,0.7,0.7]}]' \
+  --diagnostics build/spheres-materials --out build/spheres-materials.png
+```
+
+The option accepts a nonempty JSON array for offscreen Spheres path-traced captures with `--diagnostics`. Use each surface ID at most once (`ground`, `coral`, `blue`, `gold`). Omitted surfaces keep their authored materials. Every override includes a three-channel linear RGB `pigment`. Use `diffuse` by itself, `mirror` with `probability`, or `ggx` with `roughness` and three-channel linear RGB `f0`. All material numbers range from zero to one.
+
+The editable tracer requires MIS (`--mis on`, the default). The CLI accepts `--bounces 1...8`. Use a fresh diagnostics directory for each capture. When the GPU accepts the edit, the diagnostic `capture.json` records the revision and resolved surfaces in slot order under `spheresMaterials`. GGX surfaces include both input roughness and effective alpha. Zero roughness selects delta reflection, and positive roughness below 0.01 shares the same effective floor. Positive input that rounds to zero is rejected. Ordinary captures omit this section.
+
 ### Time of Day
 
 **Time of Day** in Options applies to Aquarium and Ocean Drive. It defaults

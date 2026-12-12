@@ -33,9 +33,10 @@ func captureLayout(_ arguments: [String]) throws {
         }
     }
     let bounds = layout.bounds.integral
-    guard bounds.width * bounds.height <= 32_000_000,
-        let device = MTLCreateSystemDefaultDevice(),
-        let queue = device.makeCommandQueue(),
+    guard bounds.width * bounds.height <= 32_000_000 else { throw GridSetupError() }
+    let device = try requireOffscreenMetalDevice()
+    let queue = try requireOffscreenMetalQueue(device)
+    guard
         let world = SceneChoice.spheres.makeWorld(layout: layout),
         let combined = CGContext(
             data: nil, width: Int(bounds.width), height: Int(bounds.height),
