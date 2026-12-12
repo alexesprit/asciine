@@ -117,7 +117,7 @@ public final class AsciineView: ScreenSaverView {
         let materials = sceneDiagnostics.spheresMaterials
         let tracer = renderer?.pathTracer
         let active = renderer?.technique == .pathTracing
-        let completed = active && tracer != nil && tracer === materialFrameTracer ? renderedMaterialRevision : nil
+        let completed = active && tracer != nil && tracer === diagnosticFrameTracer ? renderedMaterialRevision : nil
         let summary: String
         if !active {
             summary =
@@ -135,6 +135,43 @@ public final class AsciineView: ScreenSaverView {
         var fields: [String: Any] = [
             "surfaces": materials.controls(), "active": active, "summary": summary,
             "requestedRevision": materials.revision,
+        ]
+        fields["renderedRevision"] = completed
+        return fields as NSDictionary
+    }
+
+    @objc public func applyDevelopmentLighting(_ payload: NSDictionary?) {
+        guard allowsStandaloneInteraction, sceneChoice == .spheres, let fields = payload as? [String: Any] else {
+            return
+        }
+        do {
+            try sceneDiagnostics.spheresLighting.apply(fields)
+        } catch {
+            log.error("Spheres lighting edit rejected: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    @objc public func developmentLightingDiagnostics() -> NSDictionary {
+        guard allowsStandaloneInteraction, sceneChoice == .spheres else { return [:] }
+        let edits = sceneDiagnostics.spheresLighting
+        let tracer = renderer?.pathTracer
+        let active = renderer?.technique == .pathTracing
+        let completed = active && tracer != nil && tracer === diagnosticFrameTracer ? renderedLightingRevision : nil
+        let summary: String
+        if !active {
+            summary =
+                renderer?.selection.fallbackReason.map { "Inactive. " + $0.message }
+                ?? "Inactive. Select Metal Path Trace in Playback."
+        } else if let failure = renderer?.traceSetupFailure {
+            summary = failure
+        } else if let completed {
+            summary =
+                completed == edits.revision ? "Lighting applied to the displayed frame." : "Lighting edits pending."
+        } else {
+            summary = "Awaiting a completed path-traced frame."
+        }
+        var fields: [String: Any] = [
+            "sources": edits.controls, "active": active, "summary": summary, "requestedRevision": edits.revision,
         ]
         fields["renderedRevision"] = completed
         return fields as NSDictionary
@@ -180,8 +217,9 @@ public final class AsciineView: ScreenSaverView {
     private var glyphStyleOverride: GlyphStyle?
     private var glyphFallback: String?
     private var sceneDiagnostics = DevelopmentSceneDiagnostics()
-    private weak var materialFrameTracer: PathTracer?
+    private weak var diagnosticFrameTracer: PathTracer?
     private var renderedMaterialRevision: UInt64?
+    private var renderedLightingRevision: UInt64?
     private var developmentPlayback = DevelopmentPlaybackOverrides()
     private var developmentPlaybackError: String?
     private var inspectionRequest = InspectionRequest()
@@ -1242,6 +1280,7 @@ public final class AsciineView: ScreenSaverView {
             }
             if let spheres = scene as? SpheresIndependentScene, allowsStandaloneInteraction {
                 spheres.materialEdits = sceneDiagnostics.spheresMaterials
+                spheres.lightingEdits = sceneDiagnostics.spheresLighting
             }
         }
         guard let scene = scene else { return .failed("The scene is unavailable.") }
@@ -1281,6 +1320,8 @@ public final class AsciineView: ScreenSaverView {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        // Standalone edits and frame encoding run synchronously on the host thread.
+        let lightingRevision = (scene as? SpheresIndependentScene)?.lightingEdits?.revision
         guard
             let cmd = renderer.draw(
                 scene: scene, pass: pass, present: nil,
@@ -1319,8 +1360,9 @@ public final class AsciineView: ScreenSaverView {
         front = nextSurface
         renderedTechnique = renderer.technique.rawValue
         let completedTracer = renderer.technique == .pathTracing ? renderer.pathTracer : nil
-        materialFrameTracer = completedTracer
+        diagnosticFrameTracer = completedTracer
         renderedMaterialRevision = completedTracer?.materialRevision
+        renderedLightingRevision = completedTracer != nil ? lightingRevision : nil
         if profileStages { timing?.gpuStages = renderer.gpuStages(for: cmd) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

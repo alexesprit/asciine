@@ -598,7 +598,7 @@ struct RaytraceCaptureCLITests {
         let authoredManifest =
             try JSONSerialization.jsonObject(
                 with: Data(contentsOf: authored.appendingPathComponent("capture.json"))) as? [String: Any]
-        #expect(authoredManifest?["spheresMaterials"] == nil)
+        #expect(authoredManifest?["spheresMaterials"] == nil && authoredManifest?["spheresLighting"] == nil)
         let editedManifest =
             try JSONSerialization.jsonObject(
                 with: Data(contentsOf: edited.appendingPathComponent("capture.json"))) as? [String: Any]
@@ -655,6 +655,83 @@ struct RaytraceCaptureCLITests {
                     return mixedRadiance[sample] != pureRadiance[sample]
                 })
         }
+    }
+
+    @Test func capturesEffectiveSpheresLightingTogetherWithMaterialOverrides() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-lighting-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("capture")
+        let result = try RenderCLIHelper.run([
+            "raytrace", "--scene", "spheres", "--mode", "path-tracing", "--size", "320x200", "--freeze",
+            "--samples", "4", "--bounces", "1", "--denoise", "off", "--trace-seed", "19",
+            "--diagnostics", folder.path, "--out", root.appendingPathComponent("frame.png").path,
+            "--spheres-materials", #"[{"surface":"ground","mode":"diffuse","pigment":[0.5,0.25,0.2]}]"#,
+            "--spheres-lighting",
+            #"{"primary":{"azimuth":45,"elevation":90,"color":[0.5,1,0],"intensity":2},"environment":{"enabled":false}}"#,
+        ])
+        try #require(result.status == 0, "\(result.stderr)")
+        let capture = try TemporalCapture(folder: folder)
+        let manifest =
+            try JSONSerialization.jsonObject(
+                with: Data(contentsOf: folder.appendingPathComponent("capture.json"))) as? [String: Any]
+        let lighting = try #require(manifest?["spheresLighting"] as? [String: [String: [Double]]])
+        #expect(lighting["primary"]?["direction"] == [0, 1, 0])
+        let rgb = try #require(lighting["primary"]?["linearRGB"])
+        #expect(rgb.count == 3 && abs(rgb[0] - 0.42808228) < 1e-6 && rgb[1] == 2 && rgb[2] == 0)
+        #expect(lighting["secondary"]?["direction"] == [0, 1, 0])
+        #expect(lighting["secondary"]?["linearRGB"] == [0, 0, 0])
+        #expect(lighting["environment"]?["skyLowLinearRGB"] == [0, 0, 0])
+        #expect(lighting["environment"]?["skyHighLinearRGB"] == [0, 0, 0])
+        #expect(manifest?["spheresMaterials"] != nil && capture.meta.version == 1)
+        let tags = try capture.u32Plane("tags.u32")
+        let effects = try capture.float4Plane("effects.f32")
+        let raw = try capture.float4Plane("raw-attributes.f32")
+        let directGround = tags.indices.filter { tags[$0] == 0x102 && effects[$0].x == 0 && effects[$0].w == 0 }
+        try #require(directGround.count > 10)
+        for cell in directGround {
+            let color = raw[cell]
+            #expect(abs(color.x * color.w - 0.21404114) < 1e-5)
+            #expect(abs(color.y * color.w - 0.5) < 1e-5)
+            #expect(color.z == 0)
+        }
+    }
+
+    @Test func rejectsInvalidSpheresLightingCapturesBeforePublishing() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-invalid-lighting-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let output = root.appendingPathComponent("frame.png")
+        let diagnostics = root.appendingPathComponent("diagnostics")
+        let valid = #"{"secondary":{"enabled":true}}"#
+        let cases: [(String, [String], String)] = [
+            ("[]", [], "JSON object"),
+            ("{}", [], "empty override"),
+            (#"{"environment":{"enabled":1}}"#, [], "enabled"),
+            (#"{"primary":{"intensity":1e400}}"#, [], "--spheres-lighting"),
+            (#"{"primary":{"intensity":-1e-500}}"#, [], "intensity"),
+            (#"{"primary":{"elevation":91}}"#, [], "elevation"),
+            (#"{"secondary":{"color":[0,true,1]}}"#, [], "color"),
+            (#"{"environment":{"skyLow":[0,0,-0.1]}}"#, [], "skyLow"),
+            (#"{"primary":{"direction":[0,1,0]}}"#, [], "direction"),
+            (valid, ["--spheres-lighting", valid], "Repeated option"),
+            (valid, ["--scene", "aquarium"], "requires an offscreen Spheres"),
+            (valid, ["--mode", "cpu"], "requires an offscreen Spheres"),
+            (valid, ["--window"], "requires an offscreen Spheres"),
+        ]
+        let common = [
+            "raytrace", "--scene", "spheres", "--mode", "path-tracing", "--size", "320x200", "--out", output.path,
+        ]
+        for (json, extra, message) in cases {
+            let result = try RenderCLIHelper.run(
+                common + ["--diagnostics", diagnostics.path, "--spheres-lighting", json] + extra)
+            #expect(result.status == 2 && result.stderr.contains(message), "\(result.stderr)")
+            #expect(!files.fileExists(atPath: output.path) && !files.fileExists(atPath: diagnostics.path))
+        }
+        let result = try RenderCLIHelper.run(common + ["--spheres-lighting", valid])
+        #expect(result.status == 2 && result.stderr.contains("with --diagnostics"))
     }
 
     @Test func rejectsInvalidSpheresMaterialCapturesBeforePublishing() throws {

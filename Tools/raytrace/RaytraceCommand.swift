@@ -128,6 +128,7 @@ struct RaytraceOptions {
     var aquariumDiagnostics: NSDictionary?
     var aquariumTraceOptions: ReefTraceOptions?
     private(set) var spheresMaterials: SpheresCaptureMaterials?
+    private(set) var spheresLighting: SpheresCaptureLighting?
     var benchmarkFrames: Int?
     var measureGlyphSwitch = false
     var measureRefit = false
@@ -399,6 +400,11 @@ struct RaytraceOptions {
                         }), fields.allValues.allSatisfy({ ($0 as? NSNumber)?.floatValue.isFinite == true })
                     else { throw offscreenFailure("Expected an Aquarium diagnostic multiplier JSON object.") }
                     aquariumDiagnostics = fields
+                case "--spheres-lighting":
+                    guard spheresLighting == nil else {
+                        throw offscreenFailure("Repeated option --spheres-lighting.")
+                    }
+                    spheresLighting = try SpheresCaptureLighting(json: value)
                 case "--spheres-materials":
                     guard spheresMaterials == nil else {
                         throw offscreenFailure("Repeated option --spheres-materials.")
@@ -479,12 +485,13 @@ struct RaytraceOptions {
                 "--camera-motion requires --benchmark-trial --freeze and excludes --motion-stress/--camera-z-offset.")
         }
         cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
-        if spheresMaterials != nil {
+        if spheresMaterials != nil || spheresLighting != nil {
+            let option = spheresMaterials != nil ? "--spheres-materials" : "--spheres-lighting"
             guard scene == .spheres, mode == .pathTracing, diagnostics != nil, !window, !benchmarkTrial,
                 soak == nil, !measureGlyphSwitch, !measureRefit
             else {
                 throw offscreenFailure(
-                    "--spheres-materials requires an offscreen Spheres --mode path-tracing capture with --diagnostics.")
+                    "\(option) requires an offscreen Spheres --mode path-tracing capture with --diagnostics.")
             }
         }
         guard !(window && benchmarkTrial), window || (frames == nil && windowFPS == 60),
@@ -736,6 +743,12 @@ final class RaytraceExperiment {
             }
             spheres.materialEdits = materials.edits
         }
+        if let lighting = options.spheresLighting {
+            guard let spheres = scene as? SpheresIndependentScene else {
+                throw offscreenFailure("--spheres-lighting requires the independent Spheres scene.")
+            }
+            spheres.lightingEdits = lighting.edits
+        }
         if options.requireAssets, !options.benchmarkTrial, let ocean = scene as? OceanDriveScene {
             for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
                 print("Loaded \(url.path)")
@@ -918,10 +931,14 @@ func runRaytrace(_ arguments: [String]) throws {
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
               Path tracing: [--samples N] [--bounces 1...8] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
-              Offscreen Spheres path tracing: [--spheres-materials JSON] requires --diagnostics and MIS on.
+              Offscreen Spheres path tracing (requires --diagnostics):
+                --spheres-materials JSON (requires MIS on)
                 JSON array of surface overrides (ground, coral, blue, gold). Each entry has surface, mode, and RGB pigment.
                 Modes: diffuse, mirror (probability), ggx and diffuse-ggx (roughness and RGB f0).
                 All material numbers are in [0, 1].
+                --spheres-lighting '{"primary":{"azimuth":45,"intensity":2},"environment":{"enabled":false}}'
+                Sources: primary, secondary, environment. Angular units are degrees, colors are sRGB.
+                Intensity: 0...16. Unspecified fields retain authored values.
               Non-Aquarium path tracing output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
               Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
               Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--firefly-filter on|off]
@@ -1063,6 +1080,7 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
     let width = options.width, height = options.height
     var pixels = [UInt8](repeating: 0, count: width * height * 4)
     var spheresMaterials: SpheresCaptureMaterials.Configuration?
+    var spheresLighting: SpheresCaptureLighting.Configuration?
     for frame in 0..<options.sequence {
         let camera = experiment.prepareFrame(options, index: frame)
         if options.referenceSamples != nil { experiment.raytracer?.resetHistory() }
@@ -1075,6 +1093,9 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
             if spheresMaterials == nil, let requested = options.spheresMaterials {
                 spheresMaterials = try requested.resolved(by: experiment.raytracer)
             }
+            if spheresLighting == nil, let requested = options.spheresLighting {
+                spheresLighting = try requested.resolved(by: experiment.raytracer)
+            }
             remaining -= samples
         }
         target.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
@@ -1086,7 +1107,7 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
         }
         let directory = options.diagnostics.map { options.sequence == 1 ? $0 : $0 + suffix }
         var reservedFolder: URL?
-        if spheresMaterials != nil, let directory {
+        if spheresMaterials != nil || spheresLighting != nil, let directory {
             var isDirectory: ObjCBool = false
             let parent = output.deletingLastPathComponent()
             guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDirectory),
@@ -1108,7 +1129,7 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
                 try saveRaytraceDiagnostics(
                     raytracer, device: target.device, metrics: experiment.metrics, folder: folder,
                     options: options, frame: frame, camera: camera, composite: output,
-                    spheresMaterials: spheresMaterials)
+                    spheresMaterials: spheresMaterials, spheresLighting: spheresLighting)
             } else {
                 try experiment.saveRasterDiagnostics(directory, target: target)
             }
@@ -1145,12 +1166,13 @@ private struct RaytraceCaptureManifest: Encodable {
     let composite: String
     let camera: [Float]
     let spheresMaterials: SpheresCaptureMaterials.Configuration?
+    let spheresLighting: SpheresCaptureLighting.Configuration?
 }
 
 private func saveRaytraceDiagnostics(
     _ raytracer: PathTracer, device: MTLDevice, metrics: GridMetrics, folder: URL,
     options: RaytraceOptions, frame: Int, camera: Camera, composite: URL,
-    spheresMaterials: SpheresCaptureMaterials.Configuration?
+    spheresMaterials: SpheresCaptureMaterials.Configuration?, spheresLighting: SpheresCaptureLighting.Configuration?
 ) throws {
     let data = try readTraceDiagnostics(raytracer, device: device)
     let baseNames = [
@@ -1236,7 +1258,7 @@ private func saveRaytraceDiagnostics(
         device: device.name, arguments: CommandLine.arguments, planes: names, composite: composite.path,
         camera: [camera.pos, camera.right, camera.up, camera.fwd].flatMap { [$0.x, $0.y, $0.z] }
             + [camera.focal, camera.aspect, camera.cx, camera.cy, camera.orthographic ? 1 : 0],
-        spheresMaterials: spheresMaterials
+        spheresMaterials: spheresMaterials, spheresLighting: spheresLighting
     )
     try writeSnapshotJSON(manifest, to: folder.appendingPathComponent("capture.json"))
 }

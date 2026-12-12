@@ -203,6 +203,20 @@ struct NativeHostTests {
         let first = try #require(renderer.pathTracer)
         let scene = try #require(Mirror(reflecting: view).children.first { $0.label == "scene" }?.value as? RenderScene)
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] as? NSNumber == 0)
+        #expect(view.developmentLightingDiagnostics()["renderedRevision"] as? NSNumber == 0)
+        let structure = first.acceleration.structure
+        func tracePipeline(_ tracer: PathTracer) -> MTLComputePipelineState? {
+            Mirror(reflecting: tracer).children.first { $0.label == "trace" }?.value as? MTLComputePipelineState
+        }
+        let pipeline = try #require(tracePipeline(first))
+        view.applyDevelopmentLighting(["secondary": ["enabled": true, "intensity": 2]])
+        let lightingPending = view.developmentLightingDiagnostics()
+        #expect(lightingPending["requestedRevision"] as? NSNumber == 1)
+        #expect(lightingPending["renderedRevision"] as? NSNumber == 0)
+        #expect(lightingPending["summary"] as? String == "Lighting edits pending.")
+        let sources = try #require(lightingPending["sources"] as? [String: [String: Any]])
+        #expect(sources["secondary"]?["enabled"] as? Bool == true)
+        #expect(sources["secondary"]?["intensity"] as? NSNumber == 2)
         view.applyDevelopmentMaterials([
             "surface": "coral", "mode": mode, "pigment": [0.8, 0.2, 0.3], "roughness": 0.4, "f0": [0.8, 0.3, 0.1],
         ])
@@ -217,6 +231,11 @@ struct NativeHostTests {
         #expect((coral["pigment"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.2, 0.3])
         view.animateOneFrame()
         #expect(renderer.pathTracer === first)
+        #expect(first.acceleration.structure === structure)
+        #expect(renderer.pathTracer.flatMap(tracePipeline) === pipeline)
+        #expect(view.developmentLightingDiagnostics()["renderedRevision"] as? NSNumber == 1)
+        #expect(
+            view.developmentLightingDiagnostics()["summary"] as? String == "Lighting applied to the displayed frame.")
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] as? NSNumber == 1)
         select(8)
         let eight = try #require(renderer.pathTracer)
@@ -240,6 +259,8 @@ struct NativeHostTests {
         let rasterAttributes = try #require(renderer.rasterTextures?.attributes)
         #expect(view.developmentMaterialDiagnostics()["active"] as? Bool == false)
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] == nil)
+        #expect(view.developmentLightingDiagnostics()["active"] as? Bool == false)
+        #expect(view.developmentLightingDiagnostics()["renderedRevision"] == nil)
         select(16, technique: "raster")
         #expect(renderer.pathTracer == nil)
         #expect(renderer.rasterTextures?.attributes === rasterAttributes)
@@ -258,13 +279,16 @@ struct NativeHostTests {
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] as? NSNumber == 1)
         #expect(Settings.values.technique == .pathTracing)
         #expect(try Data(contentsOf: settingsFile) == storedSettings)
+        #expect(view.developmentLightingDiagnostics()["renderedRevision"] as? NSNumber == 1)
         Settings.apply(["scene": "aquarium"])
         view.restartSimulation()
         #expect(view.developmentMaterialDiagnostics()["surfaces"] == nil)
+        #expect(view.developmentLightingDiagnostics()["sources"] == nil)
         Settings.apply(["scene": "spheres"])
         view.restartSimulation()
         view.animateOneFrame()
         #expect(view.developmentMaterialDiagnostics()["renderedRevision"] as? NSNumber == 0)
+        #expect(view.developmentLightingDiagnostics()["renderedRevision"] as? NSNumber == 0)
     }
 
     @Test func developmentPlaybackIsIndependentOfOceanDiagnostics() throws {

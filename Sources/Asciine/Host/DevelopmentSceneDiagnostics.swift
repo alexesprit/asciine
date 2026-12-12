@@ -18,11 +18,13 @@ struct DevelopmentSceneDiagnostics {
     private(set) var flyCamera = FlyCamera()
     private var sceneChoice: SceneChoice?
     private(set) var spheresMaterials = SpheresMaterialEdits()
+    private(set) var spheresLighting = SpheresLightingEdits()
 
     mutating func selectScene(_ choice: SceneChoice) {
         guard sceneChoice != choice else { return }
         flyCamera.reset()
         spheresMaterials = SpheresMaterialEdits()
+        spheresLighting = SpheresLightingEdits()
         sceneChoice = choice
     }
 

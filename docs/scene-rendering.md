@@ -406,6 +406,55 @@ The option accepts a nonempty JSON array for offscreen Spheres path-traced captu
 
 The editable tracer requires MIS (`--mis on`, the default). The CLI accepts `--bounces 1...8`. Use a fresh diagnostics directory for each capture. When the GPU accepts the edit, the diagnostic `capture.json` records the revision and resolved surfaces in slot order under `spheresMaterials`. GGX surfaces include both input roughness and effective alpha. Zero roughness makes the GGX lobe a delta, and positive roughness below 0.01 shares the same effective floor. Positive input that rounds to zero is rejected. Ordinary captures omit this section.
 
+### Edit Spheres lighting
+
+Open the standalone development sidebar, select **Metal Path Trace** in
+**Playback**, and use **Lighting** to choose the primary directional light,
+secondary directional light, or environment. The secondary light starts
+disabled. Both directional lights point from the surface toward the light.
+Azimuth runs from +Z toward +X through 0–360°, with 0° and 360° equivalent.
+Elevation runs from −90° (down) to +90° (up). Both sliders use 0.5° increments
+for edits. The authored direction retains its full precision until edited.
+
+The color wells edit sRGB colors. The editor converts the RGB channels to
+linear light before multiplying them by intensity. Intensity spans 0–16× in
+0.05× increments. Environment intensity scales both ends of the gradient.
+Disabling a source supplies zero radiance to both direct and reflected
+transport where that source contributes. Its editor values remain available
+when it is enabled again. **Reset Lighting** restores the exact authored
+lighting and the default editor values.
+
+Edits stay in the standalone Spheres session. A completed path-traced frame
+updates the inspector's applied status. Multiple edits before rendering use
+the latest values. Changes to effective lighting clear transport and glyph
+history through the trace input's reset callback. Editing an inactive source
+retains history while its radiance is zero.
+
+#### Capture Spheres lighting overrides
+
+Pass a nonempty JSON object with any of `primary`, `secondary`, and
+`environment` to `--spheres-lighting` in an offscreen Spheres
+`--mode path-tracing` capture with `--diagnostics`. The directional fields are
+`enabled`, `azimuth`, `elevation`, `color`, and `intensity`. The environment
+fields are `enabled`, `skyLow`, `skyHigh`, and `intensity`. Enabled values are
+JSON booleans. Colors are three sRGB channels in [0, 1], and angles and
+intensity use the inspector's ranges without slider rounding. Omitted fields
+keep their authored values.
+
+```sh
+build/asciine-render raytrace --scene spheres --mode path-tracing --freeze \
+  --samples 4 --bounces 2 --trace-seed 7 --denoise off \
+  --spheres-lighting '{"primary":{"azimuth":45,"elevation":55,"color":[1,0.8,0.6],"intensity":2},"environment":{"enabled":false}}' \
+  --spheres-materials '[{"surface":"ground","mode":"diffuse","pigment":[0.4,0.45,0.5]}]' \
+  --diagnostics build/spheres-lighting --out build/spheres-lighting.png
+```
+
+Use a fresh diagnostics directory. With lighting overrides, version 1 of
+`capture.json` includes `spheresLighting` with both normalized directions and
+the effective linear RGB values of the directional lights and gradient.
+Zero RGB marks a source with no radiance. Without the option, the manifest
+omits `spheresLighting`.
+
 ### Time of Day
 
 **Time of Day** in Options applies to Aquarium and Ocean Drive. It defaults
