@@ -45,6 +45,7 @@ package final class DevelopmentWindowController: NSObject, NSWindowDelegate, NSA
             playback,
             DevelopmentCameraSection(saverView: saverView),
             DevelopmentMaterialsSection(saverView: saverView),
+            DevelopmentLightingSection(saverView: saverView),
             CivilTimeDiagnosticsSection(
                 saverView: saverView, initial: initialDiagnostics.timeOfDay, sidebarWidth: Self.sidebarWidth),
             AquariumDiagnosticsSection(saverView: saverView, sidebarWidth: Self.sidebarWidth),

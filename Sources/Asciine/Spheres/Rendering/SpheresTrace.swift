@@ -28,6 +28,8 @@ struct SpheresTraceSurface {
 }
 
 extension SpheresScene: PathTracingScene {
+    static let authoredTraceLighting = TraceLighting(direction: SpheresScene.light)
+
     var pathTracing: PathTracingScene? { self }
 
     private static func traceTag(_ index: Int) -> UInt32 { (UInt32(index + 1) << 8) | 2 }
@@ -39,9 +41,18 @@ extension SpheresScene: PathTracingScene {
                 indices: mesh.indices, faces: Array(repeating: TraceFace(), count: mesh.indices.count / 3))
         }
         let surfaces = SpheresTraceSurface.authored
-        let edits = (self as? SpheresIndependentScene)?.materialEdits
+        let independent = self as? SpheresIndependentScene
+        let edits = independent?.materialEdits
+        let lightingEdits = independent?.lightingEdits
+        // The renderer creates a fresh input for each tracer. Compare against the
+        // lighting sampled by the last encode to coalesce edits before the next one.
+        var previousLighting: TraceLighting?
+        let needsHistoryReset: (() -> Bool)? = lightingEdits.map { edits in
+            { previousLighting.map { $0 != edits.lighting } ?? false }
+        }
         return TraceScene(
             meshes: meshes, materials: surfaces.map(\.material),
+            needsHistoryReset: needsHistoryReset,
             materialEdits: edits.map { edits in
                 TraceMaterialSource(editableSlots: Set(surfaces.indices), snapshot: edits.snapshot)
             },
@@ -55,6 +66,11 @@ extension SpheresScene: PathTracingScene {
                         linear: matrix_identity_float3x3 * radius, normal: matrix_identity_float3x3, id: UInt64(index))
                 }
             },
-            lighting: { TraceLighting(direction: SpheresScene.light) })
+            lighting: {
+                guard let lightingEdits else { return Self.authoredTraceLighting }
+                let lighting = lightingEdits.lighting
+                previousLighting = lighting
+                return lighting
+            })
     }
 }

@@ -78,6 +78,51 @@ private func checkRenderInspectorControl(in content: NSView, view: AsciineView) 
     print("Development Inspector picker switching passed.")
 }
 
+private func checkLightingControls(in content: NSView, view: AsciineView) {
+    func control<T: NSControl>(_ label: String, as _: T.Type) -> T? {
+        allViews(content).compactMap { $0 as? T }.first { $0.accessibilityLabel() == label }
+    }
+    func send(_ control: NSControl) {
+        guard let action = control.action, NSApp.sendAction(action, to: control.target, from: control)
+        else { fail("Missing action for a Lighting control.") }
+    }
+    guard let picker = control("Lighting source", as: NSPopUpButton.self) else {
+        fail("Missing Lighting source picker.")
+    }
+    picker.selectItem(withTitle: "Primary Directional")
+    send(picker)
+    guard let well = control("Directional color", as: NSColorWell.self), well.isEnabled,
+        !well.isHiddenOrHasHiddenAncestor,
+        let azimuth = control("Azimuth", as: NSSlider.self), !azimuth.isHiddenOrHasHiddenAncestor
+    else { fail("Missing primary directional controls.") }
+    well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 1, alpha: 1)
+    send(well)
+    func sources() -> [String: [String: Any]] {
+        view.developmentLightingDiagnostics()["sources"] as? [String: [String: Any]] ?? [:]
+    }
+    guard let color = sources()["primary"]?["color"] as? [NSNumber], color.count == 3,
+        abs(color[0].doubleValue - 0.5) < 1e-6, abs(color[1].doubleValue - 0.25) < 1e-6,
+        abs(color[2].doubleValue - 1) < 1e-6
+    else { fail("Spheres color well did not update the primary light's sRGB channels.") }
+    picker.selectItem(withTitle: "Secondary Directional")
+    send(picker)
+    guard let enabled = control("Lighting enabled", as: NSButton.self), enabled.state == .off
+    else { fail("Secondary directional light did not start disabled.") }
+    enabled.state = .on
+    send(enabled)
+    guard sources()["secondary"]?["enabled"] as? Bool == true else { fail("Secondary light toggle did not apply.") }
+    picker.selectItem(withTitle: "Environment")
+    send(picker)
+    guard azimuth.isHiddenOrHasHiddenAncestor,
+        let sky = control("Sky low color", as: NSColorWell.self), !sky.isHiddenOrHasHiddenAncestor
+    else { fail("Environment source did not show its gradient controls.") }
+    guard let reset = allViews(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == "Reset Lighting" })
+    else { fail("Missing Reset Lighting button.") }
+    send(reset)
+    guard sources()["secondary"]?["enabled"] as? Bool == false else { fail("Lighting reset did not restore defaults.") }
+    print("Development Spheres Lighting controls passed.")
+}
+
 private func checkMaterialModelControl(in content: NSView) {
     let popups = allViews(content).compactMap { $0 as? NSPopUpButton }
     guard let surface = popups.first(where: { $0.accessibilityLabel() == "Editable surface" }),
@@ -883,6 +928,7 @@ private func checkDevelopmentWindowLifecycle(foreground: Bool) {
             view.framesDrawn > beforePT
         else { fail("Sidebar technique switch did not engage Metal path tracing.") }
         checkMaterialModelControl(in: contentView)
+        checkLightingControls(in: contentView, view: view)
         techniquePopup.selectItem(withTitle: RenderTechnique.rasterization.title)
         NSApp.sendAction(techniqueAction, to: techniquePopup.target, from: techniquePopup)
         view.animateOneFrame()
