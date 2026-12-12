@@ -24,7 +24,7 @@ struct SpheresCaptureLighting {
     let edits = SpheresLightingEdits()
 
     init(json: String) throws {
-        guard let sources = try? JSONDecoder().decode([String: [String: Field]].self, from: Data(json.utf8))
+        guard let sources = try? decodeSpheresCaptureJSON([String: [String: Field]].self, from: json)
         else { throw offscreenFailure("--spheres-lighting expects a JSON object with light source overrides.") }
         do {
             try edits.apply(sources.mapValues { $0.mapValues(\.value) })

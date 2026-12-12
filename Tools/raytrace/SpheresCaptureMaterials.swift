@@ -26,7 +26,7 @@ struct SpheresCaptureMaterials {
     let edits = SpheresMaterialEdits()
 
     init(json: String) throws {
-        guard let overrides = try? JSONDecoder().decode([[String: Field]].self, from: Data(json.utf8)),
+        guard let overrides = try? decodeSpheresCaptureJSON([[String: Field]].self, from: json),
             !overrides.isEmpty
         else { throw offscreenFailure("--spheres-materials expects a nonempty JSON array of override objects.") }
         var surfaces = Set<SpheresTraceSurface.ID>()

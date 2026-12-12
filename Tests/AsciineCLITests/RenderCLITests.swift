@@ -708,6 +708,9 @@ struct RaytraceCaptureCLITests {
         let valid = #"{"secondary":{"enabled":true}}"#
         let cases: [(String, [String], String)] = [
             ("[]", [], "JSON object"),
+            (#"{"primary":{"enabled":true,"enabled":"wrong"}}"#, [], "JSON object"),
+            (#"{"primary":{"enabled":true,},}"#, [], "JSON object"),
+            (#"{"primary":{"color":[0,1,0,]}}"#, [], "JSON object"),
             ("{}", [], "empty override"),
             (#"{"environment":{"enabled":1}}"#, [], "enabled"),
             (#"{"primary":{"intensity":1e400}}"#, [], "--spheres-lighting"),
@@ -745,6 +748,11 @@ struct RaytraceCaptureCLITests {
         let combinations: [(String, [String], String)] = [
             ("{", [], "nonempty JSON array"),
             ("[]", [], "nonempty JSON array"),
+            (
+                #"[{"surface":"ground","mode":"diffuse","m\u006fde":"unknown","pigment":[0,0,0]}]"#,
+                [], "nonempty JSON array"
+            ),
+            (#"[{"surface":"ground","mode":"diffuse","pigment":[0,0,0],},]"#, [], "nonempty JSON array"),
             (#"[{"surface":"unknown","mode":"diffuse","pigment":[0,0,0]}]"#, [], "'unknown'"),
             (#"[{"surface":"ground","mode":"diffuse","pigment":[true,0,0]}]"#, [], "pigment"),
             (#"[{"surface":"ground","mode":"mirror","pigment":[0,0,0],"probability":-1}]"#, [], "probability"),

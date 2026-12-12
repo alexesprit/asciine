@@ -404,6 +404,8 @@ build/asciine-render raytrace --scene spheres --mode path-tracing --freeze \
 
 The option accepts a nonempty JSON array for offscreen Spheres path-traced captures with `--diagnostics`. Use each surface ID at most once (`ground`, `coral`, `blue`, `gold`). Omitted surfaces keep their authored materials. Every override includes a three-channel linear RGB `pigment`. Use `diffuse` by itself, `mirror` with `probability`, or `ggx` or `diffuse-ggx` with `roughness` and three-channel linear RGB `f0`. All material numbers range from zero to one.
 
+Both Spheres override options reject duplicate JSON object keys and trailing commas.
+
 The editable tracer requires MIS (`--mis on`, the default). The CLI accepts `--bounces 1...8`. Use a fresh diagnostics directory for each capture. When the GPU accepts the edit, the diagnostic `capture.json` records the revision and resolved surfaces in slot order under `spheresMaterials`. GGX surfaces include both input roughness and effective alpha. Zero roughness makes the GGX lobe a delta, and positive roughness below 0.01 shares the same effective floor. Positive input that rounds to zero is rejected. Ordinary captures omit this section.
 
 ### Edit Spheres lighting
