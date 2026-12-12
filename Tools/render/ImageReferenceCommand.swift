@@ -80,9 +80,8 @@ func runImageReference(_ arguments: [String]) throws {
     guard width >= 16, height >= 16, width <= 16384, height <= 16384, width * height <= 16_000_000 else {
         throw offscreenFailure("Scaled output must be at least 16x16, at most 16384 per side and 16 million pixels.")
     }
-    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-        throw offscreenFailure("No Metal device or command queue.")
-    }
+    let device = try requireOffscreenMetalDevice()
+    let queue = try requireOffscreenMetalQueue(device)
     let size = CGSize(width: width, height: height)
     let metrics = GridMetrics(
         pixels: size, cellWidth: GridMetrics.cellWidth(pixels: size, scale: options.scale, cellScale: options.cellScale)

@@ -1,3 +1,20 @@
+# Gate all requested goals together so parallel verification shares one build graph.
+METAL_VERIFICATION := ci check test-all test-metal test-host check-host check-raytrace check-raytrace-host \
+	check-reef check-spheres check-ocean-drive check-image-reference check-visual
+METAL_GOALS := $(filter $(METAL_VERIFICATION),$(MAKECMDGOALS))
+ifeq ($(METAL_PREFLIGHT),passed)
+METAL_GOALS :=
+endif
+
+ifneq ($(METAL_GOALS),)
+.PHONY: $(MAKECMDGOALS) dispatch-metal-verification
+$(MAKECMDGOALS): dispatch-metal-verification
+
+dispatch-metal-verification:
+	sh Tools/testing/check-metal.sh
+	$(MAKE) METAL_PREFLIGHT=passed $(MAKECMDGOALS)
+else
+
 NAME := Asciine
 MIN_OS := 13.0
 ARCHS ?= arm64
@@ -40,6 +57,7 @@ help:
 		'Environment:' \
 		'  make bootstrap          Install Homebrew dev tools (Brewfile), locked uv dev environment, and Git hooks' \
 		'  make doctor             Check required and optional development prerequisites' \
+		'  make check-metal-access Check runtime Metal device and command queue access' \
 		'  make help               Show this command summary' \
 		'' \
 		'Development:' \
@@ -117,3 +135,5 @@ bootstrap:
 
 clean:
 	rm -rf $(TOOLS_DIR)
+
+endif

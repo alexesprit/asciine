@@ -15,6 +15,7 @@ The SwiftPM package targets macOS 14 and uses Swift 5 language mode. The native 
 | --- | --- |
 | `swift test` | Debug headless tests. No shader libraries, device, window, or saver bundle required. |
 | `make test` | Optimized headless tests. |
+| `make check-metal-access` | Check runtime Metal device and command queue access in the current process context. |
 | `swift test list` | Test identifiers for the current checkout and toolchain. |
 | `swift test --filter AsciineEngineTests` | Engine tests without CLI or benchmark targets executing. |
 | `make test-metal` | Required offscreen GPU integration. Builds the native shader libraries and runs the selected Swift Testing suite. |
@@ -41,6 +42,8 @@ Engine tests use `@testable import AsciineEngine` and put files under the corres
 Name suites after their scene or production type and tests after the expected behavior. Keep test support scene-local until another test needs the same support.
 
 ## Metal and host coverage
+
+`make ci` and the required GPU verification targets run the Metal access probe before building. Run `make check-metal-access` directly to check a restricted execution environment before starting a capture. `make doctor` checks the Metal compiler, which can work even when the process cannot use a GPU. If the probe cannot find a device or create a queue, rerun the GPU command in a macOS session with access to a Metal GPU. If the probe cannot compile, check the selected Xcode and writable temporary storage. SwiftPM caches and native build products still need writable locations. Headless `make test`, `swift test`, and offline `make check-snapshot-inspect` do not require runtime Metal access.
 
 `make shaders` builds the native libraries in `build/Shaders/`. The Metal suite stages that directory beside its Xcode SwiftPM test executable for the duration of the run. It uses the normal bundle-relative production loader. The Make build includes both the current and legacy variants. The suite verifies both variants load and create pipelines and uses the variant selected by the running OS for rendering.
 

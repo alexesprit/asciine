@@ -568,6 +568,151 @@ struct OceanAssetCLITests {
         if: ProcessInfo.processInfo.environment["ASCIINE_RENDER_BIN"] != nil,
         "Run make check-raytrace to enable render CLI tests"))
 struct RaytraceCaptureCLITests {
+    @Test func recordsAcceptedSpheresMaterialsAndKeepsVersionOneReadable() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-materials-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let overrides = """
+            [
+                {"surface":"ground","mode":"diffuse","pigment":[0.8,0.18,0.33]},
+                {"surface":"blue","mode":"ggx","pigment":[0.3,0.6,0.9],"roughness":0,"f0":[0.2,0.4,0.6]},
+                {"surface":"gold","mode":"ggx","pigment":[0.8,0.7,0.3],"roughness":0.003,"f0":[0.9,0.2,0.4]}
+            ]
+            """
+        let common = [
+            "raytrace", "--scene", "spheres", "--mode", "path-tracing", "--size", "320x200", "--freeze",
+            "--samples", "4", "--bounces", "2", "--denoise", "off", "--trace-seed", "19",
+        ]
+        let authored = root.appendingPathComponent("authored")
+        let edited = root.appendingPathComponent("edited")
+        for (folder, extra) in [(authored, []), (edited, ["--spheres-materials", overrides])] {
+            let result = try RenderCLIHelper.run(
+                common + ["--diagnostics", folder.path, "--out", folder.appendingPathExtension("png").path] + extra)
+            try #require(result.status == 0, "\(result.stderr)")
+        }
+        let authoredCapture = try TemporalCapture(folder: authored)
+        let editedCapture = try TemporalCapture(folder: edited)
+        #expect(authoredCapture.meta.version == 1 && editedCapture.meta.version == 1)
+        let authoredManifest =
+            try JSONSerialization.jsonObject(
+                with: Data(contentsOf: authored.appendingPathComponent("capture.json"))) as? [String: Any]
+        #expect(authoredManifest?["spheresMaterials"] == nil)
+        let editedManifest =
+            try JSONSerialization.jsonObject(
+                with: Data(contentsOf: edited.appendingPathComponent("capture.json"))) as? [String: Any]
+        let materials = try #require(editedManifest?["spheresMaterials"] as? [String: Any])
+        let surfaces = try #require(materials["surfaces"] as? [[String: Any]])
+        try #require(surfaces.count == 4)
+        #expect(materials["revision"] as? Int == 3)
+        #expect(surfaces.compactMap { $0["slot"] as? Int } == [0, 1, 2, 3])
+        #expect(surfaces.compactMap { $0["surface"] as? String } == ["ground", "coral", "blue", "gold"])
+        #expect(surfaces.compactMap { $0["overridden"] as? Bool } == [true, false, true, true])
+        #expect(surfaces.compactMap { $0["mode"] as? String } == ["diffuse", "diffuse", "ggx", "ggx"])
+        #expect((surfaces[0]["pigment"] as? [NSNumber])?.map(\.floatValue) == [0.8, 0.18, 0.33])
+        #expect(
+            (surfaces[1]["pigment"] as? [NSNumber])?.map(\.floatValue) == [
+                Float(241) / 255, Float(119) / 255, Float(77) / 255,
+            ])
+        #expect((surfaces[2]["effectiveAlpha"] as? NSNumber)?.floatValue == 0)
+        #expect((surfaces[3]["roughness"] as? NSNumber)?.floatValue == 0.003)
+        #expect((surfaces[3]["f0"] as? [NSNumber])?.map(\.floatValue) == [0.9, 0.2, 0.4])
+        let alpha = try #require(surfaces[3]["effectiveAlpha"] as? NSNumber).floatValue
+        #expect(abs(alpha - 0.0001) < 1e-9)
+
+        let tags = try editedCapture.u32Plane("tags.u32")
+        #expect(tags == (try authoredCapture.u32Plane("tags.u32")))
+        #expect(try editedCapture.u32Plane("material-slots.u32") == authoredCapture.u32Plane("material-slots.u32"))
+        let ground = tags.indices.filter { tags[$0] == 0x102 }
+        try #require(!ground.isEmpty)
+        let editedCells = try editedCapture.rawPlane("cells.rgba8")
+        let authoredCells = try authoredCapture.rawPlane("cells.rgba8")
+        #expect(
+            ground.contains { cell in
+                let rgb = cell * 4..<(cell * 4 + 3)
+                return editedCells[rgb] != authoredCells[rgb]
+            })
+    }
+
+    @Test func rejectsInvalidSpheresMaterialCapturesBeforePublishing() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-invalid-materials-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let output = root.appendingPathComponent("frame.png")
+        let diagnostics = root.appendingPathComponent("diagnostics")
+        let valid = #"[{"surface":"ground","mode":"diffuse","pigment":[0.1,0.2,0.3]}]"#
+        let combinations: [(String, [String], String)] = [
+            ("{", [], "nonempty JSON array"),
+            ("[]", [], "nonempty JSON array"),
+            (#"[{"surface":"unknown","mode":"diffuse","pigment":[0,0,0]}]"#, [], "'unknown'"),
+            (#"[{"surface":"ground","mode":"diffuse","pigment":[true,0,0]}]"#, [], "pigment"),
+            (#"[{"surface":"ground","mode":"mirror","pigment":[0,0,0],"probability":-1}]"#, [], "probability"),
+            (#"[{"surface":"ground","mode":"ggx","pigment":[0,0,0],"roughness":1.1,"f0":[1,1,1]}]"#, [], "roughness"),
+            (
+                #"[{"surface":"ground","mode":"ggx","pigment":[0,0,0],"roughness":1e-50,"f0":[1,1,1]}]"#,
+                [], "Positive roughness is too small"
+            ),
+            (
+                #"[{"surface":"ground","mode":"ggx","pigment":[0,0,0],"roughness":1e-325,"f0":[1,1,1]}]"#, [],
+                "roughness"
+            ),
+            (#"[{"surface":"ground","mode":"ggx","pigment":[0,0,0],"roughness":0.1,"f0":[1,1]}]"#, [], "f0"),
+            (#"[{"surface":"ground","mode":"diffuse","pigment":[0,0,0],"probability":0}]"#, [], "Unexpected field"),
+            ("[\(valid.dropFirst().dropLast()),\(valid.dropFirst().dropLast())]", [], "repeats surface"),
+            (valid, ["--spheres-materials", valid], "Repeated option"),
+            (valid, ["--scene", "aquarium"], "requires an offscreen Spheres"),
+            (valid, ["--mode", "cpu"], "requires an offscreen Spheres"),
+            (valid, ["--window"], "requires an offscreen Spheres"),
+            (valid, ["--bounces", "0"], "Invalid value for --bounces"),
+            (valid, ["--mis", "off"], "GGX transport requires MIS"),
+        ]
+        let common = ["raytrace", "--mode", "path-tracing", "--size", "320x200", "--out", output.path]
+        for (json, extra, message) in combinations {
+            let result = try RenderCLIHelper.run(
+                common + ["--diagnostics", diagnostics.path, "--spheres-materials", json] + extra)
+            #expect(result.status == 2 && result.stderr.contains(message), "\(result.stderr)")
+            #expect(!files.fileExists(atPath: output.path) && !files.fileExists(atPath: diagnostics.path))
+        }
+        let result = try RenderCLIHelper.run(common + ["--spheres-materials", valid])
+        #expect(result.status == 2 && result.stderr.contains("with --diagnostics"))
+        #expect(!files.fileExists(atPath: output.path))
+    }
+
+    @Test func retryWithAnExistingDiagnosticsDirectoryPreservesTheOverrideCapture() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("asciine-material-retry-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let output = root.appendingPathComponent("frame.png")
+        let diagnostics = root.appendingPathComponent("diagnostics")
+        let arguments = [
+            "raytrace", "--mode", "path-tracing", "--size", "320x200", "--freeze", "--denoise", "off",
+        ]
+        let destinations = ["--out", output.path, "--diagnostics", diagnostics.path]
+        let first = try RenderCLIHelper.run(
+            arguments + destinations + [
+                "--spheres-materials", #"[{"surface":"ground","mode":"diffuse","pigment":[1,0,0]}]"#,
+            ])
+        try #require(first.status == 0, "\(first.stderr)")
+        let capture = try TemporalCapture(folder: diagnostics)
+        let paths =
+            capture.meta.planes.map { diagnostics.appendingPathComponent($0) }
+            + [diagnostics.appendingPathComponent("capture.json"), output]
+        let original = try paths.map { try Data(contentsOf: $0) }
+
+        let newEdit = ["--spheres-materials", #"[{"surface":"ground","mode":"diffuse","pigment":[0,1,0]}]"#]
+        let retry = try RenderCLIHelper.run(arguments + destinations + newEdit)
+        #expect(retry.status == 2 && retry.stderr.contains("Could not create new directory"))
+        #expect(try paths.map { try Data(contentsOf: $0) } == original)
+
+        let freshDiagnostics = root.appendingPathComponent("fresh")
+        let invalidOutput = ["--out", diagnostics.path, "--diagnostics", freshDiagnostics.path]
+        let failed = try RenderCLIHelper.run(arguments + invalidOutput + newEdit)
+        #expect(failed.status == 2 && failed.stderr.contains("PNG"))
+        #expect(!files.fileExists(atPath: freshDiagnostics.path))
+    }
+
     @Test func reportsFireflyFilterRequestAndEffectiveState() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("asciine-firefly-\(UUID().uuidString)")

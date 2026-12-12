@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// Requested overrides for one standalone Spheres session. The trace adapter maps IDs to slots.
@@ -9,6 +10,11 @@ final class SpheresMaterialEdits {
     private struct Edit: Equatable {
         let mode: Mode
         let values: TraceMaterialOverride
+    }
+
+    private struct InvalidOverride: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
 
     private var edits: [SpheresTraceSurface.ID: Edit] = [:]
@@ -29,32 +35,68 @@ final class SpheresMaterialEdits {
         if fields["action"] as? String == "resetAll" {
             guard !edits.isEmpty else { return }
             edits.removeAll()
-        } else {
+        } else if fields["mode"] as? String == "authored" {
             guard let rawID = fields["surface"] as? String, let id = SpheresTraceSurface.ID(rawValue: rawID),
-                let rawMode = fields["mode"] as? String
+                edits.removeValue(forKey: id) != nil
             else { return }
-            if rawMode == "authored" {
-                guard edits.removeValue(forKey: id) != nil else { return }
-            } else {
-                guard let mode = Mode(rawValue: rawMode), let pigment = Self.rgb(fields["pigment"]) else { return }
-                let reflection: TraceReflection
-                switch mode {
-                case .diffuse: reflection = .mirror(0)
-                case .mirror:
-                    guard let probability = Self.unit(fields["probability"]) else { return }
-                    reflection = .mirror(probability)
-                case .ggx:
-                    guard let roughness = Self.unit(fields["roughness"]), let f0 = Self.rgb(fields["f0"]) else {
-                        return
-                    }
-                    reflection = .ggx(roughness: roughness, f0: f0)
-                }
-                let edit = Edit(mode: mode, values: TraceMaterialOverride(pigment: pigment, reflection: reflection))
-                guard edits[id] != edit else { return }
-                edits[id] = edit
-            }
+        } else {
+            _ = try? applyOverride(fields, strict: false)
+            return
         }
         publish()
+    }
+
+    /// Applies an explicit override. Strict input rejects booleans and fields outside the selected mode.
+    func applyOverride(_ fields: [String: Any], strict: Bool) throws -> SpheresTraceSurface.ID {
+        guard let rawID = fields["surface"] as? String, let id = SpheresTraceSurface.ID(rawValue: rawID) else {
+            let ids = SpheresTraceSurface.authored.map { $0.id.rawValue }.joined(separator: ", ")
+            throw InvalidOverride(message: "Expected surface to be one of \(ids).")
+        }
+        guard let rawMode = fields["mode"] as? String, let mode = Mode(rawValue: rawMode) else {
+            throw InvalidOverride(message: "Expected mode to be diffuse, mirror, or ggx.")
+        }
+        guard let pigment = Self.rgb(fields["pigment"], strict: strict) else {
+            throw InvalidOverride(message: "Expected pigment to be three finite linear RGB numbers in [0, 1].")
+        }
+        let reflection: TraceReflection
+        let reflectionFields: Set<String>
+        switch mode {
+        case .diffuse:
+            reflection = .mirror(0)
+            reflectionFields = []
+        case .mirror:
+            guard let probability = Self.unit(fields["probability"], strict: strict) else {
+                throw InvalidOverride(message: "Expected probability to be a finite number in [0, 1].")
+            }
+            reflection = .mirror(probability)
+            reflectionFields = ["probability"]
+        case .ggx:
+            let requestedRoughness = fields["roughness"] as? NSNumber
+            guard let roughness = Self.unit(requestedRoughness, strict: strict) else {
+                throw InvalidOverride(message: "Expected roughness to be a finite number in [0, 1].")
+            }
+            if strict, roughness == 0, requestedRoughness?.compare(0) == .orderedDescending {
+                throw InvalidOverride(message: "Positive roughness is too small to represent as a Float.")
+            }
+            guard let f0 = Self.rgb(fields["f0"], strict: strict) else {
+                throw InvalidOverride(message: "Expected f0 to be three finite linear RGB numbers in [0, 1].")
+            }
+            reflection = .ggx(roughness: roughness, f0: f0)
+            reflectionFields = ["roughness", "f0"]
+        }
+        if strict,
+            let key = fields.keys.sorted().first(where: {
+                !["surface", "mode", "pigment"].contains($0) && !reflectionFields.contains($0)
+            })
+        {
+            throw InvalidOverride(message: "Unexpected field '\(key)' for mode \(mode.rawValue).")
+        }
+        let edit = Edit(mode: mode, values: TraceMaterialOverride(pigment: pigment, reflection: reflection))
+        if edits[id] != edit {
+            edits[id] = edit
+            publish()
+        }
+        return id
     }
 
     func controls() -> [[String: Any]] {
@@ -77,14 +119,17 @@ final class SpheresMaterialEdits {
         }
     }
 
-    private static func unit(_ value: Any?) -> Float? {
-        guard let value = (value as? NSNumber)?.doubleValue, (0...1).contains(value) else { return nil }
-        return Float(value)
+    private static func unit(_ value: Any?, strict: Bool) -> Float? {
+        guard let number = value as? NSNumber, !strict || CFGetTypeID(number) != CFBooleanGetTypeID(),
+            (0...1).contains(number.doubleValue)
+        else { return nil }
+        return Float(number.doubleValue)
     }
 
-    private static func rgb(_ value: Any?) -> V3? {
+    private static func rgb(_ value: Any?, strict: Bool) -> V3? {
         guard let channels = value as? [NSNumber], channels.count == 3,
-            let red = unit(channels[0]), let green = unit(channels[1]), let blue = unit(channels[2])
+            let red = unit(channels[0], strict: strict), let green = unit(channels[1], strict: strict),
+            let blue = unit(channels[2], strict: strict)
         else { return nil }
         return V3(red, green, blue)
     }

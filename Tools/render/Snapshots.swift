@@ -139,8 +139,10 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
             throw snapshotError("--time-of-day requires an Aquarium or Ocean Drive snapshot.")
         }
         let options = SceneOptions(clock: clock ?? .fixed(choice == .aquarium ? 43_200 : 0))
+        let device = try requireOffscreenMetalDevice()
+        let queue = try requireOffscreenMetalQueue(device)
         let directory = try newSnapshotDirectory(args[1])
-        try captureSnapshots(in: directory, revision: args[2], choice: choice, options: options)
+        try captureSnapshots(in: directory, revision: args[2], choice: choice, options: options, queue: queue)
         return 0
     }
     if args.count == 4, args[0] == "compare" {
@@ -169,9 +171,10 @@ func runSnapshots(_ args: [String]) throws -> Int32 {
         """)
 }
 
-private func captureSnapshots(in directory: URL, revision: String, choice: SceneChoice, options: SceneOptions) throws {
-    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
-    else { throw snapshotError("Metal is required for offscreen capture.") }
+private func captureSnapshots(
+    in directory: URL, revision: String, choice: SceneChoice, options: SceneOptions, queue: MTLCommandQueue
+) throws {
+    let device = queue.device
     let seed: UInt64 = 2_770_075_649
     let width = 960, height = 600, cols = 192, rows = 60
     let scale: Float = 1

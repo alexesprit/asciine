@@ -127,6 +127,7 @@ struct RaytraceOptions {
     var diagnostics: String?
     var aquariumDiagnostics: NSDictionary?
     var aquariumTraceOptions: ReefTraceOptions?
+    private(set) var spheresMaterials: SpheresCaptureMaterials?
     var benchmarkFrames: Int?
     var measureGlyphSwitch = false
     var measureRefit = false
@@ -398,6 +399,11 @@ struct RaytraceOptions {
                         }), fields.allValues.allSatisfy({ ($0 as? NSNumber)?.floatValue.isFinite == true })
                     else { throw offscreenFailure("Expected an Aquarium diagnostic multiplier JSON object.") }
                     aquariumDiagnostics = fields
+                case "--spheres-materials":
+                    guard spheresMaterials == nil else {
+                        throw offscreenFailure("Repeated option --spheres-materials.")
+                    }
+                    spheresMaterials = try SpheresCaptureMaterials(json: value)
                 case "--aquarium-inspection":
                     guard let data = value.data(using: .utf8),
                         let fields = try JSONSerialization.jsonObject(with: data) as? NSDictionary,
@@ -473,6 +479,14 @@ struct RaytraceOptions {
                 "--camera-motion requires --benchmark-trial --freeze and excludes --motion-stress/--camera-z-offset.")
         }
         cellScale = try CellScale.commandLine(cellScaleArgument, density: denser ? "denser" : nil) ?? .normal
+        if spheresMaterials != nil {
+            guard scene == .spheres, mode == .pathTracing, diagnostics != nil, !window, !benchmarkTrial,
+                soak == nil, !measureGlyphSwitch, !measureRefit
+            else {
+                throw offscreenFailure(
+                    "--spheres-materials requires an offscreen Spheres --mode path-tracing capture with --diagnostics.")
+            }
+        }
         guard !(window && benchmarkTrial), window || (frames == nil && windowFPS == 60),
             diagnostics == nil || (!window && !benchmarkTrial)
         else { throw offscreenFailure("Diagnostics require an offscreen capture. Use --frames with --window.") }
@@ -716,13 +730,19 @@ final class RaytraceExperiment {
             }
             reef.configureDiagnostics(ReefDiagnosticPayload.decode(fields))
         }
+        if let materials = options.spheresMaterials {
+            guard let spheres = scene as? SpheresIndependentScene else {
+                throw offscreenFailure("--spheres-materials requires the independent Spheres scene.")
+            }
+            spheres.materialEdits = materials.edits
+        }
         if options.requireAssets, !options.benchmarkTrial, let ocean = scene as? OceanDriveScene {
             for url in ocean.geometry.assetSources.values.sorted(by: { $0.path < $1.path }) {
                 print("Loaded \(url.path)")
             }
         }
         guard let renderer = SceneRenderer(device: device, pixelFormat: .bgra8Unorm)
-        else { throw offscreenFailure("Could not construct the ASCII renderer.") }
+        else { throw offscreenFailure(offscreenRendererUnavailable) }
         renderer.layout(metrics)
         renderer.hud.showStatus = false
         self.renderer = renderer
@@ -897,7 +917,10 @@ func runRaytrace(_ arguments: [String]) throws {
               [--cloud-coverage 0...1] [--cloud-density 0...1] [--haze 0...1] [--moon-phase 0...1] [--moon-angle DEG]
               [--wetness 0...1] [--roughness 0.03...1] [--road-glyph fixed|radiance|highlight] [--eye-height METRES] [--cpu-palms] [--no-wind] [--visible-rain]
               --no-wind keeps ray-traced palms in their rest pose.
-              Path tracing: [--samples N] [--bounces N] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
+              Path tracing: [--samples N] [--bounces 1...8] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
+              Offscreen Spheres path tracing: [--spheres-materials JSON] requires --diagnostics and MIS on.
+                JSON array of surface overrides (ground, coral, blue, gold). Each entry has surface, mode, and RGB pigment.
+                Modes: diffuse, mirror (probability), ggx (roughness and RGB f0). All material numbers are in [0, 1].
               Non-Aquarium path tracing output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
               Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
               Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--firefly-filter on|off]
@@ -928,7 +951,7 @@ func runRaytrace(_ arguments: [String]) throws {
         return
     }
     let options = try RaytraceOptions(arguments)
-    guard let device = MTLCreateSystemDefaultDevice() else { throw offscreenFailure("No Metal device is available.") }
+    let device = try requireOffscreenMetalDevice()
     if options.window, let asset = options.asset {
         runOceanAssetPreview(options, url: URL(fileURLWithPath: asset), device: device)
         return
@@ -1038,6 +1061,7 @@ private func soakRaytrace(_ frames: Int, experiment: RaytraceExperiment, target:
 private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExperiment, target: MTLTexture) throws {
     let width = options.width, height = options.height
     var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    var spheresMaterials: SpheresCaptureMaterials.Configuration?
     for frame in 0..<options.sequence {
         let camera = experiment.prepareFrame(options, index: frame)
         if options.referenceSamples != nil { experiment.raytracer?.resetHistory() }
@@ -1046,6 +1070,9 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
             let samples = min(remaining, options.sampling.samples)
             try autoreleasepool {
                 try waitForRaytrace(experiment.draw(into: target, samples: samples, camera: camera))
+            }
+            if spheresMaterials == nil, let requested = options.spheresMaterials {
+                spheresMaterials = try requested.resolved(by: experiment.raytracer)
             }
             remaining -= samples
         }
@@ -1056,13 +1083,31 @@ private func captureRaytrace(_ options: RaytraceOptions, experiment: RaytraceExp
             let path = output.deletingPathExtension().path + suffix
             output = URL(fileURLWithPath: path).appendingPathExtension("png")
         }
-        try writeOffscreenPNG(pixels, width: width, height: height, to: output)
-        if let path = options.diagnostics {
-            let directory = options.sequence == 1 ? path : path + suffix
+        let directory = options.diagnostics.map { options.sequence == 1 ? $0 : $0 + suffix }
+        var reservedFolder: URL?
+        if spheresMaterials != nil, let directory {
+            var isDirectory: ObjCBool = false
+            let parent = output.deletingLastPathComponent()
+            guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDirectory),
+                isDirectory.boolValue
+            else { throw offscreenFailure("PNG output directory does not exist: \(parent.path).") }
+            // A failed retry must leave the PNG referenced by the existing manifest intact.
+            reservedFolder = try newSnapshotDirectory(directory)
+        }
+        do {
+            try writeOffscreenPNG(pixels, width: width, height: height, to: output)
+        } catch {
+            // Only remove the empty directory created by this attempt.
+            if let reservedFolder { _ = rmdir(reservedFolder.path) }
+            throw error
+        }
+        if let directory {
             if let raytracer = experiment.raytracer {
+                let folder = try reservedFolder ?? newSnapshotDirectory(directory)
                 try saveRaytraceDiagnostics(
-                    raytracer, device: target.device, metrics: experiment.metrics, directory: directory,
-                    options: options, frame: frame, camera: camera, composite: output)
+                    raytracer, device: target.device, metrics: experiment.metrics, folder: folder,
+                    options: options, frame: frame, camera: camera, composite: output,
+                    spheresMaterials: spheresMaterials)
             } else {
                 try experiment.saveRasterDiagnostics(directory, target: target)
             }
@@ -1098,13 +1143,14 @@ private struct RaytraceCaptureManifest: Encodable {
     let arguments, planes: [String]
     let composite: String
     let camera: [Float]
+    let spheresMaterials: SpheresCaptureMaterials.Configuration?
 }
 
 private func saveRaytraceDiagnostics(
-    _ raytracer: PathTracer, device: MTLDevice, metrics: GridMetrics, directory: String,
-    options: RaytraceOptions, frame: Int, camera: Camera, composite: URL
+    _ raytracer: PathTracer, device: MTLDevice, metrics: GridMetrics, folder: URL,
+    options: RaytraceOptions, frame: Int, camera: Camera, composite: URL,
+    spheresMaterials: SpheresCaptureMaterials.Configuration?
 ) throws {
-    let folder = try newSnapshotDirectory(directory)
     let data = try readTraceDiagnostics(raytracer, device: device)
     let baseNames = [
         "normal-depth.f32", "tags.u32", "cells.rgba8", "attributes.f32", "effects.f32", "material-slots.u32",
@@ -1188,7 +1234,8 @@ private func saveRaytraceDiagnostics(
         sceneSeed: options.sampling.seed, traceSeed: options.traceSeed ?? options.sampling.seed,
         device: device.name, arguments: CommandLine.arguments, planes: names, composite: composite.path,
         camera: [camera.pos, camera.right, camera.up, camera.fwd].flatMap { [$0.x, $0.y, $0.z] }
-            + [camera.focal, camera.aspect, camera.cx, camera.cy, camera.orthographic ? 1 : 0]
+            + [camera.focal, camera.aspect, camera.cx, camera.cy, camera.orthographic ? 1 : 0],
+        spheresMaterials: spheresMaterials
     )
     try writeSnapshotJSON(manifest, to: folder.appendingPathComponent("capture.json"))
 }

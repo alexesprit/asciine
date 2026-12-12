@@ -56,4 +56,18 @@ struct SpheresMaterialEditsTests {
         diagnostics.selectScene(.spheres)
         #expect(diagnostics.spheresMaterials !== original)
     }
+
+    @Test func strictOverridesDistinguishAValidNoOpFromInvalidInput() throws {
+        let edits = SpheresMaterialEdits()
+        let diffuse: [String: Any] = ["surface": "ground", "mode": "diffuse", "pigment": [0.1, 0.8, 0.4]]
+        #expect(try edits.applyOverride(diffuse, strict: true) == .ground)
+        #expect(try edits.applyOverride(diffuse, strict: true) == .ground)
+        var extraField = diffuse
+        extraField["probability"] = 0
+        #expect(throws: (any Error).self) { try edits.applyOverride(extraField, strict: true) }
+        // The host sends slider fields for every mode, including hidden controls.
+        edits.update(extraField)
+        #expect(edits.revision == 1)
+        #expect(edits.snapshot().overrides[0]?.reflection == .mirror(0))
+    }
 }
