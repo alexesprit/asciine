@@ -60,7 +60,7 @@ struct Material {
     float4 emissionTangent, emissionLobe;
     float4 ggx;
 };
-enum MaterialMode : uchar { legacyMaterial, variableGlossMaterial, ggxMaterial };
+enum MaterialMode : uchar { legacyMaterial, variableGlossMaterial, ggxMaterial, diffuseGGXMaterial };
 
 struct Lighting {
     float3 direction, skyLow, skyHigh, directional;
@@ -232,6 +232,7 @@ static float random(thread uint &state) {
 
 #include "PathTraceBSDF.h"
 #include "PathTraceGGX.h"
+#include "PathTraceDiffuseGGX.h"
 
 /// Re-aims from the offset origin and stops short of the target to exclude the emitter itself.
 static ray finiteShadowRay(float3 point, float3 normal, float3 direction, float3 target) {
@@ -261,11 +262,11 @@ static float3 directionalSurfaceContribution(Hit hit, float3 point, float3 light
                                     Meshes meshes, bool inClearVolume, thread uint &occluder, thread uint &shadowCount,
                                     Material material, float3 view) {
     if (!any(radiance > 0.0f)) return 0.0f;
-    bool ggx = usesGGX && material.mode == ggxMaterial;
+    bool ggx = hasGGXReflection(material);
     float3 scatter = 0.0f;
     float diffuseProjection = 0.0f;
     if (ggx) {
-        scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, view, light).projectedScatter();
+        scatter = evaluateGGXMaterial(material, hit, view, light).projectedScatter;
         if (!any(scatter > 0.0f)) return 0.0f;
     } else {
         float cosine = signedDiffuseCosine(hit, light);
@@ -328,16 +329,15 @@ static float3 evaluateDirectionalAndSpotLighting(
             projected *= transmittance;
         }
         if (exports) spotlightIrradiance += projected;
-        if (usesGGX && material.mode == ggxMaterial) {
-            float3 scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, toward)
-                .projectedScatter();
+        if (hasGGXReflection(material)) {
+            float3 scatter = evaluateGGXMaterial(material, hit, -r.direction, toward).projectedScatter;
             float3 gain = spot.intensityAndInnerCos.rgb * (cone * fade * fade / distanceTerm);
             direct += (gain * transmittance) * (M_PI_F * scatter);
         } else {
             direct += projected * weight;
         }
     }
-    if (usesGGX && material.mode == ggxMaterial) return direct;
+    if (hasGGXReflection(material)) return direct;
     // The legacy sum is incident irradiance and applies the diffuse share here.
     return diffusePigment(material, lighting) * (direct * (1.0f - reflectionProbability(material, hit, r, lighting)));
 }
@@ -363,7 +363,7 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
         Material material = meshes.materials[hit.material];
         bool dielectric = usesDielectrics && material.indexOfRefraction > 0.0f;
         bool legacySpecular = false;
-        bool ggx = usesGGX && material.mode == ggxMaterial;
+        bool ggx = hasGGXReflection(material);
         float sampledPDF = 0.0f;
         if (dielectric) {
             legacySpecular = true;
@@ -386,12 +386,7 @@ static float3 samplePathRadiance(Hit hit, ray r, instance_acceleration_structure
             }
         } else if (ggx) {
             ++bounce;
-            float2 uniform = 0.0f;
-            if (material.ggx.w > 0.0f) {
-                uniform.x = random(state);
-                uniform.y = random(state);
-            }
-            GGXSample sample = sampleGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, uniform);
+            GGXSample sample = sampleGGXMaterial(material, hit, -r.direction, state);
             if (!sample.valid) break;
             direction = sample.direction;
             throughput *= sample.weight;

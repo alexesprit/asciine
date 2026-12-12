@@ -139,8 +139,8 @@ static float3 sampleGGXAreaLight(Material material, Hit hit, ray r, AreaLight li
     if (!(d2 > 0.0f) || !isfinite(d2)) return 0.0f;
     float3 direction = offset * rsqrt(d2);
     Material emitter = meshes.materials[light.material];
-    GGXEvaluation scatter = evaluateGGX(material.ggx, hit.normal, hit.geometricNormal, -r.direction, direction);
-    if (!(scatter.pdf > 0.0f)) return 0.0f;
+    GGXMaterialEvaluation scatter = evaluateGGXMaterial(material, hit, -r.direction, direction);
+    if (!(scatter.pdf > 0.0f) && !any(scatter.projectedScatter > 0.0f)) return 0.0f;
     ray connection = secondaryRay(point, hit.geometricNormal, direction);
     GGXEmitterEndpoint endpoint = ggxEmitterEndpoint(
         connection, light, emitter, index + 1, continues, scene, meshes, shadowCount);
@@ -154,7 +154,7 @@ static float3 sampleGGXAreaLight(Material material, Hit hit, ray r, AreaLight li
     }
     // S/(pL+pB) is the light proposal's S/pL times its balance weight.
     // A terminal vertex has no competing proposal.
-    return emitted * (scatter.projectedScatter() / (pLight + (endpoint.reachableByContinuation ? scatter.pdf : 0.0f)));
+    return emitted * (scatter.projectedScatter / (pLight + (endpoint.reachableByContinuation ? scatter.pdf : 0.0f)));
 }
 
 /// Estimates next-event radiance from one emissive triangle. Eligible calls advance
@@ -165,8 +165,8 @@ static float3 sampleAreaLight(Hit hit, ray r, instance_acceleration_structure sc
     Material material = meshes.materials[hit.material];
     if (!lighting.lightBins || (usesDielectrics && material.indexOfRefraction > 0.0f))
         return float3(0.0f);
-    bool ggx = usesGGX && material.mode == ggxMaterial;
-    if (ggx && material.ggx.w == 0.0f) return float3(0.0f);
+    bool ggx = hasGGXReflection(material);
+    if (ggx && material.ggx.w == 0.0f && !any(diffuseGGXPigment(material) > 0.0f)) return float3(0.0f);
     uint pick = uint(random(state) * float(lighting.lightBins));
     if (primaryPick != randomLightPick) pick = primaryPick;
     uint lo = 0, hi = lighting.lightCount - 1;
@@ -227,7 +227,7 @@ static float emitterHitMISWeight(Hit hit, Hit previous, ray incoming, ray bounce
     if (!mass) return 1.0f;
     if (!multipleImportance) return legacySpecular ? 1.0f : 0.0f;
     Material receiver = meshes.materials[previous.material];
-    bool ggx = usesGGX && receiver.mode == ggxMaterial;
+    bool ggx = hasGGXReflection(receiver);
     if (ggx ? sampledPDF == 0.0f : legacySpecular && receiver.mode != variableGlossMaterial) return 1.0f;
     AreaLight light = meshes.lights[index];
     if (ggx) {

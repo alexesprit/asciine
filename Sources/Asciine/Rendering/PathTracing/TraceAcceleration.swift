@@ -317,12 +317,12 @@ final class TraceAcceleration {
     }
 
     private static func validateGGX(_ material: TraceMaterial) throws {
-        guard case .ggx(let roughness, let f0) = material.reflection else { return }
+        guard let (roughness, f0) = material.reflection.ggxParameters else { return }
         guard (0...1).contains(roughness), Self.finite(f0),
             min(f0.x, f0.y, f0.z) >= 0, max(f0.x, f0.y, f0.z) <= 1,
             (0...1).contains(material.pigment.x), (0...1).contains(material.pigment.y),
             (0...1).contains(material.pigment.z)
-        else { throw PathTracingError("GGX roughness, F0 and presentation pigment must be finite and in [0, 1].") }
+        else { throw PathTracingError("GGX roughness, F0 and pigment must be finite and in [0, 1].") }
         guard material.emission == nil, material.thinTransmission == 0
         else { throw PathTracingError("GGX materials cannot emit or use thin transmission.") }
     }
@@ -330,7 +330,7 @@ final class TraceAcceleration {
     private static func isEditable(_ material: TraceMaterial) -> Bool {
         guard material.emission == nil, material.thinTransmission == 0 else { return false }
         switch material.reflection {
-        case .mirror, .ggx: return true
+        case .mirror, .ggx, .diffuseGGX: return true
         case .dielectric, .variableGloss: return false
         }
     }

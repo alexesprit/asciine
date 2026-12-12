@@ -62,6 +62,10 @@ then select **Ground**, **Coral Sphere**, **Blue Sphere**, or **Gold Sphere** in
   independently of F0 and still supplies the glyph illumination reference.
   GGX is reflection-only with single scattering. See the [GGX section](#isotropic-ggx)
   for the roughness mapping and narrow-lobe precision limit at grazing angles.
+- **Diffuse + GGX** edits linear RGB diffuse pigment, perceptual roughness, and
+  linear RGB Fresnel F0. The pigment contributes to reflected radiance, and
+  zero roughness keeps a finite diffuse response alongside ideal specular
+  reflection. See [Diffuse + GGX](#diffuse--ggx).
 
 The sidebar shows requested parameters. It confirms application when a
 completed path-traced frame uses that revision. CPU and Metal rasterization
@@ -394,13 +398,13 @@ The firefly filter runs within spatial denoising. With `--denoise off`, the CLI 
 ```sh
 build/asciine-render raytrace --scene spheres --mode path-tracing --freeze \
   --samples 4 --bounces 2 --trace-seed 7 --denoise off \
-  --spheres-materials '[{"surface":"ground","mode":"ggx","pigment":[0.4,0.45,0.5],"roughness":0.2,"f0":[0.7,0.7,0.7]}]' \
+  --spheres-materials '[{"surface":"ground","mode":"diffuse-ggx","pigment":[0.4,0.45,0.5],"roughness":0.2,"f0":[0.07,0.12,0.2]}]' \
   --diagnostics build/spheres-materials --out build/spheres-materials.png
 ```
 
-The option accepts a nonempty JSON array for offscreen Spheres path-traced captures with `--diagnostics`. Use each surface ID at most once (`ground`, `coral`, `blue`, `gold`). Omitted surfaces keep their authored materials. Every override includes a three-channel linear RGB `pigment`. Use `diffuse` by itself, `mirror` with `probability`, or `ggx` with `roughness` and three-channel linear RGB `f0`. All material numbers range from zero to one.
+The option accepts a nonempty JSON array for offscreen Spheres path-traced captures with `--diagnostics`. Use each surface ID at most once (`ground`, `coral`, `blue`, `gold`). Omitted surfaces keep their authored materials. Every override includes a three-channel linear RGB `pigment`. Use `diffuse` by itself, `mirror` with `probability`, or `ggx` or `diffuse-ggx` with `roughness` and three-channel linear RGB `f0`. All material numbers range from zero to one.
 
-The editable tracer requires MIS (`--mis on`, the default). The CLI accepts `--bounces 1...8`. Use a fresh diagnostics directory for each capture. When the GPU accepts the edit, the diagnostic `capture.json` records the revision and resolved surfaces in slot order under `spheresMaterials`. GGX surfaces include both input roughness and effective alpha. Zero roughness selects delta reflection, and positive roughness below 0.01 shares the same effective floor. Positive input that rounds to zero is rejected. Ordinary captures omit this section.
+The editable tracer requires MIS (`--mis on`, the default). The CLI accepts `--bounces 1...8`. Use a fresh diagnostics directory for each capture. When the GPU accepts the edit, the diagnostic `capture.json` records the revision and resolved surfaces in slot order under `spheresMaterials`. GGX surfaces include both input roughness and effective alpha. Zero roughness makes the GGX lobe a delta, and positive roughness below 0.01 shares the same effective floor. Positive input that rounds to zero is rejected. Ordinary captures omit this section.
 
 ### Time of Day
 
@@ -527,7 +531,7 @@ immutable authored table. The runtime source supplies the latest complete
 override map at the frame boundary. An omitted entry restores that slot's
 authored values. Multiple edits before a frame coalesce into one snapshot.
 
-Only opaque, non-emissive diffuse, legacy mirror/diffuse, and isotropic GGX
+Only opaque, non-emissive diffuse, legacy mirror/diffuse, isotropic GGX, and diffuse + GGX
 slots can participate. Material assignment, glyph policy, sidedness, emission,
 thin transmission, dielectric and variable gloss fields remain construction-time
 properties for this contract. The Aquarium pigment-only source retains its
@@ -605,6 +609,27 @@ alpha at byte 64. The trace pipeline specializes once per tracer for GGX capabil
 material bindings. The four-sample preset and existing history and filtering
 are shared with other materials. Reflected detail can move independently of the
 receiver tracked by history, and spatial filtering can soften small highlights.
+
+### Diffuse + GGX
+
+`TraceReflection.diffuseGGX(roughness:f0:)` reuses the isotropic GGX lobe and
+adds a reciprocal diffuse BRDF scaled by the linear RGB pigment. With
+`A(c) = 1 - (1 - c/2)^5`, diffuse reflection is
+`28/(23π) × pigment × (1 - F0) × A(cosOutgoing) × A(cosIncoming)`.
+The diffuse and single-scattering specular terms share a conservative
+per-channel energy bound. The
+[shader](../Sources/Asciine/Rendering/PathTracing/Shaders/PathTraceDiffuseGGX.h)
+documents the bound and uses its two terms to choose between cosine-weighted
+diffuse sampling and GGX VNDF sampling.
+
+Finite samples use the sum of both BRDF terms and the probability-weighted sum
+of their solid-angle PDFs. Area-light sampling and emitter-hit MIS use that same
+finite PDF. Unresolved GGX half-vectors leave diffuse evaluation available.
+Rejected proposals count as zero-valued attempts. At zero roughness, the GGX
+proposal is a delta weighted by inverse selection probability. The finite
+diffuse term remains available to analytic and area lights, while delta emitter
+hits keep full weight. The mixed mode uses the same eligibility rules and
+80-byte record as pure GGX.
 
 ## Scene references
 

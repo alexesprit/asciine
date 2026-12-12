@@ -5,6 +5,7 @@ import Foundation
 final class SpheresMaterialEdits {
     enum Mode: String {
         case diffuse, mirror, ggx
+        case diffuseGGX = "diffuse-ggx"
     }
 
     private struct Edit: Equatable {
@@ -53,7 +54,7 @@ final class SpheresMaterialEdits {
             throw InvalidOverride(message: "Expected surface to be one of \(ids).")
         }
         guard let rawMode = fields["mode"] as? String, let mode = Mode(rawValue: rawMode) else {
-            throw InvalidOverride(message: "Expected mode to be diffuse, mirror, or ggx.")
+            throw InvalidOverride(message: "Expected mode to be diffuse, mirror, ggx, or diffuse-ggx.")
         }
         guard let pigment = Self.rgb(fields["pigment"], strict: strict) else {
             throw InvalidOverride(message: "Expected pigment to be three finite linear RGB numbers in [0, 1].")
@@ -70,7 +71,7 @@ final class SpheresMaterialEdits {
             }
             reflection = .mirror(probability)
             reflectionFields = ["probability"]
-        case .ggx:
+        case .ggx, .diffuseGGX:
             let requestedRoughness = fields["roughness"] as? NSNumber
             guard let roughness = Self.unit(requestedRoughness, strict: strict) else {
                 throw InvalidOverride(message: "Expected roughness to be a finite number in [0, 1].")
@@ -81,7 +82,7 @@ final class SpheresMaterialEdits {
             guard let f0 = Self.rgb(fields["f0"], strict: strict) else {
                 throw InvalidOverride(message: "Expected f0 to be three finite linear RGB numbers in [0, 1].")
             }
-            reflection = .ggx(roughness: roughness, f0: f0)
+            reflection = mode == .ggx ? .ggx(roughness: roughness, f0: f0) : .diffuseGGX(roughness: roughness, f0: f0)
             reflectionFields = ["roughness", "f0"]
         }
         if strict,
@@ -110,7 +111,7 @@ final class SpheresMaterialEdits {
             ]
             switch reflection {
             case .mirror(let probability): fields["probability"] = probability
-            case .ggx(let roughness, let f0):
+            case .ggx(let roughness, let f0), .diffuseGGX(let roughness, let f0):
                 fields["roughness"] = roughness
                 fields["f0"] = [f0.x, f0.y, f0.z]
             case .dielectric, .variableGloss: break

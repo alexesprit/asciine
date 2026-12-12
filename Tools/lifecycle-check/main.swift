@@ -86,12 +86,21 @@ private func checkMaterialModelControl(in content: NSView) {
         let menu = picker.menu,
         let authored = picker.item(withTitle: "Authored Default"),
         let diffuse = picker.item(withTitle: "Diffuse"),
-        let ggx = picker.item(withTitle: "Isotropic GGX")
+        let ggx = picker.item(withTitle: "Isotropic GGX"),
+        let mixed = picker.item(withTitle: "Diffuse + GGX")
     else { fail("Missing Materials pickers.") }
     NSApp.sendAction(surfaceAction, to: surface.target, from: surface)
     guard picker.isEnabled, picker.selectedItem === authored else {
         fail("Materials picker did not show the authored model.")
     }
+    func visibleSliderLabels() -> Set<String> {
+        Set(
+            allViews(content).compactMap { view in
+                guard let slider = view as? NSSlider, !slider.isHiddenOrHasHiddenAncestor else { return nil }
+                return slider.accessibilityLabel()
+            })
+    }
+    guard visibleSliderLabels().contains("Mirror p") else { fail("Missing authored mirror control.") }
     menu.performActionForItem(at: picker.index(of: ggx))
     guard picker.selectedItem === ggx else { fail("Materials picker did not select GGX.") }
     authored.state = .on
@@ -100,6 +109,13 @@ private func checkMaterialModelControl(in content: NSView) {
     guard picker.itemArray.filter({ $0.state == .on }) == [ggx] else {
         fail("Materials picker retained stale checkmarks.")
     }
+    menu.performActionForItem(at: picker.index(of: mixed))
+    guard picker.selectedItem === mixed, picker.itemArray.filter({ $0.state == .on }) == [mixed] else {
+        fail("Materials picker did not select Diffuse + GGX.")
+    }
+    let labels = visibleSliderLabels()
+    guard labels.isSuperset(of: ["Pigment R", "Roughness", "F0 R"]), !labels.contains("Mirror p")
+    else { fail("Diffuse + GGX control visibility is incorrect.") }
     menu.performActionForItem(at: picker.index(of: authored))
     guard picker.selectedItem === authored, picker.itemArray.filter({ $0.state == .on }) == [authored] else {
         fail("Materials picker did not restore Authored Default as the only checked model.")

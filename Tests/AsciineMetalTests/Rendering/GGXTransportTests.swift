@@ -41,7 +41,7 @@ struct GGXTransportTests {
                 faces: [face, face], samplesEmission: registered)
         }
 
-        func terminalScene(roughness: Float) -> TraceScene {
+        func terminalScene(roughness: Float, mixed: Bool = false) -> TraceScene {
             let tilt = Float.pi / 9
             let meshes = [
                 quad(
@@ -52,7 +52,9 @@ struct GGXTransportTests {
             ]
             let materials = [
                 TraceMaterial(pigment: .zero, reflection: .mirror(1)),
-                TraceMaterial(pigment: pigment, reflection: .ggx(roughness: roughness, f0: f0)),
+                TraceMaterial(
+                    pigment: pigment,
+                    reflection: mixed ? .diffuseGGX(roughness: roughness, f0: f0) : .ggx(roughness: roughness, f0: f0)),
                 TraceMaterial(pigment: V3(0.6, 0.3, 0.8), emission: TraceEmission(channel: 1)),
             ]
             let instances = meshes.indices.map {
@@ -126,7 +128,7 @@ struct GGXTransportTests {
 
         func render(
             _ input: TraceScene, settings: PathTracingSettings, frames: Int = 1, updatePigments: Bool = false,
-            expectedCDF: [UInt32]? = nil
+            expectedCDF: [UInt32]? = nil, expectedRevision: UInt64? = nil
         )
             throws
             -> (attributes: SIMD4<Float>, glyph: UInt8, tag: UInt32, slot: UInt32, spot: V3)
@@ -147,6 +149,9 @@ struct GGXTransportTests {
                 try tracer.encode(camera: camera, style: style, command: command, timings: nil, samples: nil)
                 command.commit()
                 try waitForRaytrace(command)
+            }
+            if let expectedRevision {
+                #expect(tracer.materialRevision == expectedRevision && tracer.materialRejection == nil)
             }
             if let expectedCDF {
                 let areaLights = tracer.acceleration.areaLights
@@ -232,21 +237,48 @@ struct GGXTransportTests {
         let delta = try fixture.render(fixture.scene(receiver: mirror, lighting: lighting), settings: settings)
         #expect(Self.rgb(delta.attributes) == .zero)
         #expect(simd_distance(delta.spot, exported) < 2e-6)
+
+        for roughness: Float in [0, 1] {
+            var mixed = material
+            mixed.reflection = .diffuseGGX(roughness: roughness, f0: fixture.f0)
+            withUnsafeBytes(of: TraceMaterialUniforms(mixed)) { bytes in
+                #expect(bytes.count == 80 && bytes[24] == 3 && bytes[20] == 65)
+                #expect(bytes.loadUnaligned(fromByteOffset: 0, as: V3.self) == fixture.pigment)
+                #expect(bytes.loadUnaligned(fromByteOffset: 64, as: SIMD4<Float>.self) == SIMD4(fixture.f0, roughness))
+            }
+            let rendered = try fixture.render(fixture.scene(receiver: mixed, lighting: lighting), settings: settings)
+            func diffuse(_ ci: Double) -> V3 {
+                let normalization = 28 / 23.0 * DiffuseGGXReference.attenuation(1)
+                return fixture.pigment * (1 - fixture.f0)
+                    * Float(normalization * DiffuseGGXReference.attenuation(ci) * ci)
+            }
+            let expectedDiffuse = diffuse(1) * (first + aligned) + diffuse(0.6) * second + diffuse(0.8) * angled
+            let expectedMixed = expectedDiffuse + (roughness == 1 ? expected : .zero)
+            #expect(rendered.tag == 0x102 && rendered.slot == 2 && rendered.glyph == 33)
+            #expect(simd_distance(Self.rgb(rendered.attributes), expectedMixed) < 2e-6)
+            #expect(simd_distance(rendered.spot, exported) < 2e-6)
+        }
     }
 
-    @Test func validationAndLegacyDiagnosticBoundaries() throws {
+    @Test(arguments: [false, true])
+    func validationAndLegacyDiagnosticBoundaries(mixed: Bool) throws {
         let fixture = try Fixture()
         let lighting = TraceLighting(direction: fixture.normal, directional: .zero)
-        let material = TraceMaterial(pigment: fixture.pigment, reflection: .ggx(roughness: 0.5, f0: fixture.f0))
+        func material(roughness: Float, f0: V3) -> TraceMaterial {
+            TraceMaterial(
+                pigment: fixture.pigment,
+                reflection: mixed ? .diffuseGGX(roughness: roughness, f0: f0) : .ggx(roughness: roughness, f0: f0))
+        }
         for (roughness, f0): (Float, V3) in [
             (.nan, fixture.f0), (.infinity, fixture.f0), (-0.1, fixture.f0), (1.1, fixture.f0),
             (0.5, V3(0.1, .nan, 0.5)), (0.5, V3(-0.1, 0.4, 0.5)), (0.5, V3(0.1, 1.1, 0.5)),
         ] {
-            let invalid = TraceMaterial(pigment: fixture.pigment, reflection: .ggx(roughness: roughness, f0: f0))
+            let invalid = material(roughness: roughness, f0: f0)
             #expect(throws: PathTracingError.self) {
                 try fixture.render(fixture.scene(receiver: invalid, lighting: lighting), settings: .saverPreset)
             }
         }
+        let material = material(roughness: 0.5, f0: fixture.f0)
         let scene = fixture.scene(receiver: material, lighting: lighting)
         #expect(throws: PathTracingError.self) {
             try fixture.render(scene, settings: PathTracingSettings(multipleImportance: false))
@@ -282,6 +314,47 @@ struct GGXTransportTests {
             fixture.scene(receiver: TraceMaterial(pigment: fixture.pigment), lighting: lighting), settings: diagnostic)
         #expect(inspected.attributes == diffuse.attributes)
         #expect(inspected.glyph == diffuse.glyph)
+    }
+
+    @Test func mixedMISAndBSDFOnlyMatchPanelQuadrature() throws {
+        let fixture = try Fixture()
+        let mixed = TraceMaterial(pigment: fixture.pigment, reflection: .diffuseGGX(roughness: 1, f0: fixture.f0))
+        let lighting = TraceLighting(
+            direction: fixture.normal, skyLow: .zero, skyHigh: .zero, directional: .zero,
+            emissionScale: SIMD4(3, 0.35, 0, 0), emissionTransport: true)
+        func panel(_ x: ClosedRange<Double>, _ y: ClosedRange<Double>, height: Double) -> V3 {
+            let steps = 96
+            let dx = (x.upperBound - x.lowerBound) / Double(steps)
+            let dy = (y.upperBound - y.lowerBound) / Double(steps)
+            var sum = SIMD3<Double>.zero
+            for row in 0..<steps {
+                for column in 0..<steps {
+                    let offset = SIMD3(
+                        x.lowerBound + dx * (Double(column) + 0.5), y.lowerBound + dy * (Double(row) + 0.5), height)
+                    let direction = simd_normalize(offset)
+                    let brdf = DiffuseGGXReference.evaluate(
+                        pigment: SIMD3<Double>(fixture.pigment), f0: SIMD3<Double>(fixture.f0), alpha: 1,
+                        view: SIMD3(0, 0, 1), toward: direction
+                    ).brdf
+                    sum += brdf * (direction.z * direction.z / simd_length_squared(offset))
+                }
+            }
+            return V3(sum * (dx * dy))
+        }
+        let expected =
+            panel(0.5...1.5, -0.7...0.7, height: 0.998) * V3(2.7, 0.6, 0.3)
+            + panel(-2 ... -0.5, -1...0.5, height: 1.398) * V3(0.035, 0.105, 0.315)
+        try #require(expected.min() > 0.015)
+        let settings = PathTracingSettings(
+            areaSampling: .power, denoise: .off, sampling: RaytraceSampling(samples: 32, bounces: 1, seed: 861),
+            accumulate: true, diagnostics: true)
+        for registered in [true, false] {
+            let result = try fixture.render(
+                fixture.scene(receiver: mixed, lighting: lighting, registered: registered),
+                settings: settings, frames: registered ? 256 : 768)
+            #expect(result.tag == 0x102)
+            #expect(simd_distance(Self.rgb(result.attributes), expected) < (registered ? 0.005 : 0.012))
+        }
     }
 
     @Test func emitterMISMatchesAreaQuadratureAndBSDFOnly() throws {
@@ -367,6 +440,32 @@ struct GGXTransportTests {
         let deltaHit = try fixture.render(fixture.terminalScene(roughness: 0), settings: continues)
         let deltaWeight = fixture.f0 + (1 - fixture.f0) * pow(Float(1 - mu), 5)
         #expect(simd_distance(Self.rgb(deltaHit.attributes), emission * deltaWeight) < 1e-6)
+
+        var diffuseIntegral = 0.0
+        for row in 0..<steps {
+            for col in 0..<steps {
+                let u = 1.15 + 0.65 * (Double(col) + 0.5) / Double(steps) - receiverX
+                let v = -0.4 + 0.8 * (Double(row) + 0.5) / Double(steps)
+                let d2 = u * u + v * v + 0.498 * 0.498
+                let ci = 0.498 / sqrt(d2)
+                diffuseIntegral += DiffuseGGXReference.attenuation(ci) * ci * ci / d2
+            }
+        }
+        let normalization = 28 / (23 * Double.pi) * DiffuseGGXReference.attenuation(mu)
+        let diffuse =
+            fixture.pigment * (1 - fixture.f0) * emission
+            * Float(normalization * diffuseIntegral * (0.65 * 0.8 / Double(steps * steps)))
+        #expect(diffuse.min() > 0.005)
+        for roughness: Float in [0, 1] {
+            let mixed = try fixture.render(
+                fixture.terminalScene(roughness: roughness, mixed: true), settings: settings, frames: 192)
+            #expect(mixed.tag == 0x102)
+            #expect(simd_distance(Self.rgb(mixed.attributes), diffuse + (roughness == 1 ? expected : .zero)) < 0.001)
+        }
+        let mixedDelta = try fixture.render(
+            fixture.terminalScene(roughness: 0, mixed: true), settings: continues, frames: 512)
+        #expect(mixedDelta.tag == 0x102)
+        #expect(simd_distance(Self.rgb(mixedDelta.attributes), diffuse + emission * deltaWeight) < 0.013)
     }
 
     @Test func disjointNearAndFarEmitterProposalSupport() throws {
@@ -400,6 +499,41 @@ struct GGXTransportTests {
             fixture.scene(receiver: rough, lighting: lighting), settings: settings, frames: 256)
         let expected = 1 - log(Float(2))
         #expect(simd_distance(Self.rgb(finite.attributes), V3(repeating: expected)) < 0.017)
+    }
+
+    @Test func authoredAndLiveMixturesMatchAndPreservePureLimits() throws {
+        let fixture = try Fixture()
+        let lighting = TraceLighting(
+            direction: fixture.normal, skyLow: V3(0.25, 0.5, 0.9), skyHigh: V3(0.8, 0.6, 0.3),
+            directional: V3(0.3, 0.2, 0.4), emissionScale: SIMD4(3, 0.35, 0, 0), emissionTransport: true)
+        let settings = PathTracingSettings(
+            denoise: .off, sampling: RaytraceSampling(samples: 32, bounces: 2, seed: 734), diagnostics: true)
+        for roughness: Float in [0, 0.7] {
+            let reflection = TraceReflection.diffuseGGX(roughness: roughness, f0: fixture.f0)
+            let mixed = TraceMaterial(pigment: fixture.pigment, reflection: reflection)
+            let authored = try fixture.render(
+                fixture.scene(receiver: mixed, lighting: lighting, registered: true), settings: settings)
+            var dynamic = fixture.scene(
+                receiver: TraceMaterial(pigment: .zero), lighting: lighting, registered: true)
+            let edit = TraceMaterialOverride(pigment: fixture.pigment, reflection: reflection)
+            dynamic.materialEdits = TraceMaterialSource(
+                editableSlots: [2], snapshot: { TraceMaterialSnapshot(revision: 1, overrides: [2: edit]) })
+            let updated = try fixture.render(dynamic, settings: settings, expectedRevision: 1)
+            #expect(updated.tag == 0x102 && updated.slot == 2)
+            #expect(updated.attributes == authored.attributes && updated.glyph == authored.glyph)
+
+            for (pigment, f0) in [(V3.zero, fixture.f0), (fixture.pigment, V3(repeating: 1))] {
+                let pure = TraceMaterial(pigment: pigment, reflection: .ggx(roughness: roughness, f0: f0))
+                let limit = TraceMaterial(pigment: pigment, reflection: .diffuseGGX(roughness: roughness, f0: f0))
+                let pureResult = try fixture.render(
+                    fixture.scene(receiver: pure, lighting: lighting, registered: true), settings: settings)
+                let limitResult = try fixture.render(
+                    fixture.scene(receiver: limit, lighting: lighting, registered: true), settings: settings)
+                #expect(pureResult.tag == 0x102 && limitResult.tag == 0x102)
+                #expect(Self.rgb(pureResult.attributes).max() > 0.01)
+                #expect(pureResult.attributes == limitResult.attributes && pureResult.glyph == limitResult.glyph)
+            }
+        }
     }
 
     // At alpha=1 and normal incidence the projected BRDF reduces to

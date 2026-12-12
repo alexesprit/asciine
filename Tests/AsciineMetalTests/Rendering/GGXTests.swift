@@ -20,6 +20,7 @@ struct GGXTests {
         var view = SIMD4<Float>(0, 0, 1, 0)
         var toward = SIMD4<Float>(0, 0, 1, 0)
         var uniform = SIMD4<Float>.zero
+        var pigment = SIMD4<Float>.zero
     }
 
     private struct ProbeOutput {
@@ -30,11 +31,11 @@ struct GGXTests {
         let device: MTLDevice
         let pipeline: MTLComputePipelineState
 
-        init() throws {
+        init(function name: String = "probeGGX") throws {
             device = try #require(MTLCreateSystemDefaultDevice())
             let libraryPath = try #require(ProcessInfo.processInfo.environment["ASCIINE_GGX_PROBE"])
             let library = try device.makeLibrary(URL: URL(fileURLWithPath: libraryPath))
-            let function = try #require(library.makeFunction(name: "probeGGX"))
+            let function = try #require(library.makeFunction(name: name))
             pipeline = try device.makeComputePipelineState(function: function)
         }
 
@@ -60,7 +61,9 @@ struct GGXTests {
         }
     }
 
-    private func samples(_ input: ProbeInput, seed: UInt64, using probe: Probe) throws -> [ProbeOutput] {
+    private func samples(
+        _ input: ProbeInput, seed: UInt64, using probe: Probe, count: Int = 65_536, mixed: Bool = false
+    ) throws -> [ProbeOutput] {
         var state = seed
         func uniform() -> Float {
             // SplitMix64, independent of the renderer's per-cell RNG.
@@ -71,11 +74,128 @@ struct GGXTests {
             return Float((z ^ (z >> 31)) >> 40) / 16_777_216
         }
         return try probe.run(
-            (0..<65_536).map { _ in
+            (0..<count).map { _ in
                 var next = input
                 next.uniform = SIMD4(uniform(), uniform(), 0, 0)
+                if mixed { next.uniform.w = Float(bitPattern: UInt32(uniform() * 16_777_216) | 0x3f00_0000) }
                 return next
             })
+    }
+
+    @Test func mixedLiteralReciprocityAndIndependentDiffuseSupport() throws {
+        let probe = try Probe(function: "probeDiffuseGGX")
+        let pigment = SIMD4<Float>(0.73, 0.42, 0.91, 0)
+        let lobe = SIMD4<Float>(0.08, 0.37, 0.66, 0.36)
+        let view = SIMD4<Float>(0.8, 0, 0.6, 0), toward = SIMD4<Float>(0, 0.6, 0.8, 0)
+        let grazing = SIMD4<Float>(1, 0, 0.001, 0), opposite = SIMD4<Float>(-1, 0, 0.001, 0)
+        let narrow = SIMD4(lobe.x, lobe.y, lobe.z, 0.0001)
+        let result = try probe.run([
+            ProbeInput(lobe: lobe, view: view, toward: toward, pigment: pigment),
+            ProbeInput(lobe: lobe, view: toward, toward: view, pigment: pigment),
+            ProbeInput(lobe: narrow, view: grazing, toward: opposite, pigment: pigment),
+            ProbeInput(lobe: narrow, geometry: SIMD4(1, 0, 0, 0), view: grazing, toward: opposite, pigment: pigment),
+        ])
+        let expectedBRDF = V3(0.208608838, 0.119970057, 0.165656412)
+        let expectedProjected = V3(0.166887070, 0.095976045, 0.132525129)
+        let forward = Self.rgb(result[0].evaluation)
+        let reverse = Self.rgb(result[1].evaluation)
+        #expect(simd_distance(forward, expectedProjected) < 2e-7)
+        #expect(simd_distance(forward / 0.8, expectedBRDF) < 2e-7)
+        #expect(simd_distance(reverse / 0.6, expectedBRDF) < 2e-7)
+        #expect(abs(result[0].evaluation.w - 0.156361708) < 2e-7)
+        #expect(abs(result[0].distribution.y - 0.599893445) < 2e-7)
+        let near = result[2]
+        let cosine = Double(grazing.z)
+        let expected =
+            SIMD3<Double>(Self.rgb(pigment)) * (1 - SIMD3<Double>(Self.rgb(lobe)))
+            * (28 / (23 * Double.pi) * pow(DiffuseGGXReference.attenuation(cosine), 2) * cosine)
+        #expect(near.distribution.z == 0 && near.evaluation.w > 0)
+        #expect(simd_distance(SIMD3<Double>(Self.rgb(near.evaluation)), expected) < 1e-13)
+        #expect(result[3].evaluation == .zero)
+    }
+
+    @Test func mixedFurnaceMatchesIndependentQuadrature() throws {
+        let probe = try Probe(function: "probeDiffuseGGX")
+        for (pigment, f0): (V3, V3) in [
+            (V3(repeating: 1), V3(0, 0.04, 0.78)), (V3(0.73, 0.42, 0.91), V3(0.08, 0.37, 0.66)),
+            (V3(0.3, 0.2, 0.15), V3(repeating: 1)), (.zero, V3(0.03, 0.45, 0.9)),
+        ] {
+            for alpha: Float in [0, 0.25, 1] {
+                for co: Float in [0.04, 0.4, 1] {
+                    let input = ProbeInput(
+                        lobe: SIMD4(f0, alpha), view: SIMD4(sqrt(1 - co * co), 0, co, 0),
+                        pigment: SIMD4(pigment, 0))
+                    let outputs = try samples(input, seed: 287, using: probe, count: 32_768, mixed: true)
+                    let expected = DiffuseGGXReference.furnace(
+                        pigment: SIMD3<Double>(pigment), f0: SIMD3<Double>(f0), alpha: Double(alpha), co: Double(co))
+                    let measured =
+                        outputs.reduce(SIMD3<Double>.zero) { $0 + SIMD3<Double>(Self.rgb($1.weight)) }
+                        / Double(outputs.count)
+                    #expect(expected.max() <= 1.000_001)
+                    #expect(abs(measured - expected).max() < 0.017)
+                    #expect(measured.max() < 1.017)
+                }
+            }
+        }
+    }
+
+    @Test func mixedSampleMeasuresAndDegenerateProbabilities() throws {
+        let probe = try Probe(function: "probeDiffuseGGX")
+        let pigment = V3(0.73, 0.42, 0.91), f0 = V3(0.08, 0.37, 0.66)
+        let pd = DiffuseGGXReference.diffuseProbability(pigment: SIMD3<Double>(pigment), f0: SIMD3<Double>(f0), co: 1)
+        let ps = 1 - pd
+        for alpha: Float in [0, 1] {
+            let input = ProbeInput(lobe: SIMD4(f0, alpha), pigment: SIMD4(pigment, 0))
+            let outputs = try samples(input, seed: 9041, using: probe, mixed: true)
+            var delta = 0, rejected = 0
+            var maxThroughputError = 0.0, maxPDFError = 0.0
+            for output in outputs {
+                if output.weight.w == 0 {
+                    rejected += 1
+                    continue
+                }
+                if output.direction.w == 0 {
+                    delta += 1
+                    maxThroughputError = max(
+                        maxThroughputError, abs(SIMD3<Double>(Self.rgb(output.weight)) * ps - SIMD3<Double>(f0)).max())
+                    continue
+                }
+                let direction = SIMD3<Double>(Self.rgb(output.direction))
+                let reference = DiffuseGGXReference.evaluate(
+                    pigment: SIMD3<Double>(pigment), f0: SIMD3<Double>(f0), alpha: Double(alpha),
+                    view: SIMD3(0, 0, 1), toward: direction)
+                let pdf = Double(output.direction.w)
+                maxPDFError = max(maxPDFError, abs(pdf - reference.pdf))
+                maxThroughputError = max(
+                    maxThroughputError,
+                    abs(SIMD3<Double>(Self.rgb(output.weight)) * pdf - reference.brdf * direction.z).max())
+            }
+            let count = Double(outputs.count)
+            #expect(maxThroughputError < 5e-7 && maxPDFError < 5e-7)
+            if alpha == 0 {
+                #expect(rejected == 0)
+                #expect(abs(Double(delta) / count - ps) < 0.007)
+            } else {
+                #expect(delta == 0)
+                #expect(abs(Double(rejected) / count - ps / 2) < 0.007)
+            }
+        }
+        let degenerate = try probe.run([
+            ProbeInput(lobe: SIMD4(f0, 0)),  // zero pigment
+            ProbeInput(lobe: SIMD4(1, 1, 1, 1), pigment: SIMD4(pigment, 0)),
+            ProbeInput(lobe: SIMD4(f0, 0), pigment: SIMD4(1e-10, 0, 0, 0)),
+            ProbeInput(lobe: .zero),  // a black delta at normal incidence
+        ])
+        #expect(degenerate[0].distribution.x == 0 && Self.rgb(degenerate[0].weight) == f0)
+        #expect(degenerate[1].distribution.x == 0 && degenerate[1].evaluation.w == degenerate[1].distribution.z)
+        let oneBin: Float = 1.0 / 16_777_216.0
+        #expect(degenerate[2].distribution.x == oneBin)
+        #expect(degenerate[2].distribution.y == 1 - oneBin)
+        #expect(degenerate[3].direction.w == 0 && Self.rgb(degenerate[3].weight) == .zero)
+    }
+
+    private static func rgb(_ packed: SIMD4<Float>) -> V3 {
+        V3(packed.x, packed.y, packed.z)
     }
 
     @Test func furnaceAndDirectionMeasure() throws {

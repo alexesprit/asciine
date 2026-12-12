@@ -2,7 +2,7 @@ import simd
 
 /// Mirrors `Material` in `PathTrace.metal`. `TraceAcceleration` uploads the material table.
 struct TraceMaterialUniforms: Equatable {
-    private enum Mode: UInt8 { case legacy, variableGloss, ggx }
+    private enum Mode: UInt8 { case legacy, variableGloss, ggx, diffuseGGX }
 
     // periphery:ignore - Read by the Metal path tracing kernels.
     let pigment: V3
@@ -26,7 +26,7 @@ struct TraceMaterialUniforms: Equatable {
     // xyz: mesh-local tangent; w: power normalization (zero selects Lambertian).
     let emissionTangent: SIMD4<Float>
     let emissionLobe: SIMD4<Float>
-    /// Linear RGB F0 and effective alpha. Zero alpha in GGX mode selects delta reflection.
+    /// Linear RGB F0 and effective alpha. Zero alpha makes the GGX lobe a delta.
     let ggx: SIMD4<Float>
 
     init(_ material: TraceMaterial) {
@@ -50,9 +50,13 @@ struct TraceMaterialUniforms: Equatable {
             mode = Mode.legacy.rawValue
             indexOfRefraction = index
             ggx = .zero
-        case .ggx(let roughness, let f0):
+        case .ggx(let roughness, let f0), .diffuseGGX(let roughness, let f0):
             reflectivity = 0
-            mode = Mode.ggx.rawValue
+            if case .diffuseGGX = material.reflection {
+                mode = Mode.diffuseGGX.rawValue
+            } else {
+                mode = Mode.ggx.rawValue
+            }
             indexOfRefraction = 0
             let width = roughness == 0 ? 0 : max(roughness, 0.01)
             ggx = SIMD4(f0, width * width)

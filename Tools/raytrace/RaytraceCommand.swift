@@ -920,7 +920,8 @@ func runRaytrace(_ arguments: [String]) throws {
               Path tracing: [--samples N] [--bounces 1...8] [--trace-seed N] [--area-sampling area|power|stratified] [--mis on|off]
               Offscreen Spheres path tracing: [--spheres-materials JSON] requires --diagnostics and MIS on.
                 JSON array of surface overrides (ground, coral, blue, gold). Each entry has surface, mode, and RGB pigment.
-                Modes: diffuse, mirror (probability), ggx (roughness and RGB f0). All material numbers are in [0, 1].
+                Modes: diffuse, mirror (probability), ggx and diffuse-ggx (roughness and RGB f0).
+                All material numbers are in [0, 1].
               Non-Aquarium path tracing output: [--output-transform legacy|bounded-peak] (bounded requires linear-light composition)
               Capture camera: [--camera-z-offset -3...8] (scene units; leaves simulation state unchanged)
               Path tracing denoising: [--denoise off|spatial|stable|adaptive] (default: adaptive) [--firefly-filter on|off]

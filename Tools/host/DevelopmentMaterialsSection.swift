@@ -13,7 +13,7 @@ final class DevelopmentMaterialsSection: NSObject, DevelopmentDiagnosticSection 
     private let reset = NSButton(title: "Reset Selected", target: nil, action: nil)
     private let resetAll = NSButton(title: "Reset All", target: nil, action: nil)
     private let names = ["Pigment R", "Pigment G", "Pigment B", "Mirror p", "Roughness", "F0 R", "F0 G", "F0 B"]
-    private let models = ["authored", "diffuse", "mirror", "ggx"]
+    private let models = ["authored", "diffuse", "mirror", "ggx", "diffuse-ggx"]
     private var sliders: [NSSlider] = []
     private var readouts: [NSTextField] = []
     private var rows: [NSStackView] = []
@@ -34,7 +34,9 @@ final class DevelopmentMaterialsSection: NSObject, DevelopmentDiagnosticSection 
         surface.setAccessibilityLabel("Editable surface")
         model.autoenablesItems = false
         (model.cell as? NSPopUpButtonCell)?.altersStateOfSelectedItem = false
-        model.addItems(withTitles: ["Authored Default", "Diffuse", "Legacy Mirror/Diffuse", "Isotropic GGX"])
+        model.addItems(withTitles: [
+            "Authored Default", "Diffuse", "Legacy Mirror/Diffuse", "Isotropic GGX", "Diffuse + GGX",
+        ])
         model.controlSize = .small
         model.target = self
         model.action = #selector(updateMaterial)
@@ -101,17 +103,20 @@ final class DevelopmentMaterialsSection: NSObject, DevelopmentDiagnosticSection 
                 (material["probability"] as? NSNumber)?.doubleValue ?? 0.48,
                 (material["roughness"] as? NSNumber)?.doubleValue ?? 0.35,
             ] + f0
+        let showsGGX = mode == "ggx" || mode == "diffuse-ggx"
         for (index, value) in values.enumerated() {
             if sliders[index].doubleValue != value { sliders[index].doubleValue = value }
             sliders[index].isEnabled = active && mode != "authored"
             readouts[index].stringValue = String(format: "%.3f", value)
             rows[index].isHidden =
-                index < 3 ? mode == "ggx" : index == 3 ? mode == "diffuse" || mode == "ggx" : mode != "ggx"
+                index < 3 ? mode == "ggx" : index == 3 ? mode == "diffuse" || showsGGX : !showsGGX
         }
         details.stringValue =
             switch mode {
             case "ggx":
-                "Linear RGB F0. Reflection only, single scattering. Narrow lobes have limited precision at grazing angles."
+                "Linear RGB F0. Pigment supplies the glyph illumination reference. Narrow lobes have limited precision at grazing angles."
+            case "diffuse-ggx":
+                "Linear RGB pigment controls diffuse reflection. Roughness and linear RGB F0 control the GGX lobe."
             case "mirror", "authored":
                 "Linear RGB pigment. Mirror probability selects ideal reflection or diffuse scattering."
             default: "Pigment is linear RGB."

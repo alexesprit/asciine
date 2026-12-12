@@ -69,8 +69,12 @@ struct SpheresCaptureMaterials {
                 case .mirror(let value):
                     mode = value == 0 ? "diffuse" : "mirror"
                     probability = value
-                case .ggx(let width, let rgb):
-                    mode = "ggx"
+                case .ggx(let width, let rgb), .diffuseGGX(let width, let rgb):
+                    if case .diffuseGGX = reflection {
+                        mode = SpheresMaterialEdits.Mode.diffuseGGX.rawValue
+                    } else {
+                        mode = SpheresMaterialEdits.Mode.ggx.rawValue
+                    }
                     roughness = width
                     f0 = [rgb.x, rgb.y, rgb.z]
                     effectiveAlpha =

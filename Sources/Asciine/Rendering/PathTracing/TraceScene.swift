@@ -29,6 +29,15 @@ enum TraceReflection: Equatable {
     case dielectric(Float)
     /// Isotropic GGX reflection. Roughness is perceptual and F0 is linear RGB.
     case ggx(roughness: Float, f0: V3)
+    /// Isotropic GGX and reciprocal diffuse reflection using the material's linear RGB pigment.
+    case diffuseGGX(roughness: Float, f0: V3)
+
+    var ggxParameters: (roughness: Float, f0: V3)? {
+        switch self {
+        case .ggx(let roughness, let f0), .diffuseGGX(let roughness, let f0): (roughness, f0)
+        case .mirror, .variableGloss, .dielectric: nil
+        }
+    }
 }
 
 struct TraceEmission {
